@@ -1,0 +1,158 @@
+"""Provider for local servers exposing the OpenAI-compatible HTTP API
+(/v1/models, /v1/chat/completions, /v1/embeddings), such as llama.cpp server, vLLM,
+LM Studio or Ollama's own compatibility layer.
+
+These servers do not report model digests, and the context window is configured on the
+server, not per request; both facts are recorded as such in run records.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+
+from forai.inference.base import (
+    ChatChunk,
+    ChatOptions,
+    InferenceError,
+    InferenceProvider,
+    ModelInfo,
+    classify_error_text,
+    map_transport_error,
+)
+
+
+def _error_from_response(response: httpx.Response) -> InferenceError:
+    text = ""
+    try:
+        err = response.json().get("error")
+        text = str(err.get("message") if isinstance(err, dict) else err or "")
+    except (ValueError, AttributeError):
+        text = response.text[:500]
+    text = text or f"HTTP {response.status_code}"
+    return InferenceError(classify_error_text(text, response.status_code), text,
+                          status=response.status_code)
+
+
+class OpenAICompatibleProvider(InferenceProvider):
+    kind = "openai_compatible"
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None,
+                 read_timeout: float | None = None) -> dict[str, Any]:
+        try:
+            with self._client(read_timeout=read_timeout) as client:
+                response = client.request(method, path, json=body)
+        except httpx.HTTPError as exc:
+            raise map_transport_error(exc) from exc
+        if response.status_code != 200:
+            raise _error_from_response(response)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise InferenceError("protocol", "endpoint returned a non-JSON response") from exc
+
+    def health(self) -> dict[str, Any]:
+        try:
+            self._request("GET", "/v1/models", read_timeout=self.timeouts.connect)
+            return {"ok": True, "version": "", "detail": ""}
+        except InferenceError as exc:
+            return {"ok": False, "version": "", "detail": exc.message}
+
+    def list_models(self) -> list[ModelInfo]:
+        data = self._request("GET", "/v1/models", read_timeout=30.0)
+        return [ModelInfo(name=str(m.get("id"))) for m in data.get("data", []) if m.get("id")]
+
+    def model_info(self, name: str) -> ModelInfo:
+        match = next((m for m in self.list_models() if m.name == name), None)
+        if match is None:
+            raise InferenceError("model_not_found", f"model {name!r} is not offered by the endpoint")
+        return match
+
+    def _body(self, model: str, messages: list[dict[str, str]], options: ChatOptions,
+              response_schema: dict[str, Any] | None, stream: bool) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": model, "messages": messages, "stream": stream,
+                                "temperature": options.temperature,
+                                "max_tokens": options.max_output_tokens}
+        if options.seed is not None:
+            body["seed"] = options.seed
+        if stream:
+            body["stream_options"] = {"include_usage": True}
+        if response_schema is not None:
+            body["response_format"] = {"type": "json_schema",
+                                       "json_schema": {"name": "response", "schema": response_schema}}
+        return body
+
+    @staticmethod
+    def _usage(usage: dict[str, Any] | None, finish: str | None) -> dict[str, Any]:
+        stats: dict[str, Any] = {}
+        if usage:
+            stats["prompt_eval_count"] = usage.get("prompt_tokens")
+            stats["eval_count"] = usage.get("completion_tokens")
+        if finish:
+            stats["done_reason"] = finish
+        return stats
+
+    async def chat_stream(self, model: str, messages: list[dict[str, str]], options: ChatOptions,
+                          response_schema: dict[str, Any] | None = None) -> AsyncIterator[ChatChunk]:
+        body = self._body(model, messages, options, response_schema, stream=True)
+        usage: dict[str, Any] | None = None
+        finish: str | None = None
+        try:
+            async with self._async_client() as client, client.stream(
+                    "POST", "/v1/chat/completions", json=body) as response:
+                if response.status_code != 200:
+                    await response.aread()
+                    raise _error_from_response(response)
+                completed = False
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        completed = True
+                        break
+                    try:
+                        data = json.loads(payload)
+                    except ValueError as exc:
+                        raise InferenceError("protocol", "malformed stream from endpoint") from exc
+                    if data.get("error"):
+                        err = data["error"]
+                        text = str(err.get("message") if isinstance(err, dict) else err)
+                        raise InferenceError(classify_error_text(text, None), text)
+                    usage = data.get("usage") or usage
+                    for choice in data.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        finish = choice.get("finish_reason") or finish
+                        content = str(delta.get("content") or "")
+                        thinking = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                        if content or thinking:
+                            yield ChatChunk(content=content, thinking=thinking)
+                if not completed and finish is None:
+                    raise InferenceError("protocol", "the endpoint closed the stream before finishing")
+        except httpx.HTTPError as exc:
+            raise map_transport_error(exc) from exc
+        yield ChatChunk(done=True, stats=self._usage(usage, finish))
+
+    def chat(self, model: str, messages: list[dict[str, str]], options: ChatOptions,
+             response_schema: dict[str, Any] | None = None) -> ChatChunk:
+        data = self._request("POST", "/v1/chat/completions",
+                             self._body(model, messages, options, response_schema, stream=False))
+        try:
+            choice = data["choices"][0]
+            message = choice["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise InferenceError("protocol", "endpoint returned no completion") from exc
+        return ChatChunk(content=str(message.get("content") or ""),
+                         thinking=str(message.get("reasoning_content") or ""), done=True,
+                         stats=self._usage(data.get("usage"), choice.get("finish_reason")))
+
+    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+        data = self._request("POST", "/v1/embeddings", {"model": model, "input": texts})
+        items = sorted(data.get("data") or [], key=lambda item: item.get("index", 0))
+        vectors = [item.get("embedding") for item in items]
+        if len(vectors) != len(texts) or any(not isinstance(v, list) for v in vectors):
+            raise InferenceError("protocol", "endpoint returned an unexpected number of embeddings")
+        return vectors

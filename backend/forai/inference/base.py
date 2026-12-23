@@ -1,0 +1,154 @@
+"""Provider-neutral inference interface."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from dataclasses import asdict, dataclass, field
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class InferenceError(Exception):
+    """A failed inference call. ``kind`` is stable and safe to branch on."""
+
+    def __init__(self, kind: str, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.kind = kind  # connection|timeout|http|model_not_found|out_of_memory|remote_model|protocol
+        self.message = message
+        self.status = status
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "message": self.message, "status": self.status}
+
+
+@dataclass
+class ModelInfo:
+    name: str
+    digest: str = ""
+    size: int = 0
+    family: str = ""
+    parameter_size: str = ""
+    quantization: str = ""
+    remote: bool = False
+    capabilities: list[str] = field(default_factory=list)
+    context_length: int | None = None
+    embedding_length: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class ChatOptions:
+    temperature: float = 0.1
+    num_ctx: int = 8192
+    max_output_tokens: int = 1024
+    seed: int | None = None
+    think: bool | None = None
+    keep_alive: str = "10m"
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class ChatChunk:
+    content: str = ""
+    thinking: str = ""
+    done: bool = False
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Timeouts:
+    connect: float = 5.0
+    read: float = 600.0
+
+    def httpx(self) -> httpx.Timeout:
+        return httpx.Timeout(connect=self.connect, read=self.read, write=60.0, pool=self.connect)
+
+
+def classify_error_text(text: str, status: int | None) -> str:
+    lowered = text.lower()
+    if "memory" in lowered or "out of vram" in lowered or "cuda" in lowered and "alloc" in lowered:
+        return "out_of_memory"
+    if status == 404 or "not found" in lowered and "model" in lowered:
+        return "model_not_found"
+    return "http"
+
+
+def map_transport_error(exc: Exception) -> InferenceError:
+    if isinstance(exc, httpx.TimeoutException):
+        return InferenceError("timeout", "the inference endpoint did not respond in time")
+    if isinstance(exc, httpx.TransportError):
+        return InferenceError("connection", f"cannot reach the inference endpoint ({type(exc).__name__})")
+    return InferenceError("protocol", f"unexpected inference error: {exc}")
+
+
+class InferenceProvider(ABC):
+    kind: str
+
+    def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = ""):
+        self.base_url = base_url.rstrip("/")
+        self.timeouts = timeouts
+        self.api_key = api_key
+
+    # trust_env=False: never route case data through a proxy taken from the environment.
+    def _client(self, read_timeout: float | None = None) -> httpx.Client:
+        timeout = self.timeouts.httpx()
+        if read_timeout is not None:
+            timeout = httpx.Timeout(connect=self.timeouts.connect, read=read_timeout, write=60.0,
+                                    pool=self.timeouts.connect)
+        return httpx.Client(base_url=self.base_url, timeout=timeout, trust_env=False,
+                            headers=self._headers(), follow_redirects=False)
+
+    def _async_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url=self.base_url, timeout=self.timeouts.httpx(),
+                                 trust_env=False, headers=self._headers(), follow_redirects=False)
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    @abstractmethod
+    def health(self) -> dict[str, Any]:
+        """``{"ok": bool, "version": str, "detail": str}``; never raises."""
+
+    @abstractmethod
+    def list_models(self) -> list[ModelInfo]: ...
+
+    @abstractmethod
+    def model_info(self, name: str) -> ModelInfo:
+        """Details for one installed model. Raises InferenceError if absent or remote."""
+
+    def running(self) -> list[dict[str, Any]]:
+        return []
+
+    @abstractmethod
+    def chat_stream(self, model: str, messages: list[dict[str, str]], options: ChatOptions,
+                    response_schema: dict[str, Any] | None = None) -> AsyncIterator[ChatChunk]: ...
+
+    @abstractmethod
+    def chat(self, model: str, messages: list[dict[str, str]], options: ChatOptions,
+             response_schema: dict[str, Any] | None = None) -> ChatChunk:
+        """Non-streaming chat; returns the whole reply as one chunk with stats."""
+
+    @abstractmethod
+    def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
+
+    def chat_json(self, model: str, messages: list[dict[str, str]], schema: type[T],
+                  options: ChatOptions, retries: int = 1) -> T:
+        """Ask for output constrained to ``schema`` and validate it. The reply is model
+        output and stays untrusted; validation only guarantees its shape."""
+        last: Exception | None = None
+        for _ in range(retries + 1):
+            reply = self.chat(model, messages, options, response_schema=schema.model_json_schema())
+            try:
+                return schema.model_validate_json(reply.content)
+            except ValidationError as exc:
+                last = exc
+        raise InferenceError("protocol", f"model output did not match the required structure: {last}")

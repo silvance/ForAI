@@ -1,0 +1,101 @@
+"""Application factory."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from forai import __version__
+from forai.api import ai, case_data, cases, system
+from forai.api.deps import AppState
+from forai.cases import CaseStore
+from forai.config import AppConfig, load_config
+from forai.db.core import SchemaError
+from forai.errors import AppError
+from forai.inference.base import InferenceError
+from forai.ingest import registry
+from forai.ingest.pipeline import run_ingest
+from forai.jobs import JobManager
+from forai.search.embedding import run_embedding
+from forai.security import RequestGuard
+
+log = logging.getLogger("forai")
+
+
+def create_app(config: AppConfig | None = None) -> FastAPI:
+    config = config or load_config()
+    store = CaseStore(config)
+    store.init()
+    registry.load_builtin(config.extra_importer_modules)
+    jobs = JobManager(store, max_workers=config.max_concurrent_jobs)
+    jobs.register("ingest", run_ingest)
+    jobs.register("embed", run_embedding)
+    recovered = jobs.recover()
+    if recovered:
+        log.warning("%d job(s) were interrupted by the previous shutdown and can be resumed", recovered)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        jobs.shutdown()
+
+    # The interactive API documentation pages load assets from a CDN, so they are disabled.
+    app = FastAPI(title="ForAI Workbench", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url="/api/openapi.json")
+    app.state.forai = AppState(config=config, store=store, jobs=jobs)
+
+    def error(status: int, code: str, message: str) -> JSONResponse:
+        return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
+
+    @app.exception_handler(AppError)
+    async def _app_error(_: Request, exc: AppError) -> JSONResponse:
+        return error(exc.status_code, exc.code, exc.message)
+
+    @app.exception_handler(InferenceError)
+    async def _inference_error(_: Request, exc: InferenceError) -> JSONResponse:
+        return error(503 if exc.kind in ("connection", "timeout") else 502,
+                     f"inference_{exc.kind}", exc.message)
+
+    @app.exception_handler(SchemaError)
+    async def _schema_error(_: Request, exc: SchemaError) -> JSONResponse:
+        return error(500, "schema_error", str(exc))
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        first = exc.errors()[0] if exc.errors() else {}
+        where = ".".join(str(p) for p in first.get("loc", []) if p != "body")
+        return error(422, "invalid", f"{where}: {first.get('msg', 'invalid request')}".strip(": "))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        return error(exc.status_code, "http_error", str(exc.detail))
+
+    for module in (system, cases, case_data, ai):
+        app.include_router(module.router)
+
+    dist = config.frontend_dist
+    if dist is not None and (dist / "index.html").is_file():
+        root = dist.resolve()
+
+        @app.get("/{path:path}", include_in_schema=False)
+        async def _frontend(path: str) -> FileResponse:
+            if path.startswith("api/"):
+                raise StarletteHTTPException(status_code=404, detail="not found")
+            candidate = (root / path).resolve()
+            if path and candidate.is_file() and root in candidate.parents:
+                return FileResponse(candidate)
+            return FileResponse(root / "index.html", headers={"Cache-Control": "no-cache"})
+
+    app.add_middleware(RequestGuard, allowed_hosts=config.allowed_hosts)
+    return app
+
+
+def frontend_available(config: AppConfig) -> bool:
+    return config.frontend_dist is not None and Path(config.frontend_dist, "index.html").is_file()

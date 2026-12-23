@@ -1,0 +1,523 @@
+"""Source registration, preview and the ingestion job."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+import uuid
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from forai import audit
+from forai.audit import Actor
+from forai.cases import CaseRef, file_sha256
+from forai.db import tx
+from forai.errors import Conflict, Forbidden, Invalid, NotFound
+from forai.ingest import registry
+from forai.ingest.base import ImportError_, RawRecord
+from forai.ingest.mapping import Mapping, suggest_mapping
+from forai.ingest.timestamps import parse_timestamp
+from forai.jobs import JobContext
+from forai.rag import guard
+from forai.util import dumps_preserving, sha256_hex, utc_now
+
+BATCH_SIZE = 1000
+CHUNK_CHARS = 1200
+CHUNK_OVERLAP = 150
+SEARCH_TEXT_LIMIT = 1_000_000
+_SHORT_FIELD = 2000
+_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
+
+
+def safe_filename(name: str) -> str:
+    base = re.split(r"[\\/]", name or "")[-1]
+    base = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip(" .")
+    if not base or _WINDOWS_RESERVED.match(base):
+        base = f"_{base or 'source'}"
+    return base[:150]
+
+
+def chunk_spans(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[tuple[int, int]]:
+    """Character ranges covering ``text``; breaks prefer line ends, then spaces."""
+    length = len(text)
+    if length <= size:
+        return [(0, length)]
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while start < length:
+        end = min(length, start + size)
+        if end < length:
+            floor = start + (size * 3) // 4
+            cut = text.rfind("\n", floor, end)
+            if cut == -1:
+                cut = text.rfind(" ", floor, end)
+            if cut != -1:
+                end = cut + 1
+        spans.append((start, end))
+        if end >= length:
+            break
+        start = max(end - overlap, start + 1)
+    return spans
+
+
+def build_search_text(fields: dict[str, str], mapping: Mapping) -> tuple[str, bool]:
+    excluded = set(mapping.exclude_from_text)
+    lines = [f"{name}: {value}" for name, value in fields.items()
+             if name not in excluded and value is not None and str(value).strip()]
+    # NUL cannot be searched or sent to a model; the original record keeps it (escaped).
+    text = "\n".join(lines).replace("\x00", " ")
+    if len(text) > SEARCH_TEXT_LIMIT:
+        return text[:SEARCH_TEXT_LIMIT], True
+    return text, False
+
+
+def normalise(record: RawRecord, mapping: Mapping) -> dict[str, Any]:
+    """Derive normalised columns from a raw record. Pure and deterministic."""
+    fields = record.fields
+    warnings = list(record.warnings)
+
+    def pick(name: str | None) -> str | None:
+        if not name:
+            return None
+        value = fields.get(name)
+        if value is None or not str(value).strip():
+            return None
+        return str(value)[:_SHORT_FIELD]
+
+    artifact_type = (pick(mapping.artifact_type_field) or mapping.artifact_type).strip()[:100]
+    timestamps = []
+    primary = None
+    for name in ([mapping.timestamp_field] if mapping.timestamp_field else []) \
+            + mapping.extra_timestamp_fields:
+        raw = fields.get(name)
+        if raw is None or not str(raw).strip():
+            continue
+        parsed = parse_timestamp(str(raw), mapping.timestamps)
+        role = "primary" if name == mapping.timestamp_field else name
+        timestamps.append((role, name, parsed))
+        if role == "primary":
+            primary = parsed
+        if parsed.status == "unparsed":
+            warnings.append(f"{name}: value is not a recognised timestamp; left as written")
+        for warning in parsed.warnings:
+            warnings.append(f"{name}: {warning}")
+    search_text, truncated = build_search_text(fields, mapping)
+    if truncated:
+        warnings.append("search text truncated to 1,000,000 characters (original record intact)")
+    original_json = dumps_preserving(record.original)
+    return {
+        "source_locator": record.locator,
+        "artifact_type": artifact_type or "record",
+        "original_id": pick(mapping.original_id_field),
+        "original_path": pick(mapping.original_path_field),
+        "title": pick(mapping.title_field),
+        "actor": pick(mapping.actor_field),
+        "recipients": pick(mapping.recipients_field),
+        "ts_utc": primary.utc if primary else None,
+        "ts_original": primary.original if primary else None,
+        "ts_status": primary.status if primary else "absent",
+        "ts_tz": primary.tz if primary else None,
+        "ts_precision": primary.precision if primary else None,
+        "original_json": original_json,
+        "search_text": search_text,
+        "record_sha256": sha256_hex(original_json),
+        "parse_warnings": warnings,
+        "injection_flags": guard.scan(search_text),
+        "timestamps": timestamps,
+    }
+
+
+# ---- source registration ----------------------------------------------------------------
+
+
+def _source_row(conn: sqlite3.Connection, source_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM source_files WHERE id = ?", (source_id,)).fetchone()
+    if row is None:
+        raise NotFound("source file not found")
+    return row
+
+
+def source_path(case: CaseRef, row: sqlite3.Row) -> Path:
+    if row["stored_path"]:
+        path = (case.directory / row["stored_path"]).resolve()
+        if case.directory.resolve() not in path.parents:
+            raise NotFound("stored source path is invalid")
+        return path
+    return Path(row["original_path"])
+
+
+def _check_evidence(conn: sqlite3.Connection, evidence_item_id: int | None) -> None:
+    if evidence_item_id is not None and not conn.execute(
+            "SELECT 1 FROM evidence_items WHERE id = ?", (evidence_item_id,)).fetchone():
+        raise Invalid("evidence item not found")
+
+
+def _register(conn: sqlite3.Connection, case: CaseRef, actor: Actor, *, filename: str,
+              original_path: str | None, stored_path: str | None, size: int, sha256: str,
+              evidence_item_id: int | None, how: str) -> dict[str, Any]:
+    path = (case.directory / stored_path) if stored_path else Path(original_path or "")
+    with open(path, "rb") as fh:
+        head = fh.read(256 * 1024)
+    detected = registry.detect(path, head)
+    fmt = detected[0][1].format if detected else ""
+    encoding = detected[0][1].encoding if detected else ""
+    with tx(conn):
+        cur = conn.execute(
+            "INSERT INTO source_files (evidence_item_id, original_filename, original_path,"
+            " stored_path, size_bytes, sha256, detected_format, detected_encoding, registered_at,"
+            " registered_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (evidence_item_id, filename, original_path, stored_path, size, sha256, fmt, encoding,
+             utc_now(), actor.id),
+        )
+        source_id = int(cur.lastrowid)
+        audit.append(conn, case.case_uuid, actor, "source.registered", object_type="source_file",
+                     object_id=source_id,
+                     payload={"filename": filename, "original_path": original_path,
+                              "stored_path": stored_path, "size": size, "sha256": sha256,
+                              "method": how, "evidence_item_id": evidence_item_id})
+    return describe_source(conn, source_id)
+
+
+def describe_source(conn: sqlite3.Connection, source_id: int, already: bool = False) -> dict[str, Any]:
+    row = dict(_source_row(conn, source_id))
+    row["already_registered"] = already
+    row["datasets"] = [dict(r) for r in conn.execute(
+        "SELECT id, name, status, withdrawn, record_count FROM datasets WHERE source_file_id = ?",
+        (source_id,))]
+    return row
+
+
+def new_incoming_path(case: CaseRef) -> Path:
+    sources = case.directory / "sources"
+    sources.mkdir(exist_ok=True)
+    return sources / f".incoming-{uuid.uuid4().hex}"
+
+
+def finalize_upload(conn: sqlite3.Connection, case: CaseRef, actor: Actor, incoming: Path, *,
+                    sha256: str, size: int, filename: str, evidence_item_id: int | None,
+                    original_path: str | None = None) -> dict[str, Any]:
+    """Move a fully received file into the case under its SHA-256 and register it."""
+    try:
+        _check_evidence(conn, evidence_item_id)
+        if size == 0:
+            raise Invalid("the uploaded file is empty")
+        existing = conn.execute("SELECT id FROM source_files WHERE sha256 = ? ORDER BY id LIMIT 1",
+                                (sha256,)).fetchone()
+        if existing:
+            return describe_source(conn, existing["id"], already=True)
+        name = safe_filename(filename)
+        target_dir = case.directory / "sources" / sha256
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / name
+        if target.exists():
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        os.replace(incoming, target)
+        os.chmod(target, stat.S_IREAD)
+    finally:
+        incoming.unlink(missing_ok=True)
+    return _register(conn, case, actor, filename=name, original_path=original_path,
+                     stored_path=f"sources/{sha256}/{name}", size=size, sha256=sha256,
+                     evidence_item_id=evidence_item_id,
+                     how="copied from path" if original_path else "upload")
+
+
+def register_upload(conn: sqlite3.Connection, case: CaseRef, actor: Actor, blocks: Iterable[bytes],
+                    *, filename: str, evidence_item_id: int | None, max_bytes: int,
+                    original_path: str | None = None) -> dict[str, Any]:
+    """Store an export inside the case under its SHA-256 and register it."""
+    incoming = new_incoming_path(case)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with open(incoming, "wb") as out:
+            for block in blocks:
+                size += len(block)
+                if size > max_bytes:
+                    raise Invalid("upload exceeds the configured maximum size")
+                digest.update(block)
+                out.write(block)
+    except BaseException:
+        incoming.unlink(missing_ok=True)
+        raise
+    return finalize_upload(conn, case, actor, incoming, sha256=digest.hexdigest(), size=size,
+                           filename=filename, evidence_item_id=evidence_item_id,
+                           original_path=original_path)
+
+
+def register_path(conn: sqlite3.Connection, case: CaseRef, actor: Actor, path_text: str, *,
+                  import_roots: tuple[Path, ...], evidence_item_id: int | None,
+                  copy_into_case: bool) -> dict[str, Any]:
+    """Register a file that already exists on this machine, inside a configured import root.
+    The file is opened read-only and is never modified."""
+    _check_evidence(conn, evidence_item_id)
+    if not import_roots:
+        raise Forbidden("import by path is disabled: no import_roots are configured")
+    try:
+        path = Path(path_text).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise NotFound("file not found") from exc
+    if not path.is_file():
+        raise NotFound("file not found")
+    if not any(root == path or root in path.parents for root in import_roots):
+        raise Forbidden("the file is outside the configured import roots")
+    sha = file_sha256(path)
+    existing = conn.execute("SELECT id FROM source_files WHERE sha256 = ? ORDER BY id LIMIT 1",
+                            (sha,)).fetchone()
+    if existing:
+        return describe_source(conn, existing["id"], already=True)
+    size = path.stat().st_size
+    if size == 0:
+        raise Invalid("the file is empty")
+    if copy_into_case:
+        with open(path, "rb") as src:
+            def blocks() -> Iterable[bytes]:
+                while block := src.read(1024 * 1024):
+                    yield block
+            return register_upload(conn, case, actor, blocks(), filename=path.name,
+                                   evidence_item_id=evidence_item_id, max_bytes=size + 1,
+                                   original_path=str(path))
+    return _register(conn, case, actor, filename=path.name, original_path=str(path),
+                     stored_path=None, size=size, sha256=sha,
+                     evidence_item_id=evidence_item_id, how="path")
+
+
+# ---- preview ----------------------------------------------------------------------------
+
+
+def preview_source(conn: sqlite3.Connection, case: CaseRef, source_id: int, *,
+                   importer_name: str | None, options: dict[str, Any],
+                   mapping: Mapping | None, limit: int = 25) -> dict[str, Any]:
+    row = _source_row(conn, source_id)
+    path = source_path(case, row)
+    if not path.is_file():
+        raise NotFound("the source file is no longer available at its registered location")
+    with open(path, "rb") as fh:
+        head = fh.read(256 * 1024)
+    candidates = registry.detect(path, head)
+    if importer_name:
+        try:
+            importer = registry.get(importer_name)
+        except KeyError as exc:
+            raise Invalid(str(exc)) from exc
+    elif candidates:
+        importer = candidates[0][0]
+    else:
+        raise Invalid("no importer recognises this file; choose one explicitly")
+    try:
+        preview = importer.preview(path, options, limit=limit)
+    except ImportError_ as exc:
+        raise Invalid(str(exc)) from exc
+    suggested = suggest_mapping(preview.fields)
+    effective = mapping or suggested
+    missing = [f for f in effective.referenced_fields() if f not in preview.fields]
+    records = []
+    for record in preview.records:
+        norm = normalise(record, effective)
+        records.append({
+            "locator": record.locator,
+            "fields": record.fields,
+            "normalised": {k: norm[k] for k in ("artifact_type", "title", "actor", "recipients",
+                                                 "original_id", "original_path", "ts_utc",
+                                                 "ts_original", "ts_status", "ts_tz",
+                                                 "ts_precision")},
+            "warnings": norm["parse_warnings"],
+            "injection_flags": norm["injection_flags"],
+        })
+    return {
+        "source": describe_source(conn, source_id),
+        "importer": {"name": importer.name, "label": importer.label, "version": importer.version},
+        "candidates": [{"name": imp.name, "label": imp.label, "confidence": res.confidence,
+                        "format": res.format} for imp, res in candidates],
+        "options": preview.options,
+        "choices": preview.choices,
+        "fields": preview.fields,
+        "records": records,
+        "suggested_mapping": suggested.model_dump(),
+        "mapping": effective.model_dump(),
+        "mapping_missing_fields": missing,
+        "notes": preview.notes + [
+            "Suggested mapping is based on generic column names only. Confirm every field; "
+            "no compatibility with a specific forensic tool is implied."
+        ],
+    }
+
+
+# ---- dataset creation and the ingestion job ---------------------------------------------
+
+
+def create_dataset(conn: sqlite3.Connection, case: CaseRef, actor: Actor, source_id: int, *,
+                   name: str, importer_name: str, options: dict[str, Any], mapping: Mapping,
+                   source_tool: str, source_tool_version: str, evidence_item_id: int | None,
+                   allow_duplicate_source: bool) -> int:
+    row = _source_row(conn, source_id)
+    try:
+        importer = registry.get(importer_name)
+    except KeyError as exc:
+        raise Invalid(str(exc)) from exc
+    evidence_item_id = evidence_item_id if evidence_item_id is not None else row["evidence_item_id"]
+    _check_evidence(conn, evidence_item_id)
+    active = conn.execute(
+        "SELECT COUNT(*) FROM datasets WHERE source_file_id = ? AND withdrawn = 0"
+        " AND status != 'failed'", (source_id,)).fetchone()[0]
+    if active and not allow_duplicate_source:
+        raise Conflict("this source file has already been ingested into this case; "
+                       "confirm to ingest it again", code="duplicate_source")
+    path = source_path(case, row)
+    try:
+        effective = importer.preview(path, options, limit=1).options
+    except ImportError_ as exc:
+        raise Invalid(str(exc)) from exc
+    config = {"importer_options": effective, "mapping": mapping.model_dump(),
+              "chunking": {"chars": CHUNK_CHARS, "overlap": CHUNK_OVERLAP}}
+    with tx(conn):
+        cur = conn.execute(
+            "INSERT INTO datasets (source_file_id, evidence_item_id, name, importer,"
+            " importer_version, source_tool, source_tool_version, mapping_json, status,"
+            " created_at, created_by) VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)",
+            (source_id, evidence_item_id, name.strip() or row["original_filename"], importer.name,
+             importer.version, source_tool.strip(), source_tool_version.strip(),
+             json.dumps(config, ensure_ascii=False, sort_keys=True), utc_now(), actor.id),
+        )
+        dataset_id = int(cur.lastrowid)
+        audit.append(conn, case.case_uuid, actor, "dataset.created", object_type="dataset",
+                     object_id=dataset_id,
+                     payload={"source_file_id": source_id, "source_sha256": row["sha256"],
+                              "importer": importer.name, "importer_version": importer.version,
+                              "source_tool_declared": source_tool, "config": config,
+                              "duplicate_source_confirmed": bool(active)})
+    return dataset_id
+
+
+def _existing_hashes(conn: sqlite3.Connection, hashes: list[str]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for start in range(0, len(hashes), 500):
+        part = hashes[start:start + 500]
+        marks = ",".join("?" * len(part))
+        for sha, first in conn.execute(
+                f"SELECT record_sha256, MIN(id) FROM artifacts WHERE record_sha256 IN ({marks})"
+                " GROUP BY record_sha256", part):
+            found[sha] = first
+    return found
+
+
+def _insert_batch(conn: sqlite3.Connection, dataset: sqlite3.Row, batch: list[tuple[int, dict[str, Any]]],
+                  counters: dict[str, int]) -> None:
+    known = _existing_hashes(conn, list({n["record_sha256"] for _, n in batch}))
+    now = utc_now()
+    chunk_rows: list[tuple[int, int, int, int]] = []
+    ts_rows: list[tuple[Any, ...]] = []
+    for seq, norm in batch:
+        duplicate_of = known.get(norm["record_sha256"])
+        cur = conn.execute(
+            "INSERT INTO artifacts (dataset_id, evidence_item_id, source_file_id, source_seq,"
+            " source_locator, artifact_type, original_id, original_path, title, actor, recipients,"
+            " ts_utc, ts_original, ts_status, ts_tz, ts_precision, original_json, search_text,"
+            " record_sha256, duplicate_of, parse_warnings, injection_flags, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (dataset["id"], dataset["evidence_item_id"], dataset["source_file_id"], seq,
+             norm["source_locator"], norm["artifact_type"], norm["original_id"],
+             norm["original_path"], norm["title"], norm["actor"], norm["recipients"],
+             norm["ts_utc"], norm["ts_original"], norm["ts_status"], norm["ts_tz"],
+             norm["ts_precision"], norm["original_json"], norm["search_text"],
+             norm["record_sha256"], duplicate_of,
+             json.dumps(norm["parse_warnings"], ensure_ascii=False) if norm["parse_warnings"] else None,
+             json.dumps(norm["injection_flags"]) if norm["injection_flags"] else None, now),
+        )
+        artifact_id = int(cur.lastrowid)
+        if duplicate_of is None:
+            known[norm["record_sha256"]] = artifact_id
+        else:
+            counters["duplicates"] += 1
+        if norm["parse_warnings"]:
+            counters["warnings"] += 1
+        counters["records"] += 1
+        for index, (start, end) in enumerate(chunk_spans(norm["search_text"])):
+            if end > start:
+                chunk_rows.append((artifact_id, index, start, end))
+        for role, name, parsed in norm["timestamps"]:
+            ts_rows.append((artifact_id, role, name, parsed.original, parsed.utc, parsed.status,
+                            parsed.tz, parsed.precision))
+    conn.executemany("INSERT INTO chunks (artifact_id, chunk_index, char_start, char_end)"
+                     " VALUES (?,?,?,?)", chunk_rows)
+    conn.executemany("INSERT INTO artifact_timestamps (artifact_id, role, source_field, original,"
+                     " utc, status, tz, precision) VALUES (?,?,?,?,?,?,?,?)", ts_rows)
+
+
+def run_ingest(ctx: JobContext) -> None:
+    """Job handler: stream a source file into artifacts, committing a checkpoint per batch."""
+    dataset_id = int(ctx.params["dataset_id"])
+    with ctx.store.open_db(ctx.case, bulk=True) as conn:
+        dataset = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+        if dataset is None:
+            raise NotFound("dataset not found")
+        source = _source_row(conn, dataset["source_file_id"])
+        config = json.loads(dataset["mapping_json"])
+        mapping = Mapping.model_validate(config["mapping"])
+        importer = registry.get(dataset["importer"])
+        path = source_path(ctx.case, source)
+        counters = {"records": dataset["record_count"], "warnings": dataset["warning_count"],
+                    "duplicates": dataset["duplicate_count"]}
+        next_seq = int(ctx.checkpoint.get("next_seq", 0))
+
+        def finish(status: str, action: str, extra: dict[str, Any]) -> None:
+            with tx(conn):
+                conn.execute(
+                    "UPDATE datasets SET status = ?, record_count = ?, warning_count = ?,"
+                    " duplicate_count = ?, completed_at = ? WHERE id = ?",
+                    (status, counters["records"], counters["warnings"], counters["duplicates"],
+                     utc_now() if status == "complete" else None, dataset_id))
+                audit.append(conn, ctx.case.case_uuid, ctx.actor, action, object_type="dataset",
+                             object_id=dataset_id, payload={**counters, **extra})
+
+        try:
+            with tx(conn):
+                conn.execute("UPDATE datasets SET status = 'ingesting' WHERE id = ?", (dataset_id,))
+            if not path.is_file():
+                raise ImportError_("the source file is no longer available at its registered location")
+            ctx.set_progress(0, source["size_bytes"], "verifying source file hash")
+            if file_sha256(path) != source["sha256"]:
+                raise ImportError_("source file hash no longer matches the registered SHA-256")
+            ctx.set_progress(0, source["size_bytes"],
+                             "ingesting" if not next_seq else f"resuming after record {next_seq}")
+
+            def flush(batch: list[tuple[int, dict[str, Any]]]) -> None:
+                with tx(conn):
+                    _insert_batch(conn, dataset, batch, counters)
+                    conn.execute(
+                        "UPDATE datasets SET record_count = ?, warning_count = ?,"
+                        " duplicate_count = ? WHERE id = ?",
+                        (counters["records"], counters["warnings"], counters["duplicates"],
+                         dataset_id))
+                    ctx.save(conn, {"next_seq": batch[-1][0] + 1})
+
+            batch: list[tuple[int, dict[str, Any]]] = []
+            records = importer.iter_records(path, config["importer_options"],
+                                            lambda n: ctx.set_progress(current=n))
+            for seq, record in enumerate(records):
+                if seq < next_seq:
+                    continue  # committed before the interruption
+                batch.append((seq, normalise(record, mapping)))
+                if len(batch) >= BATCH_SIZE:
+                    flush(batch)
+                    batch = []
+                    ctx.check()
+            if batch:
+                flush(batch)
+            ctx.set_progress(source["size_bytes"], source["size_bytes"],
+                             f"{counters['records']} records ingested")
+            finish("complete", "dataset.ingested", {"source_sha256": source["sha256"]})
+        except Exception as exc:
+            from forai.jobs import JobCancelled, JobInterrupted
+
+            if isinstance(exc, JobCancelled):
+                finish("cancelled", "dataset.ingest_cancelled", {})
+            elif isinstance(exc, JobInterrupted):
+                finish("interrupted", "dataset.ingest_interrupted", {})
+            else:
+                finish("failed", "dataset.ingest_failed", {"error": f"{type(exc).__name__}: {exc}"})
+            raise

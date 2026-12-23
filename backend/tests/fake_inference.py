@@ -1,0 +1,264 @@
+"""A fake local inference server for tests and UI demonstrations.
+
+It implements the request/response shapes of the Ollama REST API and of the
+OpenAI-compatible API that the workbench uses. It contains no model: embeddings are a
+deterministic bag-of-words hash and chat replies are scripted. It exists so the test
+suite can exercise real HTTP, streaming, errors and cancellation without a GPU.
+
+Never point a real examination at this server.
+
+    python fake_inference.py --port 11434
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import math
+import re
+import socket
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.routing import Route
+
+DIM = 64
+CHAT_DIGEST = "c0ffee" + "0" * 58
+EMBED_DIGEST = "e1bed0" + "0" * 58
+_LABEL = re.compile(r"<<EVIDENCE [0-9a-f]+ (S\d+)>>")
+
+
+def embed_text(text: str) -> list[float]:
+    vector = [0.0] * DIM
+    for token in re.findall(r"\w+", text.lower()):
+        index = int.from_bytes(hashlib.sha1(token.encode()).digest()[:4], "big") % DIM  # noqa: S324
+        vector[index] += 1.0
+    norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+    return [v / norm for v in vector]
+
+
+def default_reply(messages: list[dict[str, Any]]) -> str:
+    labels = _LABEL.findall(messages[-1]["content"])
+    if not labels:
+        return "No records were supplied, so the question cannot be answered from the evidence."
+    parts = [f"The supplied record describes the matter [{labels[0]}]."]
+    if len(labels) > 1:
+        parts.append(f"A second record adds detail [{labels[0]}, {labels[1]}].")
+    parts.append("Interpretation: this sentence carries no source reference.")
+    parts.append("An invented reference follows [S99].")
+    return " ".join(parts)
+
+
+class FakeInference:
+    def __init__(self) -> None:
+        self.reset()
+        self.app = Starlette(routes=[
+            Route("/api/version", self._version),
+            Route("/api/tags", self._tags),
+            Route("/api/ps", self._ps),
+            Route("/api/show", self._show, methods=["POST"]),
+            Route("/api/chat", self._chat, methods=["POST"]),
+            Route("/api/embed", self._embed, methods=["POST"]),
+            Route("/v1/models", self._v1_models),
+            Route("/v1/chat/completions", self._v1_chat, methods=["POST"]),
+            Route("/v1/embeddings", self._v1_embed, methods=["POST"]),
+        ])
+        self.url = ""
+        self._server: uvicorn.Server | None = None
+
+    def reset(self) -> None:
+        self.reply: Callable[[list[dict[str, Any]]], str] = default_reply
+        self.thinking = ""
+        self.token_delay = 0.0
+        self.first_token_delay = 0.0
+        self.chat_error: str | None = None  # 'http500' | 'oom' | 'midstream' | 'drop'
+        self.embed_max_batch: int | None = None  # larger batches fail (to test splitting)
+        self.embed_fail_times = 0  # next N embed calls fail with HTTP 500
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.tokens_sent = 0
+        self.streams_finished = 0
+        self.prompt_eval_count: int | None = None
+
+    # ---- lifecycle ----------------------------------------------------------------------
+
+    def start(self, port: int = 0) -> str:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        self.url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        config = uvicorn.Config(self.app, log_level="warning", access_log=False)
+        self._server = uvicorn.Server(config)
+        threading.Thread(target=self._server.run, kwargs={"sockets": [sock]}, daemon=True).start()
+        deadline = time.time() + 10
+        while not self._server.started and time.time() < deadline:
+            time.sleep(0.02)
+        return self.url
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+
+    # ---- Ollama API ---------------------------------------------------------------------
+
+    async def _version(self, _: Request) -> JSONResponse:
+        return JSONResponse({"version": "0.0.0-fake"})
+
+    def _models(self) -> list[dict[str, Any]]:
+        def entry(name: str, digest: str, family: str, size: int) -> dict[str, Any]:
+            return {"name": name, "model": name, "modified_at": "2026-01-01T00:00:00Z",
+                    "size": size, "digest": digest,
+                    "details": {"parent_model": "", "format": "gguf", "family": family,
+                                "families": [family], "parameter_size": "1M",
+                                "quantization_level": "Q4_K_M"}}
+        remote = entry("big-remote:cloud", "f" * 64, "remote", 0)
+        remote.update(remote_model="big-remote", remote_host="https://ollama.com")
+        return [entry("fake-chat:latest", CHAT_DIGEST, "fake", 1000),
+                entry("fake-embed:latest", EMBED_DIGEST, "fake-embed", 500), remote]
+
+    async def _tags(self, _: Request) -> JSONResponse:
+        return JSONResponse({"models": self._models()})
+
+    async def _ps(self, _: Request) -> JSONResponse:
+        return JSONResponse({"models": [{"name": "fake-chat:latest", "size": 1000,
+                                         "size_vram": 1000, "expires_at": "2099-01-01T00:00:00Z"}]})
+
+    async def _show(self, request: Request) -> JSONResponse:
+        body = await request.json()
+        name = body.get("model", "")
+        if name not in {m["name"] for m in self._models()}:
+            return JSONResponse({"error": f"model '{name}' not found"}, status_code=404)
+        embed = "embed" in name
+        return JSONResponse({
+            "details": {"family": "fake"},
+            "capabilities": ["embedding"] if embed else ["completion", "thinking"],
+            "model_info": {"fake.context_length": 8192, "fake.embedding_length": DIM},
+        })
+
+    async def _chat(self, request: Request) -> Any:
+        body = await request.json()
+        self.requests.append(("/api/chat", body))
+        if self.chat_error == "http500":
+            return JSONResponse({"error": "internal failure in fake runner"}, status_code=500)
+        if self.chat_error == "oom":
+            return JSONResponse({"error": "model requires more system memory (40.0 GiB) than is "
+                                          "available (11.9 GiB)"}, status_code=500)
+        model = body.get("model")
+        if model not in {m["name"] for m in self._models()}:
+            return JSONResponse({"error": f"model '{model}' not found"}, status_code=404)
+        reply = self.reply(body["messages"])
+        stats = {"done_reason": "stop", "total_duration": 1, "load_duration": 1,
+                 "prompt_eval_count": self.prompt_eval_count
+                 or sum(len(m["content"]) for m in body["messages"]) // 4,
+                 "eval_count": len(reply.split()), "eval_duration": 1}
+        if body.get("format") is not None and not body.get("stream", True):
+            return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply},
+                                 "done": True, **stats})
+        if not body.get("stream", True):
+            return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply,
+                                                             "thinking": self.thinking},
+                                 "done": True, **stats})
+
+        async def lines() -> AsyncIterator[bytes]:
+            def line(payload: dict[str, Any]) -> bytes:
+                return (json.dumps({"model": model, "created_at": "2026-01-01T00:00:00Z", **payload})
+                        + "\n").encode()
+            if self.first_token_delay:
+                await asyncio.sleep(self.first_token_delay)
+            if self.thinking:
+                yield line({"message": {"role": "assistant", "content": "",
+                                        "thinking": self.thinking}, "done": False})
+            tokens = re.findall(r"\S+\s*", reply)
+            for index, token in enumerate(tokens):
+                if self.chat_error == "midstream" and index == 2:
+                    yield (json.dumps({"error": "runner process has terminated"}) + "\n").encode()
+                    return
+                if self.chat_error == "drop" and index == 2:
+                    return
+                yield line({"message": {"role": "assistant", "content": token}, "done": False})
+                self.tokens_sent += 1
+                if self.token_delay:
+                    await asyncio.sleep(self.token_delay)
+            yield line({"message": {"role": "assistant", "content": ""}, "done": True, **stats})
+            self.streams_finished += 1
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+    def _embed_many(self, texts: list[str]) -> list[list[float]] | JSONResponse:
+        if self.embed_fail_times > 0:
+            self.embed_fail_times -= 1
+            return JSONResponse({"error": "temporary embedding failure"}, status_code=500)
+        if self.embed_max_batch is not None and len(texts) > self.embed_max_batch:
+            return JSONResponse({"error": "failed to allocate memory for batch"}, status_code=500)
+        return [embed_text(t) for t in texts]
+
+    async def _embed(self, request: Request) -> JSONResponse:
+        body = await request.json()
+        self.requests.append(("/api/embed", body))
+        texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+        result = self._embed_many(texts)
+        if isinstance(result, JSONResponse):
+            return result
+        return JSONResponse({"model": body["model"], "embeddings": result, "total_duration": 1})
+
+    # ---- OpenAI-compatible API ----------------------------------------------------------
+
+    async def _v1_models(self, _: Request) -> JSONResponse:
+        return JSONResponse({"object": "list", "data": [
+            {"id": "fake-chat:latest", "object": "model"},
+            {"id": "fake-embed:latest", "object": "model"}]})
+
+    async def _v1_chat(self, request: Request) -> Any:
+        body = await request.json()
+        self.requests.append(("/v1/chat/completions", body))
+        if self.chat_error == "http500":
+            return JSONResponse({"error": {"message": "internal failure"}}, status_code=500)
+        reply = self.reply(body["messages"])
+        usage = {"prompt_tokens": 10, "completion_tokens": len(reply.split())}
+        if not body.get("stream"):
+            return JSONResponse({"choices": [{"message": {"role": "assistant", "content": reply},
+                                              "finish_reason": "stop"}], "usage": usage})
+
+        async def events() -> AsyncIterator[bytes]:
+            for token in re.findall(r"\S+\s*", reply):
+                chunk = {"choices": [{"delta": {"content": token}, "finish_reason": None}]}
+                yield f"data: {json.dumps(chunk)}\n\n".encode()
+                self.tokens_sent += 1
+                if self.token_delay:
+                    await asyncio.sleep(self.token_delay)
+            yield f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})}\n\n".encode()
+            yield f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    async def _v1_embed(self, request: Request) -> JSONResponse:
+        body = await request.json()
+        self.requests.append(("/v1/embeddings", body))
+        texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+        result = self._embed_many(texts)
+        if isinstance(result, JSONResponse):
+            return JSONResponse({"error": {"message": "embedding failure"}}, status_code=500)
+        return JSONResponse({"data": [{"index": i, "embedding": v} for i, v in enumerate(result)]})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Fake inference server (tests and demos only)")
+    parser.add_argument("--port", type=int, default=11434)
+    parser.add_argument("--token-delay", type=float, default=0.03)
+    args = parser.parse_args()
+    fake = FakeInference()
+    fake.token_delay = args.token_delay
+    print(f"FAKE inference server on http://127.0.0.1:{args.port} - not a model, demo only")
+    uvicorn.run(fake.app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,188 @@
+"""Workbench-level routes: status, settings, inference endpoint management."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+from forai import __version__, audit
+from forai.api.deps import AppState, get_state
+from forai.audit import Actor
+from forai.cases import REGISTRY_SCOPE
+from forai.db import tx
+from forai.errors import AppError, Invalid
+from forai.inference.base import InferenceError
+from forai.inference.factory import build_provider
+from forai.ingest import registry
+from forai.resources import snapshot
+from forai.settings import (
+    ExaminerProfile,
+    InferenceSettings,
+    load_examiner,
+    load_inference,
+    save,
+)
+
+router = APIRouter(prefix="/api")
+
+
+def _public_inference(settings: InferenceSettings) -> dict[str, Any]:
+    data = settings.model_dump()
+    data["api_key_set"] = bool(data.pop("api_key"))
+    return data
+
+
+def _actor_or_system(state: AppState) -> Actor:
+    with state.store.registry() as reg:
+        profile = load_examiner(reg)
+    return Actor(profile.name, profile.examiner_id) if profile.is_set else Actor.system()
+
+
+@router.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "version": __version__}
+
+
+@router.get("/status")
+def status(state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        settings = load_inference(reg)
+        examiner = load_examiner(reg)
+    inference: dict[str, Any] = {"provider": settings.provider, "base_url": settings.base_url,
+                                 "chat_model": settings.chat_model,
+                                 "embedding_model": settings.embedding_model, "ok": False,
+                                 "version": "", "detail": "", "running": [], "network": ""}
+    key = f"{settings.provider}|{settings.base_url}"
+    cached = state.cached_health(key)
+    if cached is None:
+        try:
+            provider, endpoint = build_provider(
+                settings.model_copy(update={"connect_timeout_s": 2.0}), state.config)
+            cached = {**provider.health(), "network": endpoint.network}
+            cached["running"] = provider.running() if cached["ok"] else []
+        except AppError as exc:
+            cached = {"ok": False, "version": "", "detail": exc.message, "running": [], "network": ""}
+        state.health_cache = (time.monotonic(), key, cached)
+    inference.update(cached)
+    return {
+        "version": __version__,
+        "examiner": examiner.model_dump(),
+        "examiner_set": examiner.is_set,
+        "inference": inference,
+        "jobs": state.jobs.active_summary(),
+        "resources": snapshot(state.config.data_dir),
+        "policy": {"allow_lan_inference": state.config.allow_lan_inference,
+                   "allow_public_inference": state.config.allow_public_inference,
+                   "path_import_enabled": bool(state.config.import_roots),
+                   "import_roots": [str(p) for p in state.config.import_roots],
+                   "bind_host": state.config.host},
+        "data_dir": str(state.config.data_dir),
+    }
+
+
+@router.get("/settings")
+def get_settings(state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        return {"examiner": load_examiner(reg).model_dump(),
+                "inference": _public_inference(load_inference(reg))}
+
+
+@router.put("/settings/examiner")
+def put_examiner(profile: ExaminerProfile, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    if not profile.is_set:
+        raise Invalid("examiner name and identifier are required")
+    with state.store.registry() as reg, tx(reg):
+        save(reg, "examiner", profile)
+        audit.append(reg, REGISTRY_SCOPE, Actor(profile.name, profile.examiner_id),
+                     "settings.examiner_changed", payload=profile.model_dump())
+    return profile.model_dump()
+
+
+class InferenceUpdate(InferenceSettings):
+    api_key: str | None = Field(default=None, max_length=500)  # None keeps the stored key
+
+
+@router.put("/settings/inference")
+def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        current = load_inference(reg)
+        data = update.model_dump()
+        if data["api_key"] is None:
+            data["api_key"] = current.api_key
+        settings = InferenceSettings.model_validate(data)
+        build_provider(settings, state.config)  # raises EndpointRejected when not permitted
+        with tx(reg):
+            save(reg, "inference", settings)
+            audit.append(reg, REGISTRY_SCOPE, _actor_or_system(state), "settings.inference_changed",
+                         payload=_public_inference(settings))
+    state.health_cache = (0.0, "", {})
+    return _public_inference(settings)
+
+
+class EndpointTest(BaseModel):
+    provider: Literal["ollama", "openai_compatible"] | None = None
+    base_url: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/inference/test")
+def test_endpoint(body: EndpointTest, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    """Check an endpoint against the policy and try to reach it. Nothing is saved."""
+    with state.store.registry() as reg:
+        settings = load_inference(reg)
+    changes = {k: v for k, v in body.model_dump().items() if v}
+    settings = InferenceSettings.model_validate({**settings.model_dump(), **changes})
+    provider, endpoint = build_provider(settings, state.config)
+    result = provider.health()
+    models: list[dict[str, Any]] = []
+    if result["ok"]:
+        try:
+            models = [m.as_dict() for m in provider.list_models()]
+        except InferenceError as exc:
+            result = {"ok": False, "version": result["version"], "detail": exc.message}
+    return {**result, "network": endpoint.network, "base_url": endpoint.url,
+            "models": len(models), "remote_models": sum(1 for m in models if m["remote"])}
+
+
+@router.get("/inference/models")
+def list_models(state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        settings = load_inference(reg)
+    provider, _ = build_provider(settings, state.config)
+    try:
+        models = provider.list_models()
+    except InferenceError as exc:
+        raise AppError(exc.message, code=f"inference_{exc.kind}", status_code=503) from exc
+    return {"models": [{**m.as_dict(), "selectable": not m.remote} for m in models],
+            "note": "Models served from a remote host (cloud) are listed but cannot be selected."}
+
+
+@router.get("/inference/models/{name:path}")
+def model_details(name: str, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        settings = load_inference(reg)
+    provider, _ = build_provider(settings, state.config)
+    try:
+        return provider.model_info(name).as_dict()
+    except InferenceError as exc:
+        raise AppError(exc.message, code=f"inference_{exc.kind}",
+                       status_code=503 if exc.kind in ("connection", "timeout") else 422) from exc
+
+
+@router.get("/importers")
+def importers() -> dict[str, Any]:
+    return {"importers": [{"name": i.name, "label": i.label, "version": i.version,
+                           "extensions": list(i.extensions)} for i in registry.all_importers()]}
+
+
+@router.get("/audit")
+def registry_audit(after_seq: int = 0, limit: int = 200,
+                   state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        rows = [dict(r) for r in reg.execute(
+            "SELECT * FROM audit_log WHERE seq > ? ORDER BY seq LIMIT ?",
+            (after_seq, max(1, min(limit, 1000))))]
+        verification = audit.verify(reg, REGISTRY_SCOPE)
+    return {"entries": rows, "verification": verification}

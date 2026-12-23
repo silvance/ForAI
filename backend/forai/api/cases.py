@@ -1,0 +1,127 @@
+"""Case lifecycle routes."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from forai.api.deps import AppState, get_actor, get_case, get_state
+from forai.audit import Actor
+from forai.cases import CaseRef
+from forai.errors import Conflict, Invalid
+from forai.settings import load_examiner
+
+router = APIRouter(prefix="/api")
+
+
+class CaseCreate(BaseModel):
+    case_number: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=300)
+    description: str = Field(default="", max_length=10_000)
+
+
+class CaseUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=300)
+    description: str | None = Field(default=None, max_length=10_000)
+
+
+class CaseDelete(BaseModel):
+    confirm_case_number: str
+
+
+@router.get("/cases")
+def list_cases(state: AppState = Depends(get_state)) -> dict[str, Any]:
+    return {"cases": state.store.list_cases()}
+
+
+@router.post("/cases", status_code=201)
+def create_case(body: CaseCreate, state: AppState = Depends(get_state),
+                actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    with state.store.registry() as reg:
+        examiner = load_examiner(reg)
+    return state.store.create(actor, examiner, case_number=body.case_number, name=body.name,
+                              description=body.description)
+
+
+@router.get("/cases/{case_uuid}")
+def get_case_info(case: CaseRef = Depends(get_case),
+                  state: AppState = Depends(get_state)) -> dict[str, Any]:
+    return state.store.describe(case)
+
+
+@router.patch("/cases/{case_uuid}")
+def update_case(body: CaseUpdate, case: CaseRef = Depends(get_case),
+                state: AppState = Depends(get_state),
+                actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    if case.status != "open":
+        raise Conflict("this case is archived and read-only", code="case_archived")
+    return state.store.update(case, actor, name=body.name, description=body.description)
+
+
+@router.post("/cases/{case_uuid}/archive")
+def archive_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state),
+                 actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    if state.jobs.has_active(case.case_uuid):
+        raise Conflict("jobs are still running for this case")
+    return state.store.set_status(case, actor, "archived")
+
+
+@router.post("/cases/{case_uuid}/reopen")
+def reopen_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state),
+                actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    return state.store.set_status(case, actor, "open")
+
+
+@router.post("/cases/{case_uuid}/export")
+def export_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state),
+                actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    if state.jobs.has_active(case.case_uuid):
+        raise Conflict("wait for running jobs to finish before exporting this case")
+    result = state.store.export(case, actor)
+    result["download_url"] = f"/api/exports/{result['file_name']}"
+    result["directory"] = str(state.config.exports_dir)
+    return result
+
+
+@router.get("/exports/{file_name}")
+def download_export(file_name: str, state: AppState = Depends(get_state)) -> FileResponse:
+    path = state.store.export_path(file_name)
+    return FileResponse(path, media_type="application/zip", filename=file_name)
+
+
+@router.delete("/cases/{case_uuid}")
+def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case),
+                state: AppState = Depends(get_state),
+                actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    if state.jobs.has_active(case.case_uuid):
+        raise Conflict("jobs are still running for this case")
+    state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
+    return {"deleted": case.case_uuid}
+
+
+@router.post("/cases/import", status_code=201)
+async def import_case(request: Request, state: AppState = Depends(get_state),
+                      actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    """Restore a case from an archive sent as the raw request body."""
+    target = state.config.tmp_dir / f"upload-{uuid.uuid4().hex}.zip"
+    size = 0
+    digest = hashlib.sha256()
+    try:
+        with open(target, "wb") as out:
+            async for block in request.stream():
+                size += len(block)
+                if size > state.config.max_upload_bytes:
+                    raise Invalid("archive exceeds the configured maximum size")
+                digest.update(block)
+                out.write(block)
+        if size == 0:
+            raise Invalid("no archive was sent")
+        return await run_in_threadpool(state.store.import_archive, target, actor)
+    finally:
+        target.unlink(missing_ok=True)

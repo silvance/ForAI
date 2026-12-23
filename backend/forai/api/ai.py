@@ -1,0 +1,173 @@
+"""Evidence-grounded chat, AI run records, reviews and the case audit log."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+
+from fastapi import APIRouter, Depends
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from forai import __version__, audit
+from forai.api.deps import AppState, get_actor, get_case, get_open_case, get_state
+from forai.audit import Actor
+from forai.cases import CaseRef
+from forai.errors import NotFound
+from forai.rag import records
+from forai.rag import service as rag
+from forai.util import utc_now
+
+router = APIRouter(prefix="/api/cases/{case_uuid}")
+
+
+def _sse(event: dict[str, Any]) -> bytes:
+    if event["event"] == "ping":
+        return b": ping\n\n"
+    data = json.dumps(event["data"], ensure_ascii=False)
+    return f"event: {event['event']}\ndata: {data}\n\n".encode()
+
+
+@router.post("/chat")
+async def chat(body: rag.ChatRequest, case: CaseRef = Depends(get_open_case),
+               state: AppState = Depends(get_state),
+               actor: Actor = Depends(get_actor)) -> StreamingResponse:
+    """Ask a question about the evidence in scope. Responds with server-sent events:
+    ``run`` (sources), ``token``/``thinking`` (streamed text), ``error`` and ``final``."""
+    prepared = await run_in_threadpool(rag.prepare, state.store, case, actor, body)
+    cancel = asyncio.Event()
+    state.active_runs[prepared.run_uuid] = cancel
+
+    async def events() -> AsyncIterator[bytes]:
+        try:
+            async for event in rag.stream(state.store, prepared, cancel):
+                yield _sse(event)
+        finally:
+            state.active_runs.pop(prepared.run_uuid, None)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no"})
+
+
+@router.post("/chat/{run_uuid}/cancel")
+async def cancel_chat(run_uuid: str, case: CaseRef = Depends(get_case),
+                      state: AppState = Depends(get_state)) -> dict[str, Any]:
+    event = state.active_runs.get(run_uuid)
+    if event is None:
+        raise NotFound("no active run with this identifier")
+    event.set()
+    return {"run_uuid": run_uuid, "cancel_requested": True}
+
+
+@router.get("/conversations")
+def conversations(case: CaseRef = Depends(get_case),
+                  state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.open_db(case) as conn:
+        rows = conn.execute(
+            "SELECT c.*, (SELECT COUNT(*) FROM ai_runs r WHERE r.conversation_id = c.id) AS runs,"
+            " (SELECT MAX(finished_at) FROM ai_runs r WHERE r.conversation_id = c.id) AS last_run_at"
+            " FROM conversations c ORDER BY c.id DESC LIMIT 500").fetchall()
+    return {"conversations": [dict(r) for r in rows]}
+
+
+@router.get("/ai-runs")
+def list_runs(conversation_id: int | None = None, limit: int = 100, before_id: int | None = None,
+              case: CaseRef = Depends(get_case),
+              state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.open_db(case) as conn:
+        return {"runs": records.list_runs(conn, conversation_id=conversation_id,
+                                          limit=max(1, min(limit, 500)), before_id=before_id)}
+
+
+@router.get("/ai-runs/{run_id}")
+def get_run(run_id: int, case: CaseRef = Depends(get_case),
+            state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.open_db(case) as conn:
+        return records.get_run(conn, run_id)
+
+
+class ReviewBody(BaseModel):
+    status: str
+    note: str = Field(default="", max_length=10_000)
+
+
+@router.post("/ai-runs/{run_id}/review")
+def review_run(run_id: int, body: ReviewBody, case: CaseRef = Depends(get_open_case),
+               state: AppState = Depends(get_state),
+               actor: Actor = Depends(get_actor)) -> dict[str, Any]:
+    with state.store.open_db(case) as conn:
+        return records.add_review(conn, case.case_uuid, actor, run_id, body.status, body.note)
+
+
+# ---- audit ------------------------------------------------------------------------------
+
+
+@router.get("/audit")
+def audit_entries(after_seq: int = 0, limit: int = 200, action: str | None = None,
+                  newest_first: bool = False, before_seq: int | None = None,
+                  case: CaseRef = Depends(get_case),
+                  state: AppState = Depends(get_state)) -> dict[str, Any]:
+    limit = max(1, min(limit, 1000))
+    cond, params = ["seq > ?"], [after_seq]
+    if before_seq is not None:
+        cond.append("seq < ?")
+        params.append(before_seq)
+    if action:
+        cond.append("action LIKE ?")
+        params.append(action.replace("%", "") + "%")
+    with state.store.open_db(case) as conn:
+        rows = conn.execute(
+            "SELECT seq, ts, actor_name, actor_id, action, object_type, object_id,"
+            " length(payload_json) AS payload_size,"
+            " CASE WHEN length(payload_json) <= 4000 THEN payload_json ELSE NULL END AS payload_json,"
+            f" software_version, prev_hash, entry_hash FROM audit_log WHERE {' AND '.join(cond)}"
+            f" ORDER BY seq {'DESC' if newest_first else 'ASC'} LIMIT ?", [*params, limit]).fetchall()
+        head_seq, head_hash = audit.head(conn, case.case_uuid)
+    return {"entries": [dict(r) for r in rows], "head": {"seq": head_seq, "hash": head_hash}}
+
+
+@router.get("/audit/entries/{seq}")
+def audit_entry(seq: int, case: CaseRef = Depends(get_case),
+                state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.open_db(case) as conn:
+        row = conn.execute("SELECT * FROM audit_log WHERE seq = ?", (seq,)).fetchone()
+    if row is None:
+        raise NotFound("audit entry not found")
+    return dict(row)
+
+
+@router.get("/audit/verify")
+def audit_verify(case: CaseRef = Depends(get_case),
+                 state: AppState = Depends(get_state)) -> dict[str, Any]:
+    with state.store.open_db(case) as conn:
+        return audit.verify(conn, case.case_uuid, check_ai_runs=True)
+
+
+@router.get("/audit/export")
+def audit_export(case: CaseRef = Depends(get_case),
+                 state: AppState = Depends(get_state)) -> StreamingResponse:
+    """The complete audit log as JSON Lines: a header line, every entry, and a trailer
+    holding the head hash and the verification result at export time."""
+
+    def lines() -> Iterator[bytes]:
+        with state.store.open_db(case) as conn:
+            verification = audit.verify(conn, case.case_uuid, check_ai_runs=True)
+            yield (json.dumps({"type": "forai-audit-export", "case_uuid": case.case_uuid,
+                               "case_number": case.case_number, "exported_at": utc_now(),
+                               "software_version": __version__,
+                               "genesis_hash": audit.genesis_hash(case.case_uuid)},
+                              ensure_ascii=False) + "\n").encode()
+            for entry in audit.iter_entries(conn):
+                if entry["seq"] > verification["head_seq"]:
+                    break
+                yield (json.dumps({"type": "entry", **entry}, ensure_ascii=False) + "\n").encode()
+            yield (json.dumps({"type": "trailer", "verification": verification},
+                              ensure_ascii=False) + "\n").encode()
+
+    name = f"audit_{case.case_number}_{utc_now()[:19].replace(':', '')}.jsonl"
+    name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)
+    return StreamingResponse(lines(), media_type="application/x-ndjson",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
