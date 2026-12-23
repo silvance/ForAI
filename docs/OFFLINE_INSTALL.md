@@ -149,7 +149,7 @@ With Ollama running and models present:
 ```
 
 This checks the endpoint policy, model discovery, remote-model markers, streaming, token
-counts, a cited answer, a planted instruction, structured output, cancellation (by timing
+counts, a cited answer, a planted instruction, planted chat-template control tokens, structured output, cancellation (by timing
 a follow-up request after the stream is closed), embeddings, whether the server refuses a
 prompt and an embedding input that are too large (rather than shortening them without
 saying so), and how the workbench's token estimate compares with the model's own count,
@@ -158,8 +158,9 @@ with the workstation's installation record. Read the WARN lines: "oversized prom
 means the server shortens prompts silently, "token estimate" below 1.0 means the
 workbench under-counts for this model and the context window should be set generously.
 
-The script has been run on Linux against Ollama 0.40.25 serving toy models with random
-weights, never with a real model and never on Windows. Until it has passed on the target
+The script has been run on Linux against Ollama 0.40.25, on a CPU, with toy random-weight
+models and with one small real chat and embedding model (all checks passed), never with
+a model of the intended size, never on a GPU and never on Windows. Until it has passed on the target
 machine with the models you will use, behaviour with real models is unverified.
 
 `python scripts\verify_bundle.py` can be run again at any time to confirm that the

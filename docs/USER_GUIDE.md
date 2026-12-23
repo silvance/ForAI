@@ -213,7 +213,10 @@ The protection that matters is you reading the sources.
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
 template version, the complete prompt, the passages supplied, the response and the
-validation result.
+validation result. The prompt is shown exactly as it was sent: each line of a record
+starts with the mark `│`, and sequences that a model could read as control tokens carry
+an invisible extra character. The stored record itself is unchanged; open it from the
+passage list to see it as imported.
 
 * Entries are chained by hash; they cannot be edited or removed through the application.
 * **Verify log and records** rechecks the chain, every AI run record, every stored

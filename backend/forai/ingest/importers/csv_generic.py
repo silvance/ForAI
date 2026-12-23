@@ -145,7 +145,7 @@ def _headers(row: list[str]) -> list[str]:
 
 class CsvImporter(Importer):
     name = "csv_generic"
-    version = "2"
+    version = "3"
     label = "Delimited text (CSV/TSV)"
     extensions = (".csv", ".tsv", ".tab", ".txt")
 

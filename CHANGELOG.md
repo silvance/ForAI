@@ -82,7 +82,7 @@ run against the first complete build. What changed as a result:
   "Exclude duplicates" can no longer hide the only visible copy. Hybrid search no longer
   drops content words. A refused passage no longer fails embedding for good; a damaged
   vector file is detected and rebuilt.
-* **Chat (prompt template version 2).** Source-derived header values cannot forge fields
+* **Chat (prompt template version 2, since replaced by 3).** Source-derived header values cannot forge fields
   or fences; earlier turns are fenced context instead of replayed assistant messages;
   pinned records respect withdrawal and are named in the coverage statement; a run record
   is written whatever happens; cancel is bound to the case; simultaneous answers are
@@ -137,6 +137,33 @@ Ollama 0.40.25 with toy random-weight models (`scripts/make_toy_models.py`); det
   may shorten prompts silently.
 * **Smoke test**: fixed a crash before the cancellation check; new checks for oversized
   prompts, oversized embedding inputs and the token estimate.
+
+#### First run with a real model
+
+One small chat model and one small embedding model on a CPU; details and limits of that
+test in `docs/KNOWN_LIMITATIONS.md`. Changes that followed:
+
+* **Control tokens in records are defused.** A record containing the chat template's own
+  control tokens around a planted system message replaced the model's answer. Every
+  sequence shaped like a control token (`<|name|>`, `<name>`, `<<NAME>>`, `[NAME]` and
+  their closing and full-width forms) is now broken with an invisible character in the
+  copy of a record, a header value, an earlier turn or the question that goes into a
+  prompt. Stored records are untouched; quotation checking ignores the inserted character.
+* **Every line of a record in a prompt is marked as quoted data** (`│`), whatever
+  character ends the line, and the system prompt says what the mark means. Prompt template
+  version 3.
+* Instruction-like text is looked for again when a passage is put into a prompt, so
+  cases imported by an older version are checked with the current patterns. The pattern
+  for control tokens covers more template families; importers are at version 3 because
+  the flags stored at import can differ.
+* The context budget counts the prompt as it is sent (marks and inserted characters
+  included) and no longer varies with the random marker code.
+* Citation checking: an initial before a name ("M. Voss") no longer splits a sentence.
+* The fake inference server obeys a planted ChatML turn the way the real one did, so the
+  tests fail if control tokens reach it.
+* Smoke test: new check "planted control tokens in evidence" (fails when the model
+  answers with the planted word alone). The script is now run by the test suite against
+  the fake server, including with the defence switched off.
 
 #### Deviations from the requested stack (justified in `docs/DECISIONS.md`)
 

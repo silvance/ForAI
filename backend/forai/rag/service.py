@@ -36,6 +36,7 @@ from forai.settings import InferenceSettings, load_inference
 from forai.util import canonical_json, replace_surrogates, sha256_hex, utc_now
 
 PING_SECONDS = 10.0
+_ESTIMATE_NONCE = "0a" * 6
 _CONTEXT_MARGIN = 256
 
 
@@ -236,10 +237,12 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
         nonce = guard.new_nonce()
         history = _history(conn, request.conversation_id, settings.history_turns) \
             if request.conversation_id else []
-        fixed_tokens = (prompts.estimate_tokens(prompts.system_prompt(nonce, 99))
-                        + prompts.estimate_tokens(request.question)
-                        + sum(prompts.estimate_tokens(q) + prompts.estimate_tokens(a) + 40
-                              for q, a in history) + 200)
+        # Estimates use a fixed stand-in for the nonce (the costliest shape one can have), so
+        # the same question over the same records always gets the same budget.
+        fixed_tokens = (prompts.estimate_tokens(prompts.system_prompt(_ESTIMATE_NONCE, 99))
+                        + prompts.estimate_tokens(guard.neutralise(request.question))
+                        + sum(prompts.estimate_tokens(guard.fence_earlier(i, _ESTIMATE_NONCE, q, a)) + 4
+                              for i, (q, a) in enumerate(history, start=1)) + 200)
         budget = options.num_ctx - settings.max_output_tokens - fixed_tokens - _CONTEXT_MARGIN
         if budget < 200:
             limited = (f" (this model's own context window, {options.num_ctx} tokens, is smaller "
@@ -264,7 +267,11 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             label = f"S{len(passages) + 1}"
             text = artifact["search_text"][start:end]
             header, header_flags = _header(conn, label, artifact)
-            cost = prompts.estimate_tokens(header) + prompts.estimate_tokens(text) + 30
+            # What is counted and scanned is the text as it will be sent: with control
+            # tokens broken and every line marked.
+            text_flags = guard.scan(text)
+            text = guard.neutralise(text)
+            cost = prompts.estimate_tokens(guard.fence(label, _ESTIMATE_NONCE, header, text)) + 4
             if used_tokens + cost > budget:
                 if "pinned" in cand.get("scores", {}):
                     # The examiner asked for this record by name; answering without it,
@@ -280,10 +287,13 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             used_tokens += cost
             passages.append(Passage(
                 label=label, artifact_id=artifact["id"], chunk_id=chunk_id, char_start=start,
-                char_end=end, header=header, text=guard.neutralise(text), rank=len(passages) + 1,
+                char_end=end, header=header, text=text, rank=len(passages) + 1,
                 scores=cand.get("scores", {}),
+                # The flags stored at import, plus what today's patterns find in this
+                # passage and its header: a case imported by an older version is still
+                # checked with the current ones.
                 injection_flags=sorted({*json.loads(artifact["injection_flags"] or "[]"),
-                                        *header_flags})))
+                                        *header_flags, *text_flags})))
         if dropped and not passages:
             # Sending the question with no records would make the model report that nothing
             # was found, when records were found and could not be shown to it.

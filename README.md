@@ -10,9 +10,9 @@ not make findings.
 
 > **Status: Phase 1 (0.1.0), development software.**
 > It has been tested on Linux with synthetic data and a scripted stand-in for the model,
-> and against a real Ollama server that served only toy models with random weights.
-> It has **not** been run with any real language model, **not** been run
-> on Windows (the `.bat` and `.ps1` scripts have never been executed), and **not** been
+> and against a real Ollama server on a CPU with toy models and one small real model.
+> It has **not** been run with a model of the size intended for casework or on a GPU,
+> **not** been run on Windows (the `.bat` and `.ps1` scripts have never been executed), and **not** been
 > validated for casework. It makes no claim of forensic soundness, evidentiary
 > reliability, or compatibility with any third-party forensic product. Read
 > [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) before using it.

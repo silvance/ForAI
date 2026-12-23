@@ -26,8 +26,9 @@ Details: `PHASE1_PLAN.md`.
 
 What Phase 1 has not been through: it was built and tested on Linux with synthetic data
 and a scripted fake inference server, and its inference code was run against one real
-Ollama server (0.40.25, Linux) serving toy models with random weights. It has not been run
-with any real model or on a GPU, and nothing has been run on Windows (the `.bat` and `.ps1` scripts have
+Ollama server (0.40.25, Linux, CPU) serving toy models with random weights and one small
+real model. It has not been run with a model of the intended size or on a GPU, and
+nothing has been run on Windows (the `.bat` and `.ps1` scripts have
 never been executed). Those checks are the first work of any deployment, and the
 installation procedure on Windows is only signed off in Phase 4.
 

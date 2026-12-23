@@ -17,7 +17,7 @@ validated citations beside the source records, and export a verifiable audit log
 | 7 | Inference providers | `inference/` | Ollama + OpenAI-compatible; policy; discovery; streaming; structured output; timeouts |
 | 8 | Embeddings and vector store | `search/vector_store`, `search/embedding` | batched, resumable embedding; exact search; filter support |
 | 9 | Search | `search/service` | five modes with shared filters and coverage statements |
-| 10 | Evidence-grounded chat | `rag/`, `api/ai` | versioned prompt template (`evidence_qa`, now version 2); injection guard; streaming; cancel; citation and quotation validation; immutable run records; review |
+| 10 | Evidence-grounded chat | `rag/`, `api/ai` | versioned prompt template (`evidence_qa`, now version 3); injection guard; streaming; cancel; citation and quotation validation; immutable run records; review |
 | 11 | UI | `frontend/` | shell, cases, evidence/import, search, AI analysis, audit, settings |
 | 12 | Synthetic data and tests | `samples/synthetic`, `backend/tests`, `frontend/src/test/` | datasets cover conflicts, missing metadata, Unicode, malformed input, injection attempts |
 | 13 | Documentation and scripts | `docs/`, `scripts/` | install, user, importer, deployment guides; launch scripts (the Windows ones written but never run on Windows); offline bundle builder and verifier; limitations |
@@ -46,9 +46,11 @@ What the automated tests cannot show: behaviour against a real Ollama server and
 models, and behaviour on Windows. `scripts/smoke_ollama.py` is provided for the first and
 must be run on the target workstation; until it has been, live-model behaviour is
 unverified. During Phase 1 a real Ollama server (0.40.25, Linux) was run with toy
-random-weight models built by `scripts/make_toy_models.py`, which showed how the API
-behaves and led to several corrections (`KNOWN_LIMITATIONS.md`); no real model and no
-Windows machine were available, and the Windows launch and install scripts have never
+random-weight models built by `scripts/make_toy_models.py` and then with one small real
+chat model and one small real embedding model, which showed how the API behaves and led
+to several corrections, one of them a record that took over the model
+(`KNOWN_LIMITATIONS.md`); no model of the intended size, no GPU and no Windows machine
+were available, and the Windows launch and install scripts have never
 been executed.
 
 ## Acceptance checks for the phase gate

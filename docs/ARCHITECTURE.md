@@ -197,12 +197,17 @@ question + scope (+ records pinned by the examiner)
    -> examiner reviews: confirmed / rejected / needs follow-up
 ```
 
-* The prompt is two messages, system and user (template `evidence_qa`, version 2). Each
+* The prompt is two messages, system and user (template `evidence_qa`, version 3). Each
   record is fenced with `<<EVIDENCE nonce Sn>>` lines; earlier turns of the conversation
   are placed inside the user message, fenced with `<<EARLIER nonce n>>`, and described
-  to the model as unverified context that must not be cited. Look-alike fence markers in
-  evidence text and header values are broken up before they reach the prompt, and header
-  values (which can come from evidence) are stripped of line breaks and separators.
+  to the model as unverified context that must not be cited. Inside a fence every line
+  starts with the mark `│ `, which the system prompt declares to mean quoted data.
+  Look-alike fence markers and anything shaped like a chat template's control token
+  (`<|name|>`, `<name>`, `[NAME]`, `<<NAME>>`) are broken with an invisible character in
+  evidence text, header values, earlier turns and the question before they reach the
+  prompt; header values (which can come from evidence) are also stripped of line breaks
+  and separators. The stored record is never altered; the run record keeps the prompt
+  exactly as sent.
 * A pinned record may lie outside the search scope (this is stated in a warning), but a
   record from a withdrawn dataset is refused (422 `pinned_withdrawn`) unless the scope
   includes withdrawn datasets.
@@ -240,9 +245,10 @@ embeddings. Implementations:
   routes give no way to ask for that refusal; runs through them say so.
 
 The test suite exercises both against the scripted fake server in `backend/tests/`.
-Both were also run against one real Ollama server (0.40.25, Linux) serving toy models
-with random weights, the second through Ollama's `/v1` routes: that shows how the API
-behaves and nothing about a real model. No other server product has been tried and none
+Both were also run against one real Ollama server (0.40.25, Linux, CPU) serving toy
+models with random weights, the second through Ollama's `/v1` routes, and the Ollama
+provider with one small real chat model and one small real embedding model: that shows
+how the API behaves and gives a first look at a real model, no more. No other server product has been tried and none
 is claimed to work (see `DEPLOYMENT.md` and `KNOWN_LIMITATIONS.md`).
 
 The context budget of a chat run is an estimate made without the model's tokenizer

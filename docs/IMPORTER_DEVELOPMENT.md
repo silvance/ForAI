@@ -11,7 +11,7 @@ Phase 1 ships two importers, both *generic*:
 | `csv_generic` | delimited text (comma, semicolon, tab, pipe) | `forai/ingest/importers/csv_generic.py` |
 | `json_generic` | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `forai/ingest/importers/json_generic.py` |
 
-Both are at importer version `2`. Neither knows the schema of any forensic product. They
+Both are at importer version `3`. Neither knows the schema of any forensic product. They
 read columns and keys as they are and the examiner maps them. Neither has been tested
 against exports of any named tool.
 

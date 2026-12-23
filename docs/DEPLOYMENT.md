@@ -130,9 +130,11 @@ does not follow HTTP redirects from the endpoint.
 ## Ollama
 
 Written from the Ollama REST documentation and run against one real server: Ollama
-0.40.25 on Linux, with toy models that have random weights. That shows how the API
-behaves, **not how any real model behaves**; nothing here has been run with a real model
-or on a GPU (see `KNOWN_LIMITATIONS.md`, "What was run against a real server"). Run
+0.40.25 on Linux, on a CPU, with toy models that have random weights and with one small
+real chat model and one small real embedding model. That shows how the API behaves and
+gives a first look at a real model; nothing here has been run with a model of the size
+intended for casework or on a GPU (see `KNOWN_LIMITATIONS.md`, "What was run against a
+real server"). Run
 `scripts/smoke_ollama.py` on the target workstation, with the models you will use, before
 relying on any of this:
 
@@ -183,6 +185,11 @@ you install):
 * **Model identity.** The digest reported by `/api/tags` is recorded with every AI run and
   every embedding index. If a model tag is updated, its digest changes; embeddings made
   with the old digest are kept but no longer used, and indexing must be run again.
+* **Control tokens.** The server tokenises a whole prompt at once, so a chat template's
+  control tokens are honoured wherever they stand, also inside a record (observed: a
+  record containing them replaced the model's answer). The workbench breaks every such
+  sequence in record-derived text before it is sent. No server setting was found that
+  does this; it does not depend on one.
 * **Choosing models.** Where the server says what a model can do, the workbench refuses
   a chat model that cannot chat, an embedding model that cannot embed, and "thinking" for
   a model without it (observed: the server answers such requests with HTTP 400 or 501).

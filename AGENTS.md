@@ -28,7 +28,8 @@ the tests pass.
    access or network access for the model. Its output is text that is displayed (never
    rendered as HTML/Markdown) and checked.
 5. **Evidence text is untrusted input** wherever it goes: SQL (parameters only), file
-   names, prompts (fenced with the per-request nonce via `forai/rag/guard.py`), the UI
+   names, prompts (fenced with the per-request nonce, control tokens broken and lines
+   marked, all via `forai/rag/guard.py`), the UI
    (text nodes only, never `dangerouslySetInnerHTML`).
 6. **The model never owns identifiers.** Citation labels are assigned by the server per
    request and validated after generation (`forai/rag/citations.py`). Do not let model
@@ -153,15 +154,19 @@ was found. When a real server shows behaviour the fake does not have, teach it t
 `tests/fake_inference.py` and say in a comment where it was observed. If no real server
 can be run at all, say so in the change description.
 
-Two things must not regress: chat requests ask the server to refuse a prompt that does
-not fit (`"truncate": false`), and `forai/rag/prompts.py::estimate_tokens` stays at or
-above the measured counts in `tests/test_citations.py`.
+Three things must not regress: chat requests ask the server to refuse a prompt that does
+not fit (`"truncate": false`); `forai/rag/prompts.py::estimate_tokens` stays at or above
+the measured counts in `tests/test_citations.py`; and nothing record-derived enters a
+prompt without `forai/rag/guard.py::neutralise` (which breaks chat-template control
+tokens - a record containing them took over a real model before that existed) and, for
+record text, the line marks added by `guard.fence`.
 
 ## What has never been run
 
-No real language model, no GPU and no Windows machine were available while this was
-built. A real Ollama server (0.40.25, Linux) was run, but only with toy models that have
-random weights: that tests the protocol, not a model. `scripts/*.bat`, `scripts/*.ps1`
+No GPU and no Windows machine were available while this was built, and no model of the
+size intended for casework. A real Ollama server (0.40.25, Linux, CPU) was run with toy
+random-weight models and with one small real chat model and one small real embedding
+model: a first look at real behaviour, not an evaluation. `scripts/*.bat`, `scripts/*.ps1`
 and the Windows branch of `forai/instance.py` are unexecuted. Do not describe any of it as
 working until someone has run it; record the result in `docs/KNOWN_LIMITATIONS.md` when
 they do.

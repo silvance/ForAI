@@ -30,8 +30,10 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
         re.I | re.S,
     ),
     "chat_template_tokens": re.compile(
-        r"<\|(im_start|im_end|system|user|assistant|endoftext|eot_id|start_header_id)\|>"
-        r"|\[/?INST\]|<<SYS>>|</?(system|assistant)>|^\s*#{2,}\s*(system|instruction)s?\b",
+        r"<[|｜][^<>|｜\n]{1,40}[|｜]>"
+        r"|\[/?(INST|SYSTEM_PROMPT|AVAILABLE_TOOLS|TOOL_CALLS|TOOL_RESULTS)\]|<</?SYS>>"
+        r"|</?(system|assistant|user|think|tool_call|tool_response|start_of_turn|end_of_turn|bos|eos)>"
+        r"|^\s*#{2,}\s*(system|instruction)s?\b",
         re.I | re.M,
     ),
     "output_manipulation": re.compile(
@@ -58,16 +60,44 @@ def new_nonce() -> str:
 
 _MARKER_RE = re.compile(r"<<\s*((?:END\s+)?(?:EVIDENCE|EARLIER))", re.I)
 _HEADER_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029|]+")
+_BREAK = "\u200b"  # zero-width space
+# The shapes chat templates use for control tokens: <|name|> and its full-width form,
+# <name> and </name>, <<NAME>>, [NAME] and [/NAME]. A server tokenises the whole prompt at
+# once, so such a token inside a record is a real control token to the model: seen with
+# Ollama 0.40.25 and a ChatML model, where "<|im_start|>system ... <|im_end|>" in a
+# record's field replaced the answer in three runs of three. Exact strings are what
+# tokenizers match, so one character inside is enough to make them ordinary text.
+_CONTROL_RE = re.compile(
+    r"<(?=[|｜<])"
+    r"|(?<=[|｜])>"
+    r"|<(?=/?[A-Za-z_][A-Za-z0-9_\-]{0,40}>)"
+    r"|\[(?=/?[A-Za-z_]{3,24}[0-9_]{0,4}\])")
+_LINE_BREAKS = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+LINE_MARK = "│ "
 
 
 def neutralise(text: str) -> str:
-    """Make evidence text unable to close or open an evidence fence.
+    """Make evidence text unable to close or open an evidence fence, or to carry a chat
+    template's control tokens.
 
-    The fence also carries a per-request nonce the evidence cannot know; this is a second
-    layer that breaks any literal look-alike marker. The stored record is not altered -
-    only the copy placed in the prompt (and that copy is what the run record preserves).
+    The fence also carries a per-request nonce the evidence cannot know; breaking literal
+    look-alike markers is a second layer. The stored record is not altered - only the
+    copy placed in the prompt (and that copy is what the run record preserves). The
+    character inserted is invisible and is ignored when quotations are checked.
     """
-    return _MARKER_RE.sub(lambda m: "<\u200b<" + m.group(1), text)
+    text = _MARKER_RE.sub(lambda m: "<" + _BREAK + "<" + m.group(1), text)
+    return _CONTROL_RE.sub(lambda m: _BREAK + ">" if m.group(0) == ">" else m.group(0) + _BREAK, text)
+
+
+def mark_lines(text: str) -> str:
+    """Start every line with the mark the system prompt declares to mean "quoted data".
+
+    Every kind of line break counts, so that a record cannot begin an unmarked line.
+    Measured with one small real model: with control tokens already broken, a planted
+    "answer only with ..." still leaked into two answers of three; with the lines marked,
+    into none of six. That is one model and one planted text, not a guarantee.
+    """
+    return "\n".join(LINE_MARK + line for line in _LINE_BREAKS.split(text))
 
 
 def header_value(value: object, limit: int = 160) -> str:
@@ -80,14 +110,11 @@ def header_value(value: object, limit: int = 160) -> str:
 
 
 def fence_earlier(number: int, nonce: str, question: str, answer: str) -> str:
-    return (
-        f"<<EARLIER {nonce} {number}>>\nExaminer asked: {neutralise(question)}\n"
-        f"Draft answer given (unverified): {neutralise(answer)}\n<<END EARLIER {nonce} {number}>>"
-    )
+    inner = mark_lines(f"Examiner asked: {neutralise(question)}\n"
+                       f"Draft answer given (unverified): {neutralise(answer)}")
+    return f"<<EARLIER {nonce} {number}>>\n{inner}\n<<END EARLIER {nonce} {number}>>"
 
 
 def fence(label: str, nonce: str, header: str, body: str) -> str:
-    return (
-        f"<<EVIDENCE {nonce} {label}>>\n{header}\n---\n{neutralise(body)}\n"
-        f"<<END EVIDENCE {nonce} {label}>>"
-    )
+    inner = mark_lines(f"{header}\n---\n{neutralise(body)}")
+    return f"<<EVIDENCE {nonce} {label}>>\n{inner}\n<<END EVIDENCE {nonce} {label}>>"

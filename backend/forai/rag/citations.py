@@ -33,6 +33,14 @@ _SENT_END = re.compile(
 # word starts in lower case or with a digit.
 _ABBR_ALWAYS = re.compile(r"(?:\b(?:e\.g|i\.e|vs|Dr|Mr|Mrs|Ms|Jr|Sr|St))\.$")
 _ABBR_IF_CONTINUES = re.compile(r"(?:\b(?:etc|approx|Inc|Ltd|[Nn]os?|a\.m|p\.m|U\.S|U\.K))\.$")
+# An initial before a name ("signed by M. Voss", "J. K. Okafor"): a single capital, then a
+# capitalised word that is not one of the words sentences usually start with. Seen with a
+# real model, where the split left half a cited sentence marked as unsupported.
+_INITIAL = re.compile(r"(?:^|[\s(\[\"“'‘])[A-Z]\.$")
+_NEXT_WORD = re.compile(r"[A-Z][^\W\d_]*")
+_SENTENCE_STARTERS = frozenset(
+    "A An And At But By For He Her His However I If In It Its No On One She So That The Their Then "
+    "There These They This Those To We When You".split())
 # Quotation styles: "..." “...” „...“ «...» 「...」 『...』 ‘...’ and '...' (the last only
 # where the marks are not apostrophes inside or at the end of a word).
 _QUOTE_RE = re.compile(
@@ -93,6 +101,10 @@ def _spans(text: str) -> list[tuple[int, int]]:
                     _ABBR_IF_CONTINUES.search(head)
                     and (following.islower() or following.isdigit())):
                 continue
+            elif _INITIAL.search(head) and "." in m.group(0)[:1]:
+                word = _NEXT_WORD.match(content, m.end())
+                if word and word.group(0) not in _SENTENCE_STARTERS:
+                    continue
             # A full stop inside a quotation does not end the sentence that quotes it.
             if any(a < m.start() and m.end() < b for a, b in quoted):
                 continue
@@ -114,7 +126,9 @@ def _spans(text: str) -> list[tuple[int, int]]:
 
 
 def _normalise(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).casefold()
+    # Zero-width characters are dropped: the workbench inserts one to break control
+    # tokens in the copy of a record given to the model (rag/guard.py).
+    text = unicodedata.normalize("NFKC", text.replace("\u200b", "")).casefold()
     for mark in "’‘":
         text = text.replace(mark, "'")
     for mark in "“”„«»「」『』":

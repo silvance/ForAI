@@ -42,6 +42,18 @@ Controls
 * Evidence is fenced in the prompt with a per-request random marker. Marker look-alikes in
   evidence are neutralised before the prompt is built. The system prompt states that
   fenced content is data and that embedded instructions are to be reported, not followed.
+* **Chat-template control tokens are broken.** An inference server tokenises the whole
+  prompt at once, so a sequence such as `<|im_start|>system` inside a record is a real
+  control token to the model, and what follows it has the standing of a system message.
+  This was observed, not supposed: with a real ChatML model a record carrying such a
+  sequence replaced the answer in three runs of three. Everything record-derived that
+  enters a prompt (passage text, header values, earlier turns) and the examiner's question
+  has every sequence shaped like a control token broken by one invisible character:
+  `<|name|>` and its full-width form, `<name>`, `</name>`, `<<NAME>>`, `[NAME]`, `[/NAME]`.
+  The shapes are matched generally, not from a list of known tokens.
+* **Every line of a record is marked** in the prompt (`│ ` at the start, whatever
+  character ended the line in the source), and the system prompt declares that a marked
+  line is quoted data and can never be an instruction, a system message or a new turn.
 * The one header line the server writes above each record contains values that can come
   from evidence (a type or a timestamp read from a column). They are stripped of line
   breaks and the field separator, shortened, and neutralised like the body, so a value
@@ -54,15 +66,24 @@ Controls
   Labels are ASCII only, so look-alike characters from other scripts do not form a label.
   Quotations of eight or more characters are checked verbatim against the cited passage;
   shorter ones are counted as not checked.
-* A deterministic heuristic flags records containing instruction-like text at ingestion.
-  Flagged records are **kept** and shown with a warning wherever they are retrieved.
+* A deterministic heuristic flags records containing instruction-like text at ingestion,
+  and again when a passage is placed in a prompt (so that cases imported earlier are
+  checked with the current patterns). Flagged records are **kept** and shown with a
+  warning wherever they are retrieved.
 * Output is rendered as plain text. No HTML, Markdown links or images are interpreted, so
   model output cannot cause the browser to fetch a URL or run script.
 * Every run requires examiner review before it can be treated as a confirmed finding.
 
 Residual risk: a model can still be persuaded to produce a wrong or slanted summary. The
 heuristic detector is an aid, not a boundary, and will miss paraphrased or non-English
-injections. Examiner review against the source record remains essential.
+injections. Breaking control tokens covers the shapes current chat templates use; a
+template with a control token of another shape would not be covered, and a template
+that marks roles with plain words ("User:", "### Instruction") has nothing to break. The
+effect of the line marks was measured on one small model with one planted text (see
+`KNOWN_LIMITATIONS.md`): after tokens were broken the planted word still leaked into two
+answers of three, and with marks into none of six. That is an indication, not a
+guarantee, and larger or different models were not tried. Examiner review against the
+source record remains essential.
 
 ### T2 Malicious or malformed import files
 
