@@ -29,7 +29,7 @@ from forai.search import embedding
 from forai.search import service as search
 from forai.search.filters import Scope, where
 from forai.settings import InferenceSettings, load_inference
-from forai.util import utc_now
+from forai.util import has_surrogate, replace_surrogates, utc_now
 
 router = APIRouter(prefix="/api/cases/{case_uuid}")
 
@@ -341,10 +341,15 @@ def get_artifact(artifact_id: int, case: CaseRef = Depends(get_case),
         item = dict(row)
         item["ref"] = f"ART-{artifact_id}"
         original_json = item["original_json"]
+        # ``original_json`` is the stored text, exactly. ``original`` is a parsed view of
+        # it for display: a repeated key is shown with a suffix instead of being lost, and
+        # an unpaired surrogate (which cannot be sent as UTF-8) is shown as U+FFFD.
         try:
-            item["original"] = json.loads(original_json)
-        except ValueError:
+            item["original"] = json.loads(original_json, object_pairs_hook=_display_pairs)
+        except (ValueError, RecursionError):
             item["original"] = None
+        if has_surrogate(original_json) or "\\u" in original_json:
+            item["original"] = _without_surrogates(item["original"])
         item["parse_warnings"] = json.loads(item["parse_warnings"]) if item["parse_warnings"] else []
         item["injection_flags"] = json.loads(item["injection_flags"]) if item["injection_flags"] else []
         item["timestamps"] = [dict(r) for r in conn.execute(
@@ -413,6 +418,27 @@ def run_search(body: search.SearchRequest, case: CaseRef = Depends(get_case),
             provider, _ = build_provider(settings, state.config)
             embedder = make_embedder(conn, provider, settings)
         return search.search(conn, case, body, embedder)
+
+
+def _display_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        name, count = key, 1
+        while name in out:
+            count += 1
+            name = f"{key} (repeated key, {count})"
+        out[name] = value
+    return out
+
+
+def _without_surrogates(value: Any) -> Any:
+    if isinstance(value, str):
+        return replace_surrogates(value)
+    if isinstance(value, list):
+        return [_without_surrogates(v) for v in value]
+    if isinstance(value, dict):
+        return {replace_surrogates(k): _without_surrogates(v) for k, v in value.items()}
+    return value
 
 
 def _polled_model_info(state: AppState, settings: InferenceSettings) -> ModelInfo | str:

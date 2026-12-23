@@ -11,6 +11,20 @@ from typing import Any
 ProgressFn = Callable[[int], None]
 
 
+def utf16_without_bom(head: bytes) -> str | None:
+    """Recognise UTF-16 text that has no byte-order mark, by its alternating zero bytes."""
+    sample = head[:4096]
+    pairs = len(sample) // 2
+    if pairs < 4:
+        return None
+    even, odd = sample[0:pairs * 2:2].count(0), sample[1:pairs * 2:2].count(0)
+    if odd > pairs * 0.4 and even < pairs * 0.05:
+        return "utf-16-le"
+    if even > pairs * 0.4 and odd < pairs * 0.05:
+        return "utf-16-be"
+    return None
+
+
 class ImportError_(Exception):
     """A source file cannot be read as the importer's format."""
 

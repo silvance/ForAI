@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -34,41 +35,77 @@ def sha256_hex(data: bytes | str) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def dumps_preserving(value: Any) -> str:
-    """Serialise a parsed JSON value keeping Decimal numbers exactly as written.
+class RawNumber(str):
+    """A JSON number kept as the exact text it had in the source (``1.0E5``, ``-0``)."""
 
-    ``json.dumps`` cannot emit a Decimal as a bare number, and converting to float can
-    change the text of the original value (``1.10`` -> ``1.1``). Evidence values must be
-    preserved, so numbers parsed as Decimal are written back with their own text.
+    __slots__ = ()
+
+
+class Pairs(list):
+    """A JSON object that has duplicate keys, kept as ``(key, value)`` pairs in source
+    order so that no value is lost."""
+
+    __slots__ = ()
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def has_surrogate(text: str) -> bool:
+    return _SURROGATE.search(text) is not None
+
+
+def replace_surrogates(text: str) -> str:
+    """Unpaired UTF-16 surrogates cannot be encoded as UTF-8; show them as U+FFFD."""
+    return _SURROGATE.sub("\ufffd", text)
+
+
+def _json_string(text: str) -> str:
+    encoded = json.dumps(text, ensure_ascii=False)
+    if _SURROGATE.search(encoded):
+        # Keep an unpaired surrogate as the escape it was written as.
+        encoded = _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", encoded)
+    return encoded
+
+
+def dumps_preserving(value: Any) -> str:
+    """Serialise a parsed record exactly: numbers keep their source text, duplicate keys
+    are all written, key order is the source order, and unpaired surrogates stay escaped.
+
+    Not recursive, so the nesting depth of a record cannot exhaust the stack.
     """
     out: list[str] = []
-    _emit(value, out)
+    work: list[tuple[bool, Any]] = [(False, value)]
+    while work:
+        literal, item = work.pop()
+        if literal:
+            out.append(item)
+        elif isinstance(item, (dict, Pairs)):
+            todo: list[tuple[bool, Any]] = [(True, "{")]
+            for index, (key, child) in enumerate(item if isinstance(item, Pairs) else item.items()):
+                todo.append((True, ("," if index else "") + _json_string(str(key)) + ":"))
+                todo.append((False, child))
+            todo.append((True, "}"))
+            work.extend(reversed(todo))
+        elif isinstance(item, (list, tuple)):
+            todo = [(True, "[")]
+            for index, child in enumerate(item):
+                if index:
+                    todo.append((True, ","))
+                todo.append((False, child))
+            todo.append((True, "]"))
+            work.extend(reversed(todo))
+        elif isinstance(item, RawNumber):
+            out.append(str(item))
+        elif isinstance(item, str):
+            out.append(_json_string(item))
+        elif isinstance(item, Decimal):
+            out.append(str(item) if item.is_finite() else json.dumps(str(item)))
+        elif isinstance(item, float) and (item != item or item in (float("inf"), float("-inf"))):
+            out.append(json.dumps(str(item)))
+        else:
+            out.append(json.dumps(item, ensure_ascii=False))
     return "".join(out)
-
-
-def _emit(value: Any, out: list[str]) -> None:
-    if isinstance(value, dict):
-        out.append("{")
-        first = True
-        for key, item in value.items():
-            if not first:
-                out.append(",")
-            first = False
-            out.append(json.dumps(str(key), ensure_ascii=False))
-            out.append(":")
-            _emit(item, out)
-        out.append("}")
-    elif isinstance(value, (list, tuple)):
-        out.append("[")
-        for i, item in enumerate(value):
-            if i:
-                out.append(",")
-            _emit(item, out)
-        out.append("]")
-    elif isinstance(value, Decimal):
-        out.append(str(value) if value.is_finite() else json.dumps(str(value)))
-    else:
-        out.append(json.dumps(value, ensure_ascii=False))
 
 
 def force_rmtree(path: Any) -> None:
