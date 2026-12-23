@@ -1,0 +1,36 @@
+# ForAI Workbench configuration. Copy to forai.toml (next to the scripts folder) and edit.
+# Every key is optional; the values shown are the defaults unless noted.
+# Settings here cannot be changed from the user interface. Model, endpoint address and
+# generation settings are NOT here: they are set in the application under Settings.
+
+# Where cases, the registry and exports are stored. Put this on the fast evidence volume.
+# Windows paths need doubled backslashes or forward slashes.
+data_dir = "forai-data"                 # example: "E:/ForAI/data"
+
+# Address the workbench itself listens on. Keep 127.0.0.1: this version has no login, so
+# anything that can reach the address can read and change case data.
+host = "127.0.0.1"
+port = 8765
+
+# Host names a browser may use to reach the workbench (protection against DNS rebinding).
+allowed_hosts = ["127.0.0.1", "localhost", "[::1]"]
+
+# Inference endpoints. Loopback (this machine) is always allowed.
+# Enable the first line only for an inference server on an isolated forensic LAN.
+# Leave the second line false: it would allow case data to be sent to the internet.
+allow_lan_inference = false
+allow_public_inference = false
+
+# Folders from which evidence exports may be imported by path instead of being uploaded
+# through the browser (useful for very large files). Empty = path import disabled.
+# The workbench reads these files and never writes to these folders.
+import_roots = []                        # example: ["E:/Exports", "F:/CaseExports"]
+
+# Background ingestion/indexing jobs that may run at the same time.
+max_concurrent_jobs = 2
+
+# Largest single file accepted by browser upload, in bytes (default 64 GiB).
+max_upload_bytes = 68719476736
+
+# Additional importer modules to load (see docs/IMPORTER_DEVELOPMENT.md).
+extra_importer_modules = []

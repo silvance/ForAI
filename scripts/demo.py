@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Run the workbench with the synthetic case and a FAKE model, for UI development and
+demonstrations on a machine without Ollama.
+
+    backend/.venv/bin/python scripts/demo.py [--port 8765] [--data-dir DIR] [--scale N]
+
+The "model" is a script (backend/tests/fake_inference.py): its answers are canned text
+with citations attached mechanically. Nothing it says is analysis. A banner in the
+terminal says so; do not use this mode with real data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "backend" / "tests"), str(ROOT / "samples" / "synthetic")]
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+from fake_inference import FakeInference  # noqa: E402
+from generate import generate  # noqa: E402
+
+from forai.config import load_config  # noqa: E402
+from forai.main import create_app  # noqa: E402
+
+FILES = {
+    "messages.csv": {"artifact_type": "chat message", "timestamp_field": "Timestamp",
+                     "title_field": None, "actor_field": "From", "recipients_field": "To",
+                     "original_id_field": "Message ID",
+                     "timestamps": {"timezone": "America/New_York"}},
+    "browser_history.json": {"artifact_type": "web visit", "timestamp_field": "visit_time",
+                             "title_field": "title"},
+    "calls.jsonl": None,
+    "locations.tsv": {"artifact_type": "location", "timestamp_field": "Time (UTC)",
+                      "timestamps": {"timezone": "UTC"}},
+}
+
+
+def seed(base: str, fake_url: str, data: Path) -> None:
+    with httpx.Client(base_url=base, timeout=120, trust_env=False) as c:
+        def ok(r: httpx.Response) -> dict:
+            r.raise_for_status()
+            return r.json()
+        ok(c.put("/api/settings/examiner", json={"name": "Demo Examiner", "examiner_id": "DEMO-1",
+                                                 "organization": "Synthetic Lab"}))
+        ok(c.put("/api/settings/inference", json={
+            "provider": "ollama", "base_url": fake_url, "chat_model": "fake-chat:latest",
+            "embedding_model": "fake-embed:latest"}))
+        if ok(c.get("/api/cases"))["cases"]:
+            return
+        case = ok(c.post("/api/cases", json={
+            "case_number": "SYN-2025-001", "name": "Harbor Lane (synthetic)",
+            "description": "Fictional demonstration data. Not evidence."}))["case_uuid"]
+        for name, mapping in FILES.items():
+            path = data / name
+            src = ok(c.post(f"/api/cases/{case}/sources/upload", params={"filename": name},
+                            content=path.read_bytes()))
+            preview = ok(c.post(f"/api/cases/{case}/sources/{src['id']}/preview", json={"options": {}}))
+            suggested = preview["suggested_mapping"]
+            ok(c.post(f"/api/cases/{case}/sources/{src['id']}/ingest", json={
+                "importer": preview["importer"]["name"], "options": preview["options"],
+                "mapping": {**suggested, **(mapping or {})}, "name": name}))
+        wait(c, case)
+        ok(c.post(f"/api/cases/{case}/index/embed"))
+        wait(c, case)
+
+
+def wait(c: httpx.Client, case: str) -> None:
+    for _ in range(3000):
+        jobs = c.get(f"/api/cases/{case}/jobs").json()["jobs"]
+        if not any(j["status"] in ("queued", "running") for j in jobs):
+            return
+        time.sleep(0.1)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--fake-port", type=int, default=0)
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--scale", type=int, default=0, help="extra filler messages")
+    parser.add_argument("--token-delay", type=float, default=0.03)
+    args = parser.parse_args()
+
+    data_dir = args.data_dir or Path(tempfile.mkdtemp(prefix="forai-demo-"))
+    samples = data_dir / "_synthetic"
+    generate(samples, args.scale)
+
+    fake = FakeInference()
+    fake.token_delay = args.token_delay
+    fake_url = fake.start(args.fake_port)
+
+    config = load_config(env={"FORAI_DATA_DIR": str(data_dir), "FORAI_PORT": str(args.port)})
+    app = create_app(config)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port,
+                                           log_level="warning", access_log=False))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.05)
+    base = f"http://127.0.0.1:{args.port}"
+    seed(base, fake_url, samples)
+    print("=" * 72)
+    print(" DEMONSTRATION MODE - synthetic data, FAKE model (scripted answers).")
+    print(" Nothing shown is analysis. Do not load real evidence in this mode.")
+    print(f" UI:        {base}/")
+    print(f" fake model endpoint: {fake_url}")
+    print(f" data dir:  {data_dir}")
+    print("=" * 72, flush=True)
+    try:
+        while thread.is_alive():
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+if __name__ == "__main__":
+    main()
