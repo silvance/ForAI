@@ -325,7 +325,46 @@ request, each marked `in_period: false`. The histogram unit is the finest of hou
 month, year that needs at most 400 bars for the span; beyond that only non-empty years
 are returned. The coverage statement is composed on the server from the same counts.
 
-### 3.10 User interface
+### 3.10 Entities
+
+Three kinds of data with three different standings:
+
+* **Mentions found by patterns** (`forai/entities/extract.py`, `entities`,
+  `entity_mentions` with `source = 'pattern'`). Deterministic and versioned: the same text
+  gives the same mentions, each stored with its offsets in `artifacts.search_text` and the
+  text as written. Derived data - no triggers, not vouched for by the audit log, rebuilt
+  from scratch when `EXTRACTOR_VERSION` changes. The job walks records by id and stores
+  how far it got (`entity_extractor_state`), which makes "examined" one comparison and
+  lets every response state `records_examined` of `records_in_scope`.
+* **Names suggested by a model** (`forai/entities/names.py`, `source = 'model'`). A batch
+  job in which every request is one AI run recorded through `forai/rag/structured.py`
+  with kind `entity_names`. Records go into the prompt through the same fence as in
+  question answering, under labels issued per request. The reply must be JSON of a fixed
+  shape; it is then checked by the server: unknown and repeated labels are dropped, and a
+  name is kept only where that exact text stands in the part of the record the model was
+  shown, at the offsets the server finds. The run, the mentions and the row that says
+  "a model has answered for this record" (`entity_model_passes`) are written in one
+  transaction. A reply that cannot be used is recorded and used for nothing; the records
+  are then asked one at a time, and the job stops after three unusable replies in a row.
+* **Identity groups** (`forai/entities/identities.py`, `identity_groups`). The examiner's
+  record, built like annotations: append-only versions under triggers, a content hash in
+  the audit entry, recomputed by case verification. Members are (kind, value) pairs, not
+  row ids, so a group survives the derived tables being rebuilt and may name an
+  identifier no pattern found.
+
+Nothing merges identifiers. Normalisation only removes differences that cannot matter
+(letter case of a host, separators inside a number); a number with and without country
+code stays two identifiers. Entities are deliberately **not** a search scope filter: a
+filter over a list that covers only part of the case would narrow other results without
+saying so. The page hands a value to keyword search instead.
+
+`forai/rag/structured.py` and `forai/rag/tasks.py` are the shared base for model tasks
+with a fixed reply structure: the model context (configured local model, its real
+context window), a token budget for records, one call with a JSON schema, and a run
+record whatever the outcome. Task wording lives in `tasks.py` with an id and a version
+per task.
+
+### 3.11 User interface
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or

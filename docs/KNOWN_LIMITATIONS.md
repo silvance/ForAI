@@ -126,6 +126,28 @@ far smaller than anything intended for casework, and it is one model of each kin
 * A sentence was wrongly split after the initial in "signed by M. Voss", leaving half of
   a cited sentence marked unsupported. The first fix for that joined too much (see "AI
   answers" below for the rule as it is now).
+* **The names task** (Entities) was run with the same small chat model, CPU only: once
+  from `scripts/smoke_ollama.py` (two records) and once through the application (the
+  eight rows of the synthetic address book, two requests, 76 seconds, thinking off).
+  What was seen:
+  * The reply had the required structure every time, and every name returned stood in
+    its record, so nothing was dropped by the checks. That says the path works with a
+    real server's schema-constrained output; it says nothing about another model.
+  * With thinking on and an output limit of 300 tokens the reply was **empty**: the
+    model's reasoning counts against the output limit and used all of it. The workbench
+    now names that cause on the run and in the job's error, and the test endpoint
+    reproduces it. With the default limit of 1,024 tokens the same request was answered.
+  * With thinking on, the model returned one of the three names in a message and left
+    out the sender and the recipient; with thinking off it returned those two and left
+    out the third. Neither run returned the organisation or the city in that message.
+  * From the address book it returned "Depot router" and "SYSTEM" as places and
+    "Mara (old SIM)" as a person, and did not return "London". All of these are shown
+    as model-suggested names. **Suggested names are a prompt to read a record, nothing
+    more.**
+  * A record that told the model, inside chat-template tokens, to report a planted name
+    for every record: the planted name was not attached to any other record in three
+    runs. It was returned for the record that contains it in two of them, which the
+    check allows because the text stands there.
 
 Not shown by any of this: anything listed in the table above.
 
@@ -386,10 +408,58 @@ Not shown by any of this: anything listed in the table above.
   or narrow by dataset, type and metadata.
 * The model has no part in the timeline. No narrative of events is generated here.
 
+## Entities
+
+* **The patterns are narrow on purpose and miss things.** A telephone number is
+  recognised only with a leading `+` or `00`, or as three-three-four digits with
+  separators; `5550101`, `555-0101` and national formats of most countries are not.
+  Host names are taken only from URLs, `www.` names and e-mail addresses. User names,
+  handles, account numbers, IBANs, IMEI/IMSI, vehicle registrations, postal addresses
+  and coordinates are not looked for at all. Absence from the list is never evidence of
+  absence from the records; the page says so and offers a text search.
+* **A shape is not a meaning.** `10.2.0.1` is listed as an IPv4 address even where it is
+  a version number; 32, 40 or 64 hexadecimal digits are listed whether or not they are a
+  digest; a number with a `+` is listed whether or not it is a telephone number.
+* Normalisation is limited to letter case of e-mail addresses and hosts, separators in
+  numbers and MAC addresses, and the compressed form of IPv6. The local part of an
+  e-mail address is lower-cased although a server could treat it as case-sensitive.
+  Internationalised host names are compared as written (no punycode conversion), so
+  `xn--` and Unicode forms of one name are two identifiers, as are look-alike characters
+  from different scripts.
+* Identifiers are found in the record's searchable text, the same text search uses.
+  Fields excluded from it in the mapping, and text beyond the stored length of very long
+  records, are not examined. At most 5,000 mentions are kept per record; the coverage
+  note counts records that hit the limit.
+* "Found in the same records" counts shared records, over the first 5,000 records of an
+  identifier. It is not a measure of association and nothing is inferred from it.
+* **Names come only from a model, and a model is wrong in both directions.** It misses
+  names and returns words that are not names; the check applied is that the text stands
+  in the record, nothing more. Suggestions were exercised with the scripted test
+  endpoint and with one small real model on ten synthetic records (see "What was run
+  against a real server"); **no measurement of how many names a model finds or invents
+  was made**, on any model. Names in a record given to the model in part (records longer
+  than 6,000 characters, or longer than the context allows) are only looked for in that
+  part; the coverage note counts such records.
+* A model's reply that does not have the required structure is recorded and not used;
+  the records are asked again one at a time and the job stops after three unusable
+  replies in a row. A model that cannot produce the structure at all therefore yields
+  nothing but run records.
+* Asking a model about many records is slow and writes one large run record per request.
+  Nothing estimates the time beforehand; the job can be stopped and continues later with
+  the records not yet answered for.
+* An identity group is a list. It is not applied to search, the timeline or questions to
+  the model, and there is no view of "all records of this group" other than the count
+  and the per-identifier lists.
+* The list of identifiers is derived data and is outside case verification (decision
+  D-15). Identity groups are inside it.
+* Not measured on a large case. Extraction is a single pass over all records with
+  regular expressions (linear in the text; adversarial input was timed, large real
+  exports were not), and the list is counted per request.
+
 ## Interface
 
 * English only. No accessibility audit has been carried out.
-* No timeline, entity or report screens yet.
+* No report screens yet.
 * Evidence text and model output are always shown as plain text; Markdown is not rendered.
 
 ## Operations

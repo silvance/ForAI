@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from typing import Any
@@ -41,10 +42,13 @@ def stored_run_hash(conn: sqlite3.Connection, run: sqlite3.Row) -> str:
 
 
 def record_run(conn: sqlite3.Connection, case_uuid: str, actor: Actor, run: dict[str, Any],
-               sources: list[dict[str, Any]]) -> tuple[int, int]:
-    """Store a finished run and its audit entry atomically. Returns (run id, audit seq)."""
+               sources: list[dict[str, Any]], *, in_transaction: bool = False) -> tuple[int, int]:
+    """Store a finished run and its audit entry atomically. Returns (run id, audit seq).
+
+    With ``in_transaction`` the caller already holds the write transaction, so that what
+    is derived from the run is stored together with it or not at all."""
     digest = run_hash(run, sources)
-    with tx(conn):
+    with contextlib.nullcontext() if in_transaction else tx(conn):
         seq, _ = audit.append(
             conn, case_uuid, actor, "ai.run.recorded", object_type="ai_run",
             object_id=run["run_uuid"],

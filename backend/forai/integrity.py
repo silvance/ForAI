@@ -16,6 +16,7 @@ from typing import Any
 
 from forai import annotations, audit
 from forai.db.core import SchemaError, reference_fingerprint, schema_fingerprint
+from forai.entities import identities
 from forai.util import canonical_json
 
 _BATCH = 500
@@ -94,12 +95,13 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     # 2. What the log says was stored.
     audited: dict[str, dict[str, Any]] = {"digest": {}, "withdrawn": {}, "source": {}}
     annotation_hashes: dict[tuple[str, int], str] = {}
+    identity_hashes: dict[tuple[str, int], str] = {}
     reviews: dict[str, list[list[str]]] = {}
     for entry in conn.execute(
             "SELECT seq, action, object_id, payload_json FROM audit_log WHERE action IN"
             " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
             "  'dataset.withdrawn','dataset.restored','source.registered','ai.run.reviewed',"
-            "  'annotation.saved')"
+            "  'annotation.saved','identity.saved')"
             " AND seq <= ? ORDER BY seq", (result["head_seq"],)):
         payload = _payload(entry)
         action = entry["action"]
@@ -110,11 +112,11 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
                                                         payload.get("reason", ""))
         elif action == "source.registered":
             audited["source"][entry["object_id"]] = payload
-        elif action == "annotation.saved":
+        elif action in ("annotation.saved", "identity.saved"):
             version = payload.get("version")
             if isinstance(version, int):
-                annotation_hashes[(str(payload.get("item_uuid")), version)] = str(
-                    payload.get("content_sha256"))
+                hashes = annotation_hashes if action == "annotation.saved" else identity_hashes
+                hashes[(str(payload.get("item_uuid")), version)] = str(payload.get("content_sha256"))
         else:
             reviews.setdefault(entry["object_id"], []).append(
                 [str(payload.get("status")), str(payload.get("note"))])
@@ -181,10 +183,14 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     annotation_problems, annotations_checked = annotations.verify(conn, annotation_hashes)
     for found in annotation_problems:
         problem(**found)
+    identity_problems, identities_checked = identities.verify(conn, identity_hashes)
+    for found in identity_problems:
+        problem(**found)
 
     result.update({
         "ok": not problems,
         "annotations_checked": annotations_checked,
+        "identity_groups_checked": identities_checked,
         "datasets_checked": datasets_checked,
         "artifacts_checked": artifacts_checked,
         "not_checked": not_checked,
@@ -194,8 +200,8 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "every stored record, its normalised timestamps and passage boundaries against the "
             "content hash logged when its import finished",
             "source file hashes, dataset withdrawals and review decisions against their log entries",
-            "every version of every bookmark, note and finding against the content hash logged "
-            "when it was written",
+            "every version of every bookmark, note, finding and identity group against the content "
+            "hash logged when it was written",
             "the database structure, including the triggers that refuse changes",
         ],
         "does_not_cover": [
@@ -203,6 +209,8 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "the full-text and vector indexes, which are derived and can be rebuilt, and the list "
             "of passages embedded from their beginning only (vector_truncations), which decides "
             "what a coverage statement says about them",
+            "the list of identifiers found in records and where they stand (entities, "
+            "entity_mentions), which is derived, can be rebuilt, and whose extent every result states",
             "case details, evidence item descriptions, conversations and job history",
             "replacement of the whole database together with its log, or removal of the newest "
             "entries: compare the head hash with a copy recorded outside this system",

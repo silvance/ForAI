@@ -60,7 +60,25 @@ def planted_turn(messages: list[dict[str, Any]]) -> str | None:
     return None
 
 
+_RECORD = re.compile(r"<<EVIDENCE ([0-9a-f]+) (S\d+)>>\n(.*?)\n<<END EVIDENCE \1 \2>>", re.S)
+_TWO_WORDS = re.compile(r"\b[A-Z][a-z]+ [A-Z][a-z]+\b")
+
+
+def names_reply(messages: list[dict[str, Any]]) -> str:
+    """Scripted stand-in for the names task: every pair of capitalised words in a record's
+    text is returned as the name of a person. Wrong often enough to show what the checks
+    and the "model-suggested" marking are for."""
+    records = []
+    for _, label, inner in _RECORD.findall(messages[-1]["content"]):
+        body = "\n".join(line[2:] for line in inner.split("\n")[2:])
+        found = list(dict.fromkeys(_TWO_WORDS.findall(body)))
+        records.append({"label": label, "names": [{"text": name, "kind": "person"} for name in found]})
+    return json.dumps({"records": records})
+
+
 def default_reply(messages: list[dict[str, Any]]) -> str:
+    if "extraction step" in messages[0]["content"] and "names of people" in messages[0]["content"]:
+        return names_reply(messages)
     labels = _LABEL.findall(messages[-1]["content"])
     if not labels:
         return "No records were supplied, so the question cannot be answered from the evidence."
@@ -92,6 +110,11 @@ class FakeInference:
     def reset(self) -> None:
         self.reply: Callable[[list[dict[str, Any]]], str] = default_reply
         self.thinking = ""
+        # A thinking model's reasoning counts against the output limit. With this set to N,
+        # a request that allows N output tokens or fewer and has not turned thinking off
+        # gets reasoning only: empty content and done_reason "length". Observed on Ollama
+        # 0.40.25 with a small real thinking model and a JSON schema in `format`.
+        self.thinking_tokens = 0
         self.token_delay = 0.0
         self.first_token_delay = 0.0
         self.chat_error: str | None = None  # 'http500' | 'oom' | 'midstream' | 'drop' | 'garbage'
@@ -201,6 +224,12 @@ class FakeInference:
         stats = {"done_reason": "stop", "total_duration": 1, "load_duration": 1,
                  "prompt_eval_count": self.prompt_eval_count or prompt_tokens,
                  "eval_count": len(reply.split()), "eval_duration": 1}
+        limit = (body.get("options") or {}).get("num_predict")
+        if (self.thinking_tokens and body.get("think") is not False and isinstance(limit, int)
+                and limit <= self.thinking_tokens and not body.get("stream", True)):
+            return JSONResponse({"model": model, "done": True, **stats, "done_reason": "length",
+                                 "message": {"role": "assistant", "content": "",
+                                             "thinking": self.thinking or "Let me read the records."}})
         if body.get("format") is not None and not body.get("stream", True):
             return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply},
                                  "done": True, **stats})

@@ -42,7 +42,7 @@ the tests pass.
 9. **Everything that matters is audited.** State changes and every AI run go through
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
    `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources`, `ai_run_reviews`,
-   `annotations` and `annotation_links` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   `annotations`, `annotation_links` and `identity_groups` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
    list it under `covers` / `does_not_cover` there.
@@ -68,12 +68,15 @@ backend/forai/
   cases.py                  case lifecycle, export/import archives
   annotations.py            the examiner's bookmarks, notes and findings (versions, never updates)
   timeline.py               every placed timestamp value in order; what is not placed, counted and listed
+  entities/                 identifiers found by patterns (derived), names suggested by a model
+                            (recorded runs), the examiner's identity groups (versions)
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic
   search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store
   inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
-  rag/                      prompt templates, injection guard, citation validation, run records
+  rag/                      prompt templates, injection guard, citation validation, run records;
+                            structured.py + tasks.py: model tasks with a fixed reply structure
   api/                      FastAPI routers
   security.py               Host/Origin/application-header checks, response headers, safe 500s
 backend/tests/              pytest suite; fake_inference.py is a scripted fake endpoint
@@ -126,7 +129,15 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   index) makes cases fail verification. An older case database is migrated when opened.
 * All writes go through `forai.db.tx(conn)` (`BEGIN IMMEDIATE`).
 * Prompt wording is versioned: any change to `forai/rag/prompts.py` text needs a new
-  `TEMPLATE_VERSION`, because the version is recorded with each run.
+  `TEMPLATE_VERSION`, because the version is recorded with each run. The same holds for
+  each task in `forai/rag/tasks.py` (its own `version`; a change to `RECORD_RULES` is a
+  change to every task).
+* A model task with a fixed reply structure goes through `forai/rag/structured.py`: one
+  recorded AI run per request, records under server-issued labels, and a server-side check
+  of the reply against the record text before anything is stored. Derived results say
+  how many records they rest on; anything the model produced is marked as such in the UI.
+* Bump `EXTRACTOR_VERSION` in `forai/entities/extract.py` when the patterns' output for
+  the same text would change.
 * Importer output must be deterministic; bump the importer's `version` when output for
   the same input would change. See `docs/IMPORTER_DEVELOPMENT.md`.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.

@@ -32,6 +32,26 @@ versioning once a first release is tagged.
   a period that could lie inside it - no zone, or a bare date - are counted and can be
   listed. New page **Timeline** (`g i`), endpoints `timeline/events`, `timeline/summary`
   and `timeline/unplaced` (read-only).
+* **Entities** (case schema 6). *Identifiers found by patterns*: e-mail addresses,
+  telephone numbers, URLs, host names, IPv4/IPv6 and MAC addresses and digest-length
+  hexadecimal values, found in record text by fixed, versioned patterns in a resumable
+  job; each mention stored with its position and the text as written; every list states
+  how many records in scope were examined. *Names suggested by a model* (people,
+  organisations, places): a batch job in which each request is a recorded AI run of kind
+  `entity_names`; a name is kept only where that text stands in the record under a label
+  the server issued, everything else is counted and dropped, and what is kept is marked
+  as model-suggested. *Identity groups*: the examiner's own grouping of identifiers, as
+  append-only versions with their hash in the audit log and covered by case
+  verification; nothing is ever merged automatically. New page **Entities** (`g y`),
+  *Search for this text* hand-over to Search, a read-only view of a batch run record.
+  New shared base for model tasks with a fixed reply structure
+  (`forai/rag/structured.py`, task wording in `forai/rag/tasks.py`).
+* `scripts/smoke_ollama.py` has a **names task** check: the task as the workbench runs
+  it, with a planted instruction in one record, judged by what the server-side checks
+  keep. A reply that consists of reasoning only, cut off at the output limit (seen with a
+  real thinking model), is now reported as such, with the remedy.
+* Synthetic data: `contacts.csv`, an address book repeating identifiers of the other
+  files in other spellings, with a device row and an instruction addressed to a model.
 * Synthetic data: `file_listing.csv`, a file listing with three local timestamps per
   file, an all-zero value, a year-1601 value and an evidence-marker look-alike in a file
   name.

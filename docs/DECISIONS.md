@@ -106,6 +106,33 @@ to draft, is changed and is confirmed again, and all of that is in its history. 
 drafted from a model's answer keeps `origin = ai_assisted` and its link to that run for
 good.
 
+### D-15 Derived data is rebuildable and outside verification
+What the workbench computes from stored records - indexes, vectors, the list of
+identifiers and where they stand - carries no triggers and no hash in the audit log. It
+can be deleted and computed again, and case verification lists it under "does not
+cover". *Why:* protecting it would either forbid rebuilding it when the code that
+computes it improves, or force a new audited record for every recomputation of something
+that adds no fact to the case. *Cost:* someone with access to the files can change a
+derived table unnoticed. What the derived data is shown beside is protected: every
+mention is displayed with the stored record text at its position, so a planted mention
+points at text that does not say it.
+
+### D-16 Every model call is an AI run
+Batch tasks (names in records, and the Phase 2 tasks built like it) record each request
+to the model exactly like an answered question: complete prompt, records supplied with
+their hashes, model and digest, settings, template id and version, raw reply, what the
+server's checks kept and dropped. *Why:* a suggestion shown in the interface must be
+traceable to the request that produced it, and "what did the model see" must have one
+answer. *Cost:* a batch over many records writes many run records; they are large (the
+audit entry holds the prompt).
+
+### D-17 Identifiers are not a search scope
+Search, timeline and questions to the model cannot be narrowed to "records mentioning
+identifier X" through the scope. *Why:* the list of identifiers covers the records the
+patterns have examined and the shapes they recognise; a scope built on it would leave
+out records without saying so. The Entities page hands the text to keyword search, which
+reads every record.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

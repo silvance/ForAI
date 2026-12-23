@@ -76,6 +76,13 @@ Controls
 * Output is rendered as plain text. No HTML, Markdown links or images are interpreted, so
   model output cannot cause the browser to fetch a URL or run script.
 * Every run requires examiner review before it can be treated as a confirmed finding.
+* Batch tasks (names in records) put records into the prompt through the same fence and
+  under the same rules, and ask for JSON of a fixed shape. What a steered model can then
+  achieve is bounded by the server's checks, not by the model's obedience: a label that
+  was not issued is dropped, a name is kept only if that text stands in the record it was
+  returned for, and the result is a suggestion marked as such. A record cannot make the
+  model attach a name to another record unless that name stands there too, and cannot
+  make it remove what patterns found.
 
 Residual risk: a model can still be persuaded to produce a wrong or slanted summary. The
 heuristic detector is an aid, not a boundary, and will miss paraphrased or non-English
@@ -225,6 +232,13 @@ Controls
   (Ollama provider), the context budget is taken from the smaller of the configured and
   the model's own window with a deliberately high token estimate, and the server's prompt
   count is compared with the estimate after each run.
+
+* Names suggested by a model are shown as *model-suggested* wherever they appear, with
+  the run that produced them, and are never mixed into what patterns found. The check
+  "the text stands in the record" shows that the model did not invent the string; it
+  does not show that the string is a name. Identifiers are never merged by the software:
+  an identity group exists only when the examiner makes one, and says that it is the
+  examiner's statement.
 
 Residual risk: the refusal relies on request fields that are not in the published
 parameter list of `/api/chat` (observed to work on Ollama 0.40.25), and an

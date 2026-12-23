@@ -51,11 +51,13 @@ not make findings.
   refused; no CDN, telemetry or external service is used.
 
 Phase 2 is under way. Built so far: the examiner's notes, bookmarks and findings
-(append-only versions, quotations checked against the record) and a timeline of every
+(append-only versions, quotations checked against the record); a timeline of every
 mapped timestamp value across sources, with what could not be placed listed rather than
-positioned.
+positioned; and entities - identifiers found in record text by fixed patterns, names
+suggested by a local model and marked as such, and identity groups that only the
+examiner makes.
 
-Not built yet: entities, communications review, triage, translation, reports, image
+Not built yet: communications review, triage, translation, reports, image
 analysis, other file formats, multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout

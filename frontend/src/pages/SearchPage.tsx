@@ -119,6 +119,20 @@ export function SearchPage({ caseUuid, params }: { caseUuid: string; params: Rec
     return () => window.removeEventListener(FOCUS_SEARCH_EVENT, focus);
   }, []);
 
+  // A search handed over by another page ("Search for this text" on Entities).
+  const handed = params.q ?? "";
+  const handedMode = params.m === "keyword" ? "keyword" : null;
+  useEffect(() => {
+    if (!handed) return;
+    const nextMode = handedMode ?? "fulltext";
+    setQuery(handed);
+    setMode(nextMode);
+    submitted.current = { query: handed, mode: nextMode, syntax: "plain", caseSensitive: false };
+    setSyntax("plain");
+    setCaseSensitive(false);
+    void runRef.current();
+  }, [handed, handedMode]);
+
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     submitted.current = { query, mode, syntax, caseSensitive };

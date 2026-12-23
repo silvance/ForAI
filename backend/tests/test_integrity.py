@@ -146,6 +146,10 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
     for statement in ("DROP VIEW annotations_current", "DROP TABLE annotation_links",
                       "DROP TABLE annotations"):  # added by migration 4
         conn.execute(statement)
+    for statement in ("DROP VIEW identity_groups_current", "DROP TABLE identity_groups",
+                      "DROP TABLE entity_model_passes", "DROP TABLE entity_extractor_state",
+                      "DROP TABLE entity_mentions", "DROP TABLE entities"):  # added by migration 6
+        conn.execute(statement)
     conn.execute("PRAGMA user_version = 1")  # as schema version 1 left it
     conn.close()
 

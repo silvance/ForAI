@@ -285,7 +285,64 @@ A time window is not a finding. Two values close together on the timeline were r
 by different clocks, possibly in zones you assumed; read the *Position* column before
 drawing a conclusion from an order of events.
 
-## 11. Audit log
+## 11. Entities
+
+**Entities** (`g y`) lists identifiers that stand in the text of records - e-mail
+addresses, telephone numbers, URLs, host names, IP addresses, MAC addresses and
+hexadecimal values of digest length - with the records that hold each one. It answers
+"where else does this number appear?" across every imported source.
+
+**Look for identifiers** runs fixed patterns over every record not examined yet. Run it
+after each import; the note above the list always says how many records in scope it has
+covered ("looked for in 63 of 71 record(s)") and warns when some have not been examined.
+The patterns are deliberately narrow, and the note says so:
+
+* A telephone number is recognised when it starts with `+` (or `00`) or is written as
+  three groups with separators. `5550101` and `555-0101` are **not** recognised. To find
+  such a number, use *Search* with the digits.
+* Spellings that differ only in letter case or separators are one identifier
+  (`M.Voss@Example.com` and `m.voss@example.com`; `+1 (555) 0101` and `+1-555-0101`), and
+  the detail view shows every spelling as written. A number with and without its country
+  code is two identifiers: whether they are the same line is your call.
+* A pattern finds a string of a certain shape. `10.2.0.1` may be a software version, and
+  32 hexadecimal digits need not be a hash.
+
+Select an identifier to see the records it stands in, each with the text around it, the
+datasets, the time range of those records, and the other identifiers found in the same
+records. Sharing a record does not show that two identifiers belong to the same person;
+the page says so where it lists them. **Search for this text** hands the text to *Search*,
+which looks through every record, including ones the patterns have not examined.
+
+### Names suggested by a model
+
+Patterns cannot find names. **Ask the model for names…** gives the configured local model
+records from the current scope, a few at a time, and asks for the names of people,
+organisations and places written in each. You choose how many records. What comes back is
+handled as a suggestion:
+
+* a name is kept only if exactly that text stands in the record the model was shown;
+  anything else it returned is dropped and counted;
+* each request is an AI run, recorded like an answer in *AI Analysis* (prompt, reply,
+  model, what was dropped); the link *AI run #n* beside a mention opens it;
+* everything kept is marked **Model-suggested**, never as a pattern find.
+
+The model will miss names and will take other words for names - on the demonstration data
+the scripted stand-in "finds" *Harbor Lane* as a person. Use the list to decide which
+records to read, not as a list of the people in the case. The note above the list says
+for how many records in scope a model has answered.
+
+### Identity groups
+
+The workbench never decides that two identifiers belong to the same person, device or
+account. If you conclude that they do, tick them in the list and choose **New identity
+group…**: give the group a name, say what it stands for and write down why. A group is
+your statement. It changes no record and no count, it is kept as versions (revising or
+removing it adds a version and needs a reason for removal), and its content hash is in the
+audit log. The group view counts the records that mention at least one of its identifiers.
+A group may also hold an identifier that the patterns have not found; it is shown as "not
+found".
+
+## 12. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -305,7 +362,7 @@ passage list to see it as imported.
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 12. Keyboard shortcuts
+## 13. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
@@ -318,7 +375,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 13. If something goes wrong
+## 14. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

@@ -43,6 +43,8 @@ FILES = {
                          "extra_timestamp_fields": ["Modified", "Accessed"],
                          "title_field": None, "actor_field": "Owner", "original_path_field": "Path",
                          "timestamps": {"timezone": "America/New_York"}},
+    "contacts.csv": {"artifact_type": "contact", "timestamp_field": "Updated", "title_field": "Name",
+                     "timestamps": {"timezone": "America/New_York"}},
 }
 
 
@@ -73,6 +75,8 @@ def seed(base: str, fake_url: str, data: Path) -> None:
                 "mapping": {**suggested, **(mapping or {})}, "name": name}))
         wait(c, case)
         ok(c.post(f"/api/cases/{case}/index/embed"))
+        wait(c, case)
+        ok(c.post(f"/api/cases/{case}/entities/extract"))
         wait(c, case)
 
 

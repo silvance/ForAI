@@ -694,3 +694,110 @@ export interface AnnotationSummary {
   counts: Record<AnnotationKind, Record<string, number>>;
   tags: { tag: string; n: number }[];
 }
+
+export interface EntityGroupRef {
+  item_uuid: string;
+  name: string;
+  category: string;
+}
+
+export interface EntityCoverage {
+  records_in_scope: number;
+  records_examined: number;
+  records_not_examined: number;
+  extractor_version: string;
+  stale: boolean;
+  capped_records: number;
+  statement: string;
+  model_records: number;
+  model_records_in_part: number;
+  names_statement: string;
+}
+
+export interface EntityRow {
+  id: number;
+  kind: string;
+  kind_label: string;
+  value: string;
+  mentions: number;
+  records: number;
+  /** Where the mentions in scope come from. */
+  source: "pattern" | "model" | "both";
+  /** True for kinds only a model suggests (names): never observed by a pattern. */
+  inferred: boolean;
+  groups: EntityGroupRef[];
+}
+
+export interface EntityList {
+  items: EntityRow[];
+  total: number;
+  next_offset: number | null;
+  by_kind: Record<string, number>;
+  coverage: EntityCoverage;
+}
+
+export interface EntityStatus {
+  entities: number;
+  mentions: number;
+  stored_version: string | null;
+  updated_at: string | null;
+  kinds: { kind: string; label: string; inferred: boolean }[];
+  coverage: EntityCoverage;
+}
+
+export interface EntityDetail {
+  entity: { id: number; kind: string; kind_label: string; value: string; inferred: boolean };
+  mentions: number;
+  records: number;
+  first_utc: string | null;
+  last_utc: string | null;
+  records_without_time: number;
+  datasets: { id: number; name: string; records: number }[];
+  spellings: { raw: string; mentions: number }[];
+  found_together: { id: number; kind: string; kind_label: string; value: string; shared_records: number }[];
+  found_together_limited: boolean;
+  groups: EntityGroupRef[];
+  coverage: EntityCoverage;
+}
+
+export interface EntityMention extends ArtifactSummary {
+  mention: {
+    mention_id: number;
+    raw: string;
+    source: "pattern" | "model";
+    ai_run_id: number | null;
+    char_start: number;
+    char_end: number;
+    before: string;
+    after: string;
+    text: string;
+  };
+}
+
+export interface IdentityMember {
+  kind: string;
+  value: string;
+  entity_id?: number | null;
+  records?: number;
+}
+
+export interface IdentityGroup {
+  id: number;
+  item_uuid: string;
+  version: number;
+  status: "active" | "removed";
+  name: string;
+  category: string;
+  note: string;
+  members: IdentityMember[];
+  reason: string;
+  created_at: string;
+  created_by_name: string;
+  content_sha256: string;
+  records_any_member?: number;
+}
+
+export interface IdentityView {
+  item: IdentityGroup;
+  history: IdentityGroup[];
+}

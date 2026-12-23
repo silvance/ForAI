@@ -13,11 +13,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from forai import __version__
-from forai.api import ai, annotations, case_data, cases, system, timeline
+from forai.api import ai, annotations, case_data, cases, entities, system, timeline
 from forai.api.deps import AppState
 from forai.cases import CaseStore
 from forai.config import AppConfig, load_config
 from forai.db.core import SchemaError
+from forai.entities.names import run_name_suggestion
+from forai.entities.service import run_extraction
 from forai.errors import AppError
 from forai.inference.base import InferenceError
 from forai.ingest import registry
@@ -37,6 +39,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     jobs = JobManager(store, max_workers=config.max_concurrent_jobs)
     jobs.register("ingest", run_ingest)
     jobs.register("embed", run_embedding)
+    jobs.register("entities", run_extraction)
+    jobs.register("entity_names", run_name_suggestion)
     lock = InstanceLock(config.data_dir / "forai.lock")
 
     @asynccontextmanager
@@ -97,7 +101,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return error(exc.status_code, "http_error", str(exc.detail))
 
-    for module in (system, cases, case_data, ai, annotations, timeline):
+    for module in (system, cases, case_data, ai, annotations, timeline, entities):
         app.include_router(module.router)
 
     dist = config.frontend_dist

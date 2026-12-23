@@ -13,7 +13,7 @@ migration files are never edited; changes are new files.
 | Database | Migrations | Current version |
 |----------|------------|-----------------|
 | registry | `0001_initial.sql` | 1 |
-| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened) | 5 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups) | 6 |
 
 The registry is migrated at start-up. A case database is checked every time it is opened:
 an older one is migrated forward before use (also when it arrives in an imported archive),
@@ -69,9 +69,15 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `ai_run_reviews` | examiner review decisions; latest per run is current | append-only (triggers) |
 | `annotations` | the examiner's bookmarks, notes and findings: one row per **version** of an item | append-only (triggers) |
 | `annotation_links` | which records and AI runs each version refers to | append-only (triggers) |
+| `entities` | one row per identifier: `kind` and normalised `value`, unique together | derived, **not** protected |
+| `entity_mentions` | where an identifier stands: record, character offsets in `search_text`, the text as written, `source` (`pattern` or `model`) and, for `model`, the AI run that suggested it | derived, **not** protected: pattern rows are deleted and rebuilt when the extractor version changes |
+| `entity_extractor_state` | single row: extractor version, the highest record id examined, how many records hit the per-record limit | updatable |
+| `entity_model_passes` | records a model has answered for when asked for names, with the run and how much of the record's text it was shown | derived, **not** protected |
+| `identity_groups` | the examiner's groups of identifiers: one row per **version** of a group, members as (kind, value) pairs | append-only (triggers) |
 | `audit_log` | hash-chained case audit log | append-only (triggers) |
 
-`annotations_current` is a view: the highest version of every item.
+`annotations_current` and `identity_groups_current` are views: the highest version of
+every item.
 
 ### `annotations`
 
@@ -136,11 +142,14 @@ stored carry a hash of what was stored, and verification recomputes it from the 
 * every `annotations` row against its own `content_sha256` and against the hash in its
   `annotation.saved` entry, its `annotation_links` rows against the links it declares,
   and that no version of an item is missing;
+* every `identity_groups` row against its own `content_sha256` and against the hash in
+  its `identity.saved` entry, and that no version of a group is missing;
 * the schema (tables, indexes, triggers) against the one this software creates for the
   database's version.
 
 The result lists what was covered (`covers`), what verification does not look at
-(`does_not_cover`: source files on disk, the full-text and vector indexes, case details,
+(`does_not_cover`: source files on disk, the full-text and vector indexes, the list of
+identifiers found in records (`entities`, `entity_mentions`), case details,
 evidence item descriptions, conversations, job history, and replacement of the whole
 database together with its log) and what could not be checked this time (`not_checked`,
 for example a dataset whose import is unfinished or was written before content hashes

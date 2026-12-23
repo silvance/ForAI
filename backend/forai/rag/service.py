@@ -130,6 +130,9 @@ def _header(conn: sqlite3.Connection, label: str, artifact: sqlite3.Row) -> tupl
     return " | ".join(parts), guard.scan(" \n ".join(str(value) for _, value in derived))
 
 
+record_header = _header
+
+
 def _pick_span(conn: sqlite3.Connection, artifact: sqlite3.Row,
                terms: list[str]) -> tuple[int | None, int, int]:
     """The passage of an artifact to show when no semantic match chose one: the chunk

@@ -1413,3 +1413,127 @@ kbd {
   flex: 1;
   min-width: 0;
 }
+
+/* ---- Entities ---------------------------------------------------------------------- */
+.ent-coverage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px 0;
+}
+.ent-chosen,
+.ent-job {
+  padding: 6px 10px;
+  gap: 8px;
+  align-items: center;
+}
+.ent-job {
+  display: flex;
+}
+.ent-job > .progress {
+  flex: 1;
+  min-width: 80px;
+}
+.ent-job > .note {
+  flex: 1;
+}
+.ent-title {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ent-value {
+  overflow-wrap: anywhere;
+}
+.ent-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+}
+button.ent-group {
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ent-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.ent-table th,
+.ent-table td {
+  text-align: left;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.ent-table th {
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--surface-2);
+}
+.ent-table .num,
+.vtable .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ent-table tr.selected > td {
+  background: var(--selected, var(--surface-2));
+}
+.ent-members,
+.ent-mentions,
+.ent-history {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+.ent-members > li,
+.ent-history > li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.ent-members > li > .ent-value {
+  flex: 1;
+  min-width: 0;
+}
+.ent-mentions > li {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ent-mention-head {
+  gap: 8px;
+  align-items: baseline;
+}
+.ent-context {
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
+.ent-detail {
+  padding: 10px;
+}
+.ent-names {
+  margin-top: 4px;
+}
+.filter-list.ent-kinds {
+  max-height: none;
+}
+.ent-hint {
+  padding: 0 10px 6px;
+}
+.run-raw {
+  margin: 4px 0 0;
+  padding: 8px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}

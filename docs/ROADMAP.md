@@ -34,7 +34,7 @@ installation procedure on Windows is only signed off in Phase 4.
 
 ## Phase 2 – Specialised workflows
 
-Status: items 1 and 5 are built (see `PHASE2_PLAN.md` for the order of work and
+Status: items 1, 5 and 6 are built (see `PHASE2_PLAN.md` for the order of work and
 `CHANGELOG.md` for what each contains); the others are not started.
 
 1. **Notes, bookmarks and findings** – the examiner's own records, and the basis for reports.
