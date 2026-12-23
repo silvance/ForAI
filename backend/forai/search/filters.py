@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from forai.util import format_utc
+
 _COLUMNS = {"actor", "recipients", "title", "original_id", "original_path", "artifact_type",
             "source_locator", "ts_status"}
 
@@ -21,7 +23,8 @@ class MetadataCondition(BaseModel):
     def _known(cls, value: str) -> str:
         if value in _COLUMNS:
             return value
-        if value.startswith("original.") and len(value) > 9 and '"' not in value:
+        if value.startswith("original.") and len(value) > 9 and not any(
+                ch in '"\\' or ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
             return value
         raise ValueError("metadata field must be a known column or 'original.<field name>'")
 
@@ -35,12 +38,12 @@ def _bound(value: str | None, *, end: bool) -> str | None:
             day = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=UTC)
             if end:
                 day = day.replace(hour=23, minute=59, second=59, microsecond=999999)
-            return day.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            return format_utc(day)
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    except ValueError as exc:
+        return format_utc(parsed)
+    except (ValueError, OverflowError) as exc:
         raise ValueError("dates must be YYYY-MM-DD or ISO 8601 date-times") from exc
 
 
@@ -111,7 +114,18 @@ def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False) -> tupl
     if scope.flagged_only:
         parts.append(f"{a}.injection_flags IS NOT NULL")
     if scope.exclude_duplicates:
-        parts.append(f"{a}.duplicate_of IS NULL")
+        # Decided against what this scope can see, not against the copy that happened to
+        # be ingested first: if that copy is withdrawn or outside the selected datasets,
+        # hiding this one as "a duplicate" would hide the record altogether.
+        visible = ["d.record_sha256 = " + f"{a}.record_sha256", f"d.id < {a}.id"]
+        if not scope.include_withdrawn:
+            visible.append("d.dataset_id NOT IN (SELECT id FROM datasets WHERE withdrawn = 1)")
+        for column, values in (("dataset_id", scope.dataset_ids),
+                               ("evidence_item_id", scope.evidence_item_ids)):
+            if values:
+                visible.append(f"d.{column} IN ({','.join('?' * len(values))})")
+                params.extend(values)
+        parts.append(f"NOT EXISTS (SELECT 1 FROM artifacts d WHERE {' AND '.join(visible)})")
     for cond in scope.metadata:
         if cond.field in _COLUMNS:
             expr = f"{a}.{cond.field}"

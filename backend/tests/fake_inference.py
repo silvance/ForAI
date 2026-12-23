@@ -79,9 +79,10 @@ class FakeInference:
         self.thinking = ""
         self.token_delay = 0.0
         self.first_token_delay = 0.0
-        self.chat_error: str | None = None  # 'http500' | 'oom' | 'midstream' | 'drop'
+        self.chat_error: str | None = None  # 'http500' | 'oom' | 'midstream' | 'drop' | 'garbage'
         self.embed_max_batch: int | None = None  # larger batches fail (to test splitting)
         self.embed_fail_times = 0  # next N embed calls fail with HTTP 500
+        self.embed_reject: str | None = None  # any batch containing this text fails
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.tokens_sent = 0
         self.streams_finished = 0
@@ -188,6 +189,9 @@ class FakeInference:
                     return
                 if self.chat_error == "drop" and index == 2:
                     return
+                if self.chat_error == "garbage" and index == 2:
+                    yield b'[1, 2, "a JSON line that is not an object"]\n'
+                    return
                 yield line({"message": {"role": "assistant", "content": token}, "done": False})
                 self.tokens_sent += 1
                 if self.token_delay:
@@ -201,6 +205,8 @@ class FakeInference:
         if self.embed_fail_times > 0:
             self.embed_fail_times -= 1
             return JSONResponse({"error": "temporary embedding failure"}, status_code=500)
+        if self.embed_reject and any(self.embed_reject in t for t in texts):
+            return JSONResponse({"error": "input rejected by the model"}, status_code=500)
         if self.embed_max_batch is not None and len(texts) > self.embed_max_batch:
             return JSONResponse({"error": "failed to allocate memory for batch"}, status_code=500)
         return [embed_text(t) for t in texts]

@@ -20,10 +20,19 @@ class AppState:
     config: AppConfig
     store: CaseStore
     jobs: JobManager
-    active_runs: dict[str, asyncio.Event] = field(default_factory=dict)
+    # (case_uuid, run_uuid) -> cancel signal, for every answer being generated.
+    active_runs: dict[tuple[str, str], asyncio.Event] = field(default_factory=dict)
     health_cache: tuple[float, str, dict[str, Any]] = (0.0, "", {})
     # (provider, endpoint, model) -> (time, ModelInfo or error text); for status polling only.
     model_cache: dict[tuple[str, str, str], tuple[float, Any]] = field(default_factory=dict)
+
+    def busy(self, case_uuid: str) -> str | None:
+        """Why the case cannot be archived, exported or deleted right now, if it cannot."""
+        if self.jobs.has_active(case_uuid):
+            return "jobs are still running for this case; wait for them or cancel them first"
+        if any(key[0] == case_uuid for key in self.active_runs):
+            return "an answer is still being generated for this case; wait for it or cancel it first"
+        return None
 
     def cached_health(self, key: str) -> dict[str, Any] | None:
         stamp, cached_key, value = self.health_cache

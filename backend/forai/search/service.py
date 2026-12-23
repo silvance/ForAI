@@ -32,11 +32,11 @@ SUMMARY_COLUMNS = ("id, dataset_id, evidence_item_id, source_file_id, source_loc
                    " ts_status, ts_tz, ts_precision, duplicate_of, injection_flags,"
                    " parse_warnings IS NOT NULL AS has_warnings")
 
+# Function words only. Dropping content words would make a search silently narrower.
 _STOPWORDS = frozenset("""a an and are as at be been but by can could did do does for from had has
 have how i if in into is it its me my no not of on or our she he so than that the their them then
 there these they this to was we were what when where which who whom why will with would you your
-about any all also show tell find list give please summarize summarise describe explain
-between during mention mentions mentioned records record evidence""".split())
+about any all also please""".split())
 
 
 class SearchRequest(BaseModel):
@@ -76,6 +76,7 @@ def fetch_summaries(conn: sqlite3.Connection, ids: list[int]) -> dict[int, dict[
 def plain_to_fts(query: str, *, any_term: bool = False, drop_stopwords: bool = False) -> str:
     """Turn free text into a safe FTS5 expression: quoted terms and phrases."""
     terms: list[str] = []
+    query = re.sub(r"[\x00-\x1f\x7f]", " ", query)
     for phrase, word in re.findall(r'"([^"]+)"|(\S+)', query):
         if phrase.strip():
             terms.append('"' + phrase.replace('"', '""').strip() + '"')
@@ -107,6 +108,54 @@ def _scope_count(conn: sqlite3.Connection, scope: Scope) -> tuple[int, int]:
             f"SELECT COUNT(*) FROM artifacts a WHERE {cond2} AND a.ts_utc IS NULL", params2
         ).fetchone()[0]
     return total, undated
+
+
+def scope_report(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
+    """What the scope contains and what it leaves out, with the warnings an examiner needs
+    before relying on a result: records excluded by the date filter, withdrawn datasets,
+    datasets whose import did not finish, and timestamps whose zone is unknown."""
+    total, undated = _scope_count(conn, scope)
+    warnings: list[str] = []
+    notes: list[str] = []
+    restrict, params = "", []
+    for column, values in (("id", scope.dataset_ids), ("evidence_item_id", scope.evidence_item_ids)):
+        if values:
+            restrict += f" AND {column} IN ({','.join('?' * len(values))})"
+            params.extend(values)
+    withdrawn = [] if scope.include_withdrawn else conn.execute(
+        "SELECT id, record_count FROM datasets WHERE withdrawn = 1" + restrict, params).fetchall()
+    if withdrawn:
+        notes.append(f"{len(withdrawn)} withdrawn dataset(s) holding "
+                     f"{sum(r['record_count'] for r in withdrawn)} record(s) are not part of the scope.")
+    incomplete = conn.execute(
+        "SELECT id, name, status, record_count FROM datasets WHERE status != 'complete'"
+        + ("" if scope.include_withdrawn else " AND withdrawn = 0") + restrict + " ORDER BY id",
+        params).fetchall()
+    for row in incomplete:
+        warnings.append(
+            f"Dataset #{row['id']} \"{row['name']}\" was not imported completely (status: "
+            f"{row['status']}). Only the {row['record_count']} record(s) read so far are in "
+            "scope; the rest of that source has NOT been examined.")
+    if undated:
+        warnings.append(
+            f"{undated} artifact(s) in the selected scope have no usable timestamp and are "
+            "excluded by the date filter. Enable 'include undated' to search them.")
+    unknown_tz = 0
+    if scope.has_date_range:
+        cond, cond_params = where(scope, ignore_dates=True)
+        unknown_tz = conn.execute(
+            f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.ts_status = 'unknown_tz'",
+            cond_params).fetchone()[0]
+        if unknown_tz:
+            warnings.append(
+                f"{unknown_tz} artifact(s) in the selected scope have timestamps whose time zone "
+                "is not known. The date filter compares them as written, as if they were UTC, so "
+                "records up to 14 hours either side of the range may be wrongly included or "
+                "left out.")
+    return {"scope_artifacts": total, "undated_excluded_by_date_filter": undated,
+            "withdrawn_datasets_excluded": len(withdrawn),
+            "incomplete_datasets": [dict(r) for r in incomplete],
+            "unknown_tz_in_date_filter": unknown_tz, "warnings": warnings, "notes": notes}
 
 
 def _snippet(text: str, start: int, end: int, radius: int = 90) -> str:
@@ -142,8 +191,6 @@ def _fulltext(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, An
     try:
         rows, total = _fts(conn, expression, req.scope, req.limit, req.offset, True)
     except sqlite3.OperationalError as exc:
-        if req.syntax != "fts5":
-            raise
         raise Invalid(f"full-text query syntax error: {exc}") from exc
     summaries = fetch_summaries(conn, [r["id"] for r in rows])
     result["hits"] = [{**summaries[r["id"]], "snippet": r["snip"], "score": -r["score"],
@@ -217,6 +264,9 @@ def _scan(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, Any]) 
                 if len(hits) >= req.limit:
                     stopped_at = row["id"]
                     break
+            if time.monotonic() > deadline:  # checked per record: one slow record cannot
+                stopped_at = row["id"]       # hold the whole window past the time budget
+                break
         if stopped_at is not None:
             position = stopped_at
             complete = position >= max_id
@@ -277,11 +327,17 @@ def semantic_candidates(conn: sqlite3.Connection, case: CaseRef, query: str, sco
         info["reason"] = embedded
         return [], info
     vector, index = embedded
+    store = embedding.store_for(case, index)
+    on_disk = store.count()
+    if on_disk < index["row_count"]:
+        info["reason"] = (f"the vector file holds {on_disk} of the {index['row_count']} embeddings "
+                          "the case database lists (it is missing or was cut short); run embedding "
+                          "again to rebuild the missing part")
+        return [], info
     rows = _scope_rows(conn, index["id"], scope)
     info["embedded_chunks_in_scope"] = int(index["row_count"] if rows is None else len(rows))
     info["available"] = True
     info["index_id"] = index["id"]
-    store = embedding.store_for(case, index)
     found = store.search(vector, k * 4, rows=rows, limit_rows=index["row_count"])
     out: list[dict[str, Any]] = []
     seen: set[int] = set()
@@ -330,10 +386,14 @@ def _semantic(conn: sqlite3.Connection, case: CaseRef, req: SearchRequest, resul
 
 
 def hybrid_candidates(conn: sqlite3.Connection, case: CaseRef, query: str, scope: Scope, k: int,
-                      embedder: Embedder | None, *,
-                      any_term: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Reciprocal-rank fusion of full-text and semantic results, best first."""
-    expression = plain_to_fts(query, any_term=any_term, drop_stopwords=any_term)
+                      embedder: Embedder | None, *, any_term: bool,
+                      drop_stopwords: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Reciprocal-rank fusion of full-text and semantic results, best first.
+
+    ``drop_stopwords`` (used for questions put to the model, not for searches) leaves
+    function words out of the full-text part unless nothing else would remain."""
+    expression = plain_to_fts(query, any_term=any_term, drop_stopwords=drop_stopwords) \
+        or plain_to_fts(query, any_term=any_term)
     fts_rows: list[sqlite3.Row] = []
     if expression:
         fts_rows, _ = _fts(conn, expression, scope, k * 3, 0, False)
@@ -377,31 +437,34 @@ def _hybrid(conn: sqlite3.Connection, case: CaseRef, req: SearchRequest, result:
     result["total"] = None
     info = details["semantic"]
     result["coverage"].update(semantic=info)
-    result["interpreted_query"] = details["fulltext_expression"]
+    expression = details["fulltext_expression"]
+    result["interpreted_query"] = expression
+    if not expression:
+        result["warnings"].append("The query contains no searchable words, so the full-text "
+                                  "index was NOT searched.")
+    fulltext_part = ("full-text (any of the query's words) across all artifacts in scope"
+                     if expression else "no full-text search (the query has no searchable words)")
     if info["available"]:
         result["coverage"]["statement"] = (
-            "Hybrid search: full-text (any term) across all artifacts in scope, fused with "
-            "semantic similarity. " + _semantic_statement(info))
+            f"Hybrid search: {fulltext_part}, fused with semantic similarity. "
+            + _semantic_statement(info))
     else:
         result["warnings"].append(f"Semantic part unavailable ({info['reason']}); "
                                   "results are full-text only.")
         result["coverage"]["statement"] = (
-            "Full-text only (any term) across all artifacts in scope; semantic search was not "
-            "used.")
+            ("Full-text only (any of the query's words) across all artifacts in scope"
+             if expression else "Nothing was searched: the query has no searchable words")
+            + "; semantic search was not used.")
 
 
 def search(conn: sqlite3.Connection, case: CaseRef, req: SearchRequest,
            embedder: Embedder | None = None) -> dict[str, Any]:
-    scope_total, undated = _scope_count(conn, req.scope)
+    report = scope_report(conn, req.scope)
+    notes = report.pop("notes")
     result: dict[str, Any] = {
-        "mode": req.mode, "query": req.query, "hits": [], "total": None, "warnings": [],
-        "coverage": {"scope_artifacts": scope_total, "undated_excluded_by_date_filter": undated,
-                     "statement": ""},
+        "mode": req.mode, "query": req.query, "hits": [], "total": None,
+        "warnings": report.pop("warnings"), "coverage": {**report, "statement": ""},
     }
-    if undated:
-        result["warnings"].append(
-            f"{undated} artifact(s) in the selected scope have no usable timestamp and are "
-            "excluded by the date filter. Enable 'include undated' to search them.")
     if req.mode == "fulltext":
         _fulltext(conn, req, result)
     elif req.mode in ("keyword", "regex"):
@@ -410,4 +473,6 @@ def search(conn: sqlite3.Connection, case: CaseRef, req: SearchRequest,
         _semantic(conn, case, req, result, embedder)
     else:
         _hybrid(conn, case, req, result, embedder)
+    if notes:
+        result["coverage"]["statement"] += " " + " ".join(notes)
     return result

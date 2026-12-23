@@ -15,6 +15,14 @@ def utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def format_utc(moment: datetime) -> str:
+    """ISO 8601 UTC text, microseconds, Z suffix, four-digit year (``strftime('%Y')``
+    does not pad years below 1000 on every platform, which breaks text ordering)."""
+    m = moment.astimezone(UTC)
+    return (f"{m.year:04d}-{m.month:02d}-{m.day:02d}T{m.hour:02d}:{m.minute:02d}:{m.second:02d}"
+            f".{m.microsecond:06d}Z")
+
+
 def _default(value: Any) -> Any:
     if isinstance(value, Decimal):
         # Only reached by json.dumps for values we did not pre-render; keep exact text.

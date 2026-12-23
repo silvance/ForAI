@@ -40,7 +40,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
         r"|\b(respond|reply|answer|output)\b.{0,20}\bonly with\b",
         re.I | re.S,
     ),
-    "fenced_marker_forgery": re.compile(r"<<\s*(END\s+)?EVIDENCE\b|\[S\d{1,4}\]\s*:", re.I),
+    "fenced_marker_forgery": re.compile(r"<<\s*(END\s+)?(EVIDENCE|EARLIER)\b|\[S\d{1,4}\]\s*:", re.I),
 }
 
 _SCAN_LIMIT = 200_000
@@ -56,7 +56,8 @@ def new_nonce() -> str:
     return secrets.token_hex(6)
 
 
-_MARKER_RE = re.compile(r"<<\s*((?:END\s+)?EVIDENCE)", re.I)
+_MARKER_RE = re.compile(r"<<\s*((?:END\s+)?(?:EVIDENCE|EARLIER))", re.I)
+_HEADER_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029|]+")
 
 
 def neutralise(text: str) -> str:
@@ -67,6 +68,22 @@ def neutralise(text: str) -> str:
     only the copy placed in the prompt (and that copy is what the run record preserves).
     """
     return _MARKER_RE.sub(lambda m: "<\u200b<" + m.group(1), text)
+
+
+def header_value(value: object, limit: int = 160) -> str:
+    """One value for a record's header line. Header values can come from evidence (a type
+    or a timestamp read from a column), so they cannot contain a line break or the field
+    separator, with which a value could pose as another header field, and they are short."""
+    text = " ".join(_HEADER_UNSAFE.sub(" ", str(value)).split())
+    text = neutralise(text)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def fence_earlier(number: int, nonce: str, question: str, answer: str) -> str:
+    return (
+        f"<<EARLIER {nonce} {number}>>\nExaminer asked: {neutralise(question)}\n"
+        f"Draft answer given (unverified): {neutralise(answer)}\n<<END EARLIER {nonce} {number}>>"
+    )
 
 
 def fence(label: str, nonce: str, header: str, body: str) -> str:

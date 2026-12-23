@@ -283,10 +283,14 @@ class ArtifactQuery(BaseModel):
 def _decode_cursor(cursor: str) -> list[Any]:
     try:
         value = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
-        if not (isinstance(value, list) and len(value) == 2 and isinstance(value[1], int)):
+        ok = (isinstance(value, list) and len(value) == 2
+              and all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in value)
+              and isinstance(value[1], int)
+              and all(abs(v) < 2 ** 63 for v in value if isinstance(v, int)))
+        if not ok:
             raise ValueError
         return value
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise Invalid("invalid cursor") from exc
 
 

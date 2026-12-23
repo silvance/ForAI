@@ -67,6 +67,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def _schema_error(_: Request, exc: SchemaError) -> JSONResponse:
         return error(500, "schema_error", str(exc))
 
+    @app.exception_handler(OverflowError)
+    async def _too_large(_: Request, exc: OverflowError) -> JSONResponse:
+        # e.g. an identifier beyond the 64-bit range the database can hold
+        return error(422, "invalid", "a number in the request is out of range")
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def _unencodable(_: Request, exc: UnicodeEncodeError) -> JSONResponse:
+        # e.g. an unpaired surrogate, which cannot be stored or searched for as UTF-8
+        return error(422, "invalid", "the request contains text that is not valid Unicode")
+
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
         first = exc.errors()[0] if exc.errors() else {}

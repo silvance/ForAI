@@ -85,6 +85,34 @@ def embed_texts(provider: InferenceProvider, model: str, texts: list[str],
     raise last
 
 
+def embed_tolerant(provider: InferenceProvider, model: str, texts: list[str],
+                   check: Any = None) -> tuple[list[list[float] | None], str]:
+    """Embed a batch, isolating any single passage the model will not accept.
+
+    Returns one vector per text, ``None`` for a passage that failed on its own, and the
+    first such error. Failures that are not about one passage (endpoint unreachable, model
+    missing, every passage of the batch refused) are raised."""
+    try:
+        return list(embed_texts(provider, model, texts, check)), ""
+    except InferenceError as exc:
+        if exc.kind in ("connection", "timeout", "model_not_found", "remote_model") or len(texts) == 1:
+            raise
+    out: list[list[float] | None] = []
+    first_error = ""
+    for text in texts:
+        try:
+            out.append(embed_texts(provider, model, [text], check, retry=False)[0])
+        except InferenceError as exc:
+            if exc.kind in ("connection", "timeout", "model_not_found", "remote_model"):
+                raise
+            out.append(None)
+            first_error = first_error or exc.message
+    if all(vector is None for vector in out):
+        raise InferenceError("server", f"the embedding model refused every passage of a batch: "
+                                       f"{first_error}")
+    return out, first_error
+
+
 def run_embedding(ctx: JobContext) -> None:
     """Job handler: embed every chunk that is not yet in the active index."""
     with ctx.store.registry() as reg:
@@ -126,11 +154,27 @@ def run_embedding(ctx: JobContext) -> None:
         index_id = index["id"]
         (ctx.case.directory / "vectors").mkdir(exist_ok=True)
         store = store_for(ctx.case, index)
+        on_disk = store.count()
+        if on_disk < index["row_count"]:
+            # The vector file is missing or was cut short. The embeddings it no longer
+            # holds are forgotten so that they are computed again; nothing is padded.
+            with tx(conn):
+                lost = conn.execute("DELETE FROM chunk_vectors WHERE index_id = ? AND row >= ?",
+                                    (index_id, on_disk)).rowcount
+                conn.execute("UPDATE vector_indexes SET row_count = ? WHERE id = ?",
+                             (on_disk, index_id))
+                audit.append(conn, ctx.case.case_uuid, ctx.actor, "index.repaired",
+                             object_type="vector_index", object_id=index_id,
+                             payload={"rows_expected": index["row_count"], "rows_on_disk": on_disk,
+                                      "embeddings_to_recompute": lost})
+            index = conn.execute("SELECT * FROM vector_indexes WHERE id = ?", (index_id,)).fetchone()
         store.truncate(index["row_count"])  # discard rows written but never committed
 
         total = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         done = index["row_count"]
         embedded_now = 0
+        skipped: list[int] = []
+        skip_error = ""
         ctx.set_progress(done, total, "embedding")
         after = 0
         while True:
@@ -146,25 +190,35 @@ def run_embedding(ctx: JobContext) -> None:
                 break
             texts = [(doc_prefix + r["search_text"][r["char_start"]:r["char_end"]])[:_MAX_EMBED_CHARS]
                      for r in rows]
-            vectors = np.asarray(embed_texts(provider, info.name, texts, ctx.check), dtype=np.float32)
-            if vectors.ndim != 2 or vectors.shape != (len(rows), dimensions):
+            results, error = embed_tolerant(provider, info.name, texts, ctx.check)
+            after = rows[-1]["id"]
+            kept = [(r, v) for r, v in zip(rows, results, strict=True) if v is not None]
+            skipped.extend(r["id"] for r, v in zip(rows, results, strict=True) if v is None)
+            skip_error = skip_error or error
+            if not kept:
+                continue
+            vectors = np.asarray([v for _, v in kept], dtype=np.float32)
+            if vectors.ndim != 2 or vectors.shape != (len(kept), dimensions):
                 raise InferenceError("protocol", "embedding model returned vectors of unexpected shape")
             first = store.append(vectors)
             with tx(conn):
                 conn.executemany(
                     "INSERT INTO chunk_vectors (index_id, chunk_id, row) VALUES (?,?,?)",
-                    [(index_id, r["id"], first + i) for i, r in enumerate(rows)])
+                    [(index_id, r["id"], first + i) for i, (r, _) in enumerate(kept)])
                 conn.execute("UPDATE vector_indexes SET row_count = ? WHERE id = ?",
-                             (first + len(rows), index_id))
-                done = first + len(rows)
-                embedded_now += len(rows)
+                             (first + len(kept), index_id))
+                done = first + len(kept)
+                embedded_now += len(kept)
                 ctx.set_progress(done, total)
-                ctx.save(conn, {"index_id": index_id, "last_chunk_id": rows[-1]["id"]})
-            after = rows[-1]["id"]
-        ctx.set_progress(done, total, f"{done} of {total} passages embedded")
+        message = f"{done} of {total} passages embedded"
+        if skipped:
+            message += (f"; {len(skipped)} passage(s) were refused by the embedding model and are "
+                        f"NOT covered by semantic search (first error: {skip_error[:200]})")
+        ctx.set_progress(done, total, message)
         with tx(conn):
             audit.append(conn, ctx.case.case_uuid, ctx.actor, "index.embedded",
                          object_type="vector_index", object_id=index_id,
                          payload={"embedded_in_this_run": embedded_now, "rows": done,
                                   "total_chunks": total, "model": info.name,
-                                  "model_digest": info.digest})
+                                  "model_digest": info.digest, "skipped_chunks": len(skipped),
+                                  "skipped_chunk_ids": skipped[:200], "skip_error": skip_error[:500]})

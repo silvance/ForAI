@@ -292,3 +292,55 @@ def test_network_and_device_paths_are_refused_before_touching_the_file_system(tm
     assert touched == []
     with pytest.raises(Forbidden, match="disabled"):
         resolve_import_path(str(tmp_path / "x"), ())
+
+
+# ---- malformed requests are refused, never crashes ---------------------------------------
+
+
+def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
+    import base64
+
+    case = env.make_case()
+    env.ingest(case, synthetic_dir / "locations.tsv")
+    source = env.ok(env.client.get(f"/api/cases/{case}/sources"))["sources"][0]
+    base = f"/api/cases/{case}"
+    huge = 2 ** 63
+
+    def cursor(value) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode()
+
+    requests = [
+        ("GET", f"{base}/artifacts/{huge}", None),
+        ("GET", f"{base}/ai-runs/{huge}", None),
+        ("GET", f"{base}/ai-runs?before_id={huge}", None),
+        ("GET", f"{base}/audit?after_seq={huge}", None),
+        ("GET", f"{base}/audit/entries/{huge}", None),
+        ("POST", f"{base}/jobs/{huge}/cancel", None),
+        ("POST", f"{base}/datasets/{huge}/withdraw", {"withdrawn": True, "reason": "x"}),
+        ("POST", f"{base}/sources/{huge}/preview", {"options": {}}),
+        ("POST", f"{base}/search", {"query": "x", "scope": {"dataset_ids": [huge]}}),
+        ("POST", f"{base}/artifacts/query", {"scope": {"evidence_item_ids": [huge]}}),
+        ("POST", f"{base}/artifacts/query", {"sort": "ts_utc", "cursor": cursor([[1], 1])}),
+        ("POST", f"{base}/artifacts/query", {"sort": "ts_utc", "cursor": cursor([{"a": 1}, 1])}),
+        ("POST", f"{base}/artifacts/query", {"cursor": cursor([1, huge])}),
+        ("POST", f"{base}/artifacts/query", {"cursor": cursor([True, 1])}),
+        ("POST", f"{base}/artifacts/query", {"cursor": "!!not base64!!"}),
+        ("POST", f"{base}/sources/{source['id']}/preview", {"options": {"header_row": "abc"}}),
+        ("POST", f"{base}/sources/{source['id']}/preview", {"options": {"delimiter": "\n"}}),
+        ("POST", f"{base}/sources/{source['id']}/preview", {"options": {"delimiter": '"'}}),
+        ("POST", f"{base}/sources/path", {"path": "\x00"}),
+        ("POST", f"{base}/chat", {"question": "x", "pinned_artifact_ids": [huge]}),
+    ]
+    for method, url, body in requests:
+        response = env.client.request(method, url, json=body)
+        assert 400 <= response.status_code < 500, (method, url, body, response.status_code)
+        assert "error" in response.json()
+
+    # Harmless but odd: a continuation point beyond the last record scans nothing.
+    env.ok(env.client.post(f"{base}/search", json={"query": "x", "mode": "keyword", "after_id": huge}))
+
+    # Text that is not valid Unicode (an unpaired surrogate) sent as a JSON escape.
+    for raw in (b'{"query":"x","scope":{"artifact_types":["\\ud800"]}}', b'{"query":"\\udfff"}'):
+        response = env.client.post(f"{base}/search", content=raw,
+                                   headers={"Content-Type": "application/json"})
+        assert response.status_code in (200, 422), response.text

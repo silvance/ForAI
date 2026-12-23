@@ -31,7 +31,7 @@ class FlatVectorStore:
 
     def truncate(self, rows: int) -> None:
         """Drop rows beyond ``rows`` (written but never committed to the database)."""
-        if self.path.exists() and self.path.stat().st_size != rows * self._row_bytes:
+        if self.path.exists() and self.path.stat().st_size > rows * self._row_bytes:
             with open(self.path, "r+b") as fh:
                 fh.truncate(rows * self._row_bytes)
 

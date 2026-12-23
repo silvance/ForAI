@@ -31,9 +31,9 @@ from forai.rag import citations, guard, prompts, records
 from forai.rag.prompts import Passage
 from forai.search import embedding
 from forai.search import service as search
-from forai.search.filters import Scope
+from forai.search.filters import Scope, where
 from forai.settings import InferenceSettings, load_inference
-from forai.util import canonical_json, sha256_hex, utc_now
+from forai.util import canonical_json, replace_surrogates, sha256_hex, utc_now
 
 PING_SECONDS = 10.0
 _CONTEXT_MARGIN = 256
@@ -92,7 +92,10 @@ def make_embedder(conn: sqlite3.Connection, provider: InferenceProvider,
     return embed
 
 
-def _header(conn: sqlite3.Connection, label: str, artifact: sqlite3.Row) -> str:
+def _header(conn: sqlite3.Connection, label: str, artifact: sqlite3.Row) -> tuple[str, list[str]]:
+    """The header line of a record in the prompt, and the injection heuristics that match
+    the source-derived values in it. Every value is reduced to one short piece of text
+    that cannot contain the separator, so a value cannot pose as another field."""
     dataset = conn.execute(
         "SELECT d.name, e.evidence_number FROM datasets d LEFT JOIN evidence_items e"
         " ON e.id = d.evidence_item_id WHERE d.id = ?", (artifact["dataset_id"],)).fetchone()
@@ -102,15 +105,16 @@ def _header(conn: sqlite3.Connection, label: str, artifact: sqlite3.Row) -> str:
         when = f"not normalised (status: {artifact['ts_status']})"
     else:
         when = "none recorded"
-    parts = [f"Reference: {label}", f"Artifact: ART-{artifact['id']}",
-             f"Type: {artifact['artifact_type']}", f"Timestamp UTC: {when}"]
+    derived = [("Type", artifact["artifact_type"])]
     if artifact["ts_original"]:
-        parts.append(f"Timestamp as recorded: {artifact['ts_original']}")
+        derived.append(("Timestamp as recorded", artifact["ts_original"]))
     if dataset:
-        parts.append(f"Dataset: {dataset['name']}")
+        derived.append(("Dataset", dataset["name"]))
         if dataset["evidence_number"]:
-            parts.append(f"Evidence item: {dataset['evidence_number']}")
-    return guard.neutralise(" | ".join(str(p).replace("\n", " ") for p in parts))
+            derived.append(("Evidence item", dataset["evidence_number"]))
+    parts = [f"Reference: {label}", f"Artifact: ART-{artifact['id']}", f"Timestamp UTC: {when}"]
+    parts += [f"{name}: {guard.header_value(value)}" for name, value in derived]
+    return " | ".join(parts), guard.scan(" \n ".join(str(value) for _, value in derived))
 
 
 def _pick_span(conn: sqlite3.Connection, artifact: sqlite3.Row,
@@ -132,19 +136,19 @@ def _pick_span(conn: sqlite3.Connection, artifact: sqlite3.Row,
     return chunks[0]["id"], chunks[0]["char_start"], chunks[0]["char_end"]
 
 
-def _history(conn: sqlite3.Connection, conversation_id: int, turns: int) -> list[dict[str, str]]:
+def _history(conn: sqlite3.Connection, conversation_id: int, turns: int) -> list[tuple[str, str]]:
+    """Earlier questions and draft answers of this conversation, oldest first.
+
+    They are given to the model as fenced context, never as its own earlier turns: an
+    earlier answer may have been shaped by text in the records, and replaying it with the
+    assistant's authority would let that text carry over into later answers."""
     if turns <= 0:
         return []
     rows = conn.execute(
         "SELECT question, response_text FROM ai_runs WHERE conversation_id = ?"
         " AND status = 'completed' ORDER BY id DESC LIMIT ?", (conversation_id, turns)).fetchall()
-    messages: list[dict[str, str]] = []
-    for row in reversed(rows):
-        messages.append({"role": "user", "content": "(Earlier question; its records are not "
-                         f"shown again.) {row['question']}"})
-        messages.append({"role": "assistant",
-                         "content": citations.strip_citations(row["response_text"])[:2000]})
-    return messages
+    return [(row["question"][:2000], citations.strip_citations(row["response_text"])[:2000])
+            for row in reversed(rows)]
 
 
 def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest) -> PreparedRun:
@@ -167,7 +171,8 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                 "SELECT 1 FROM conversations WHERE id = ?", (request.conversation_id,)).fetchone():
             raise NotFound("conversation not found")
 
-        scope_total, undated = search._scope_count(conn, request.scope)
+        report = search.scope_report(conn, request.scope)
+        scope_total = report["scope_artifacts"]
         embedder = None if request.retrieval == "fulltext" else make_embedder(conn, provider, settings)
         terms = search.question_terms(request.question)
         if request.retrieval == "semantic":
@@ -179,18 +184,42 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             details: dict[str, Any] = {"semantic": info}
         else:
             ranked, details = search.hybrid_candidates(conn, case, request.question, request.scope,
-                                                       top_k, embedder, any_term=True)
+                                                       top_k, embedder, any_term=True,
+                                                       drop_stopwords=True)
+            if not details["fulltext_expression"]:
+                warnings.append("The question contains no searchable words, so the full-text "
+                                "index was NOT searched.")
         semantic_info = details["semantic"]
         if request.retrieval != "fulltext" and not semantic_info["available"]:
             warnings.append(f"Semantic retrieval was not used: {semantic_info['reason']}.")
 
-        # Pinned artifacts first, then ranked candidates.
+        # Pinned artifacts first, then ranked candidates. A pin is the examiner's choice,
+        # so it may reach outside the search scope - but that is said, not hidden, and a
+        # withdrawn dataset stays withdrawn.
         ordered: list[dict[str, Any]] = []
         seen: set[int] = set()
+        outside: list[str] = []
+        cond, cond_params = where(request.scope)
         for artifact_id in request.pinned_artifact_ids:
-            if artifact_id not in seen:
-                seen.add(artifact_id)
-                ordered.append({"artifact_id": artifact_id, "scores": {"pinned": 1.0}})
+            if artifact_id in seen:
+                continue
+            seen.add(artifact_id)
+            found = conn.execute(
+                "SELECT d.withdrawn FROM artifacts a JOIN datasets d ON d.id = a.dataset_id"
+                " WHERE a.id = ?", (artifact_id,)).fetchone()
+            if found is None:
+                raise NotFound(f"artifact ART-{artifact_id} does not exist in this case")
+            if found["withdrawn"] and not request.scope.include_withdrawn:
+                raise Invalid(f"ART-{artifact_id} belongs to a withdrawn dataset and cannot be "
+                              "given to the model. Unpin it, or include withdrawn datasets in "
+                              "the scope.", code="pinned_withdrawn")
+            if not conn.execute(f"SELECT 1 FROM artifacts a WHERE a.id = ? AND {cond}",
+                                [artifact_id, *cond_params]).fetchone():
+                outside.append(f"ART-{artifact_id}")
+            ordered.append({"artifact_id": artifact_id, "scores": {"pinned": 1.0}})
+        if outside:
+            warnings.append("Pinned record(s) " + ", ".join(outside) + " are outside the selected "
+                            "scope. They were given to the model because they are pinned.")
         for cand in ranked:
             if cand["artifact_id"] not in seen:
                 seen.add(cand["artifact_id"])
@@ -201,7 +230,8 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             if request.conversation_id else []
         fixed_tokens = (prompts.estimate_tokens(prompts.system_prompt(nonce, 99))
                         + prompts.estimate_tokens(request.question)
-                        + sum(prompts.estimate_tokens(m["content"]) for m in history) + 200)
+                        + sum(prompts.estimate_tokens(q) + prompts.estimate_tokens(a) + 40
+                              for q, a in history) + 200)
         budget = settings.num_ctx - settings.max_output_tokens - fixed_tokens - _CONTEXT_MARGIN
         if budget < 200:
             raise Invalid("the context window is too small for the configured output length; "
@@ -223,7 +253,7 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                 chunk_id, start, end = _pick_span(conn, artifact, terms)
             label = f"S{len(passages) + 1}"
             text = artifact["search_text"][start:end]
-            header = _header(conn, label, artifact)
+            header, header_flags = _header(conn, label, artifact)
             cost = prompts.estimate_tokens(header) + prompts.estimate_tokens(text) + 30
             if used_tokens + cost > budget:
                 dropped += 1
@@ -233,7 +263,8 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                 label=label, artifact_id=artifact["id"], chunk_id=chunk_id, char_start=start,
                 char_end=end, header=header, text=guard.neutralise(text), rank=len(passages) + 1,
                 scores=cand.get("scores", {}),
-                injection_flags=json.loads(artifact["injection_flags"] or "[]")))
+                injection_flags=sorted({*json.loads(artifact["injection_flags"] or "[]"),
+                                        *header_flags})))
         if dropped:
             warnings.append(f"{dropped} retrieved passage(s) did not fit in the context window and "
                             "were NOT given to the model.")
@@ -242,20 +273,22 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             warnings.append("Passage(s) " + ", ".join(flagged) + " contain text that looks like "
                             "instructions aimed at an AI system. Treat the answer with extra care "
                             "and check it against the source records.")
-        if undated:
-            warnings.append(f"{undated} artifact(s) in scope have no usable timestamp and were "
-                            "excluded by the date filter.")
+        warnings.extend(report["warnings"])
 
-        coverage = (f"{len(passages)} passage(s) were selected by {request.retrieval} search from "
-                    f"{scope_total} artifact(s) in the examiner's scope. The other artifacts were "
-                    "not shown to the model.")
+        pinned = sum(1 for p in passages if "pinned" in p.scores)
+        coverage = (f"{len(passages)} passage(s) were given to the model: {pinned} pinned by the "
+                    f"examiner and {len(passages) - pinned} selected by {request.retrieval} search "
+                    f"from {scope_total} artifact(s) in the examiner's scope. The other artifacts "
+                    "were not shown to the model.")
         if semantic_info.get("available"):
             coverage += (f" Semantic search covered {semantic_info['embedded_chunks_in_scope']} of "
                          f"{semantic_info['total_chunks_in_scope']} passages in scope.")
+        if report["notes"]:
+            coverage += " " + " ".join(report["notes"])
         messages = [{"role": "system", "content": prompts.system_prompt(nonce, len(passages))},
-                    *history,
                     {"role": "user",
-                     "content": prompts.user_prompt(request.question, passages, nonce, coverage)}]
+                     "content": prompts.user_prompt(request.question, passages, nonce, coverage,
+                                                    history)}]
         retrieval = {"mode": request.retrieval, "top_k": top_k, "scope_artifacts": scope_total,
                      "passages_supplied": len(passages), "passages_dropped_for_context": dropped,
                      "pinned_artifact_ids": request.pinned_artifact_ids, "details": details,
@@ -325,14 +358,9 @@ def _record(store: CaseStore, prepared: PreparedRun, *, status: str, response: s
 
 async def stream(store: CaseStore, prepared: PreparedRun,
                  cancel: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
-    """Yield UI events for one run and always leave a run record behind."""
-    yield {"event": "run", "data": {
-        "run_uuid": prepared.run_uuid, "conversation_id": prepared.conversation_id,
-        "model": prepared.model.name, "model_digest": prepared.model.digest,
-        "sources": source_payload(store, prepared),
-        "coverage_statement": prepared.retrieval["coverage_statement"],
-        "warnings": prepared.warnings}}
-
+    """Yield UI events for one run and always leave a run record behind: whether the
+    answer completes, the endpoint fails, anything else goes wrong, the examiner cancels,
+    or the browser goes away at any point."""
     parts: list[str] = []
     thinking: list[str] = []
     stats: dict[str, Any] = {}
@@ -369,44 +397,58 @@ async def stream(store: CaseStore, prepared: PreparedRun,
     iterator = generator.__aiter__()
     cancel_task = asyncio.ensure_future(cancel.wait())
     pending: asyncio.Future[Any] | None = None
+    failure: dict[str, Any] | None = None
     try:
-        while True:
-            if pending is None:
-                pending = asyncio.ensure_future(iterator.__anext__())
-            done, _ = await asyncio.wait({pending, cancel_task}, timeout=PING_SECONDS,
-                                         return_when=asyncio.FIRST_COMPLETED)
-            if cancel_task in done:
-                status = "cancelled"
-                break
-            if pending not in done:
-                yield {"event": "ping", "data": {}}
-                continue
-            try:
-                chunk = pending.result()
-            except StopAsyncIteration:
-                break
-            finally:
-                pending = None
-            if chunk.thinking:
-                thinking.append(chunk.thinking)
-                yield {"event": "thinking", "data": {"content": chunk.thinking}}
-            if chunk.content:
-                parts.append(chunk.content)
-                yield {"event": "token", "data": {"content": chunk.content}}
-            if chunk.done:
-                stats = chunk.stats
-                break
-    except InferenceError as exc:
-        status, error = "failed", exc.message
-        yield {"event": "error", "data": exc.as_dict()}
-    except (asyncio.CancelledError, GeneratorExit):
-        # The browser went away. Record what was produced, then let the cancellation through.
-        status = "cancelled"
-        if not recorded:
-            with contextlib.suppress(Exception):
-                finish()
-        raise
+        yield {"event": "run", "data": {
+            "run_uuid": prepared.run_uuid, "conversation_id": prepared.conversation_id,
+            "model": prepared.model.name, "model_digest": prepared.model.digest,
+            "sources": source_payload(store, prepared),
+            "coverage_statement": prepared.retrieval["coverage_statement"],
+            "warnings": prepared.warnings}}
+        try:
+            while True:
+                if pending is None:
+                    pending = asyncio.ensure_future(iterator.__anext__())
+                done, _ = await asyncio.wait({pending, cancel_task}, timeout=PING_SECONDS,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if cancel_task in done:
+                    status = "cancelled"
+                    break
+                if pending not in done:
+                    yield {"event": "ping", "data": {}}
+                    continue
+                try:
+                    chunk = pending.result()
+                except StopAsyncIteration:
+                    break
+                finally:
+                    pending = None
+                if chunk.thinking:
+                    # Text from the model is stored and sent as UTF-8; an unpaired
+                    # surrogate cannot be, and must not cost the run its record.
+                    piece = replace_surrogates(chunk.thinking)
+                    thinking.append(piece)
+                    yield {"event": "thinking", "data": {"content": piece}}
+                if chunk.content:
+                    piece = replace_surrogates(chunk.content)
+                    parts.append(piece)
+                    yield {"event": "token", "data": {"content": piece}}
+                if chunk.done:
+                    stats = chunk.stats
+                    break
+        except InferenceError as exc:
+            status, error = "failed", exc.message
+            failure = exc.as_dict()
+        except Exception as exc:  # noqa: BLE001 - whatever went wrong, the run is recorded
+            status = "failed"
+            error = f"unexpected error while reading the model's answer: {type(exc).__name__}: {exc}"
+            failure = {"kind": "internal", "message": error}
+        if failure is not None:
+            yield {"event": "error", "data": failure}
+        yield finish()
     finally:
+        # Reached with nothing recorded only when the consumer went away (or recording
+        # itself failed). Record what was produced; the cancellation then continues.
         cancel_task.cancel()
         if pending is not None:
             pending.cancel()
@@ -414,4 +456,8 @@ async def stream(store: CaseStore, prepared: PreparedRun,
                 await pending
         with contextlib.suppress(BaseException):
             await generator.aclose()
-    yield finish()
+        if not recorded:
+            if status == "completed":
+                status = "cancelled"
+            with contextlib.suppress(Exception):
+                finish()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -16,9 +17,10 @@ from forai import __version__, audit
 from forai.api.deps import AppState, get_actor, get_case, get_open_case, get_state
 from forai.audit import Actor
 from forai.cases import CaseRef
-from forai.errors import NotFound
+from forai.errors import Conflict, NotFound
 from forai.rag import records
 from forai.rag import service as rag
+from forai.settings import load_inference
 from forai.util import utc_now
 
 router = APIRouter(prefix="/api/cases/{case_uuid}")
@@ -37,16 +39,28 @@ async def chat(body: rag.ChatRequest, case: CaseRef = Depends(get_open_case),
                actor: Actor = Depends(get_actor)) -> StreamingResponse:
     """Ask a question about the evidence in scope. Responds with server-sent events:
     ``run`` (sources), ``token``/``thinking`` (streamed text), ``error`` and ``final``."""
-    prepared = await run_in_threadpool(rag.prepare, state.store, case, actor, body)
+    with state.store.registry() as reg:
+        limit = load_inference(reg).max_concurrent_generations
+    if len(state.active_runs) >= limit:
+        raise Conflict(f"{len(state.active_runs)} answer(s) are already being generated, which is "
+                       "the configured limit. Wait for one to finish or cancel it.",
+                       code="generation_limit")
     cancel = asyncio.Event()
-    state.active_runs[prepared.run_uuid] = cancel
+    placeholder = (case.case_uuid, f"preparing-{uuid.uuid4()}")
+    state.active_runs[placeholder] = cancel  # holds the slot while the records are retrieved
+    try:
+        prepared = await run_in_threadpool(rag.prepare, state.store, case, actor, body)
+    finally:
+        del state.active_runs[placeholder]
+    key = (case.case_uuid, prepared.run_uuid)
+    state.active_runs[key] = cancel
 
     async def events() -> AsyncIterator[bytes]:
         try:
             async for event in rag.stream(state.store, prepared, cancel):
                 yield _sse(event)
         finally:
-            state.active_runs.pop(prepared.run_uuid, None)
+            state.active_runs.pop(key, None)
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"X-Accel-Buffering": "no"})
@@ -55,7 +69,7 @@ async def chat(body: rag.ChatRequest, case: CaseRef = Depends(get_open_case),
 @router.post("/chat/{run_uuid}/cancel")
 async def cancel_chat(run_uuid: str, case: CaseRef = Depends(get_case),
                       state: AppState = Depends(get_state)) -> dict[str, Any]:
-    event = state.active_runs.get(run_uuid)
+    event = state.active_runs.get((case.case_uuid, run_uuid))  # only this case's runs
     if event is None:
         raise NotFound("no active run with this identifier")
     event.set()

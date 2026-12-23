@@ -67,8 +67,8 @@ def update_case(body: CaseUpdate, case: CaseRef = Depends(get_case),
 @router.post("/cases/{case_uuid}/archive")
 def archive_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state),
                  actor: Actor = Depends(get_actor)) -> dict[str, Any]:
-    if state.jobs.has_active(case.case_uuid):
-        raise Conflict("jobs are still running for this case")
+    if reason := state.busy(case.case_uuid):
+        raise Conflict(reason, code="case_busy")
     return state.store.set_status(case, actor, "archived")
 
 
@@ -81,8 +81,8 @@ def reopen_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get
 @router.post("/cases/{case_uuid}/export")
 def export_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state),
                 actor: Actor = Depends(get_actor)) -> dict[str, Any]:
-    if state.jobs.has_active(case.case_uuid):
-        raise Conflict("wait for running jobs to finish before exporting this case")
+    if reason := state.busy(case.case_uuid):
+        raise Conflict(reason, code="case_busy")
     result = state.store.export(case, actor)
     result["download_url"] = f"/api/exports/{result['file_name']}"
     result["directory"] = str(state.config.exports_dir)
@@ -99,8 +99,8 @@ def download_export(file_name: str, state: AppState = Depends(get_state)) -> Fil
 def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case),
                 state: AppState = Depends(get_state),
                 actor: Actor = Depends(get_actor)) -> dict[str, Any]:
-    if state.jobs.has_active(case.case_uuid):
-        raise Conflict("jobs are still running for this case")
+    if reason := state.busy(case.case_uuid):
+        raise Conflict(reason, code="case_busy")
     state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
     return {"deleted": case.case_uuid}
 

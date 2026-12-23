@@ -537,16 +537,27 @@ def run_ingest(ctx: JobContext) -> None:
             batch: list[tuple[int, dict[str, Any]]] = []
             records = importer.iter_records(path, config["importer_options"],
                                             lambda n: ctx.set_progress(current=n))
-            for seq, record in enumerate(records):
-                if seq < next_seq:
-                    continue  # committed before the interruption
-                batch.append((seq, normalise(record, mapping)))
-                if len(batch) >= BATCH_SIZE:
+            try:
+                for seq, record in enumerate(records):
+                    if seq < next_seq:
+                        continue  # committed before the interruption
+                    batch.append((seq, normalise(record, mapping)))
+                    if len(batch) >= BATCH_SIZE:
+                        flush(batch)
+                        batch = []
+                        ctx.check()
+            except ImportError_:
+                # The source stopped being readable part-way. What was read before that
+                # point is kept, and the dataset is marked failed (never complete).
+                if batch:
                     flush(batch)
-                    batch = []
-                    ctx.check()
+                raise
             if batch:
                 flush(batch)
+            ctx.set_progress(source["size_bytes"], source["size_bytes"], "verifying source file hash")
+            if file_sha256(path) != source["sha256"]:
+                raise ImportError_("the source file changed while it was being read; the records "
+                                   "ingested may not match the registered file")
             ctx.set_progress(source["size_bytes"], source["size_bytes"],
                              f"{counters['records']} records ingested")
             finish("complete", "dataset.ingested", {"source_sha256": source["sha256"]})

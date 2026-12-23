@@ -42,6 +42,9 @@ class InferenceSettings(BaseModel):
     embed_query_prefix: str = Field(default="", max_length=200)
     retrieval_top_k: int = Field(default=8, ge=1, le=50)
     history_turns: int = Field(default=2, ge=0, le=10)
+    # Answers generated at the same time. More than the endpoint can serve at once only
+    # queues them there, where they cannot be seen or cancelled individually.
+    max_concurrent_generations: int = Field(default=2, ge=1, le=16)
 
     @field_validator("base_url")
     @classmethod
