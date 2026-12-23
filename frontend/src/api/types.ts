@@ -1,0 +1,570 @@
+// Shapes returned by the backend API (backend/forai/api/*). Kept close to the wire format.
+
+export interface ExaminerProfile {
+  name: string;
+  examiner_id: string;
+  organization: string;
+}
+
+export type ProviderKind = "ollama" | "openai_compatible";
+
+export interface InferenceSettings {
+  provider: ProviderKind;
+  base_url: string;
+  api_key_set?: boolean;
+  api_key?: string | null;
+  chat_model: string;
+  embedding_model: string;
+  num_ctx: number;
+  max_output_tokens: number;
+  temperature: number;
+  seed: number | null;
+  think: boolean | null;
+  keep_alive: string;
+  connect_timeout_s: number;
+  request_timeout_s: number;
+  embed_batch_size: number;
+  embed_document_prefix: string;
+  embed_query_prefix: string;
+  retrieval_top_k: number;
+  history_turns: number;
+}
+
+export interface ActiveJob {
+  case_uuid: string;
+  job_id: number;
+  kind: string;
+  current: number;
+  total: number;
+  message: string;
+}
+
+export interface Status {
+  version: string;
+  examiner: ExaminerProfile;
+  examiner_set: boolean;
+  inference: {
+    provider: string;
+    base_url: string;
+    chat_model: string;
+    embedding_model: string;
+    ok: boolean;
+    version: string;
+    detail: string;
+    network: string;
+    running: { name: string; size?: number; size_vram?: number; expires_at?: string }[];
+  };
+  jobs: ActiveJob[];
+  resources: {
+    disk: { total: number; free: number } | null;
+    memory: { total: number; available: number } | null;
+  };
+  policy: {
+    allow_lan_inference: boolean;
+    allow_public_inference: boolean;
+    path_import_enabled: boolean;
+    import_roots: string[];
+    bind_host: string;
+  };
+  data_dir: string;
+}
+
+export interface ModelInfo {
+  name: string;
+  digest: string;
+  size: number;
+  family: string;
+  parameter_size: string;
+  quantization: string;
+  remote: boolean;
+  capabilities: string[];
+  context_length: number | null;
+  embedding_length: number | null;
+  selectable?: boolean;
+}
+
+export interface CaseListItem {
+  case_uuid: string;
+  case_number: string;
+  name: string;
+  status: "open" | "archived";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CaseInfo {
+  case_uuid: string;
+  case_number: string;
+  name: string;
+  description: string;
+  examiner_name: string;
+  examiner_id: string;
+  organization: string;
+  status: "open" | "archived";
+  created_at: string;
+  updated_at: string;
+  created_with: string;
+  counts: { evidence_items: number; datasets: number; artifacts: number; ai_runs: number };
+  audit_head: { seq: number; hash: string };
+}
+
+export interface ExportResult {
+  file_name: string;
+  size: number;
+  sha256: string;
+  files: number;
+  audit_head: { seq: number; hash: string };
+  download_url: string;
+  directory: string;
+}
+
+export interface AuditVerification {
+  ok: boolean;
+  entries: number;
+  head_seq: number;
+  head_hash: string;
+  ai_runs_checked: number;
+  problems: Record<string, unknown>[];
+  verified_at: string;
+  note: string;
+  matches_manifest_head?: boolean;
+}
+
+export interface EvidenceItem {
+  id: number;
+  evidence_number: string;
+  description: string;
+  item_type: string;
+  notes: string;
+  created_at: string;
+  created_by: string;
+  datasets?: number;
+}
+
+export interface SourceFile {
+  id: number;
+  evidence_item_id: number | null;
+  original_filename: string;
+  original_path: string | null;
+  stored_path: string | null;
+  size_bytes: number;
+  sha256: string;
+  detected_format: string;
+  detected_encoding: string;
+  registered_at: string;
+  already_registered?: boolean;
+  datasets?: { id: number; name: string; status: string; withdrawn: number; record_count: number }[];
+}
+
+export interface TimestampOptions {
+  timezone: string;
+  date_order: "auto" | "MDY" | "DMY";
+  epoch:
+    | "auto"
+    | "seconds"
+    | "milliseconds"
+    | "microseconds"
+    | "nanoseconds"
+    | "webkit"
+    | "cocoa"
+    | "filetime"
+    | "none";
+}
+
+export interface Mapping {
+  artifact_type: string;
+  artifact_type_field: string | null;
+  timestamp_field: string | null;
+  extra_timestamp_fields: string[];
+  title_field: string | null;
+  actor_field: string | null;
+  recipients_field: string | null;
+  original_id_field: string | null;
+  original_path_field: string | null;
+  exclude_from_text: string[];
+  timestamps: TimestampOptions;
+}
+
+export type TsStatus =
+  | "explicit_offset"
+  | "assumed_tz"
+  | "unknown_tz"
+  | "ambiguous"
+  | "unparsed"
+  | "absent";
+
+export interface PreviewRecord {
+  locator: string;
+  fields: Record<string, string>;
+  normalised: {
+    artifact_type: string;
+    title: string | null;
+    actor: string | null;
+    recipients: string | null;
+    original_id: string | null;
+    original_path: string | null;
+    ts_utc: string | null;
+    ts_original: string | null;
+    ts_status: TsStatus;
+    ts_tz: string | null;
+    ts_precision: string | null;
+  };
+  warnings: string[];
+  injection_flags: string[];
+}
+
+export interface PreviewResult {
+  source: SourceFile;
+  importer: { name: string; label: string; version: string };
+  candidates: { name: string; label: string; confidence: number; format: string }[];
+  options: Record<string, unknown>;
+  choices: Record<string, unknown[]>;
+  fields: string[];
+  records: PreviewRecord[];
+  suggested_mapping: Mapping;
+  mapping: Mapping;
+  mapping_missing_fields: string[];
+  notes: string[];
+}
+
+export interface Dataset {
+  id: number;
+  source_file_id: number;
+  evidence_item_id: number | null;
+  name: string;
+  importer: string;
+  importer_version: string;
+  source_tool: string;
+  source_tool_version: string;
+  status: string;
+  withdrawn: boolean;
+  withdrawn_reason: string;
+  record_count: number;
+  warning_count: number;
+  duplicate_count: number;
+  created_at: string;
+  completed_at: string | null;
+  original_filename: string;
+  source_sha256: string;
+  size_bytes: number;
+  evidence_number: string | null;
+}
+
+export interface Job {
+  id: number;
+  kind: string;
+  status: string;
+  progress_current: number;
+  progress_total: number;
+  message: string;
+  error: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  active: boolean;
+  params: Record<string, unknown>;
+}
+
+export interface MetadataCondition {
+  field: string;
+  op: "eq" | "contains" | "exists";
+  value: string;
+}
+
+export interface Scope {
+  dataset_ids?: number[];
+  evidence_item_ids?: number[];
+  artifact_types?: string[];
+  date_from?: string | null;
+  date_to?: string | null;
+  include_undated?: boolean;
+  flagged_only?: boolean;
+  exclude_duplicates?: boolean;
+  include_withdrawn?: boolean;
+  metadata?: MetadataCondition[];
+}
+
+export interface ArtifactSummary {
+  id: number;
+  ref: string;
+  dataset_id: number;
+  evidence_item_id: number | null;
+  source_locator: string;
+  artifact_type: string;
+  original_id: string | null;
+  original_path: string | null;
+  title: string | null;
+  actor: string | null;
+  recipients: string | null;
+  ts_utc: string | null;
+  ts_original: string | null;
+  ts_status: TsStatus;
+  ts_tz: string | null;
+  ts_precision: string | null;
+  duplicate_of: number | null;
+  injection_flags: string[];
+  has_warnings: boolean;
+  preview?: string;
+}
+
+export interface ArtifactTimestamp {
+  role: string;
+  source_field: string;
+  original: string;
+  utc: string | null;
+  status: TsStatus;
+  tz: string | null;
+  precision: string | null;
+}
+
+export interface ArtifactDetail extends ArtifactSummary {
+  original: unknown;
+  original_json: string;
+  search_text: string;
+  record_sha256: string;
+  parse_warnings: string[];
+  timestamps: ArtifactTimestamp[];
+  dataset: {
+    id: number;
+    name: string;
+    importer: string;
+    importer_version: string;
+    source_tool: string;
+    source_tool_version: string;
+    status: string;
+    withdrawn: boolean;
+  };
+  source_file: {
+    id: number;
+    original_filename: string;
+    original_path: string | null;
+    stored_path: string | null;
+    size_bytes: number;
+    sha256: string;
+    detected_format: string;
+    detected_encoding: string;
+  };
+  evidence_item: { id: number; evidence_number: string; description: string } | null;
+  same_content: number[];
+}
+
+export interface Facets {
+  artifact_types: { value: string; count: number }[];
+  timestamp_statuses: { value: string; count: number }[];
+  datasets: {
+    id: number;
+    name: string;
+    status: string;
+    withdrawn: number;
+    record_count: number;
+    evidence_item_id: number | null;
+  }[];
+  evidence_items: { id: number; evidence_number: string; description: string }[];
+  totals: { artifacts: number; with_timestamp: number; flagged: number; duplicates: number };
+  date_range: { min: string | null; max: string | null };
+}
+
+export type SearchMode = "fulltext" | "keyword" | "regex" | "semantic" | "hybrid";
+
+export interface SearchRequest {
+  query: string;
+  mode: SearchMode;
+  syntax?: "plain" | "fts5";
+  case_sensitive?: boolean;
+  scope: Scope;
+  limit?: number;
+  offset?: number;
+  after_id?: number;
+}
+
+export interface SearchHit extends ArtifactSummary {
+  snippet: string;
+  score: number | null;
+  matched_by: string[];
+}
+
+export interface SearchResult {
+  mode: SearchMode;
+  query: string;
+  hits: SearchHit[];
+  total: number | null;
+  warnings: string[];
+  coverage: { scope_artifacts: number; statement: string; [key: string]: unknown };
+  interpreted_query?: string;
+  next_offset?: number;
+  next_after_id?: number;
+}
+
+export interface IndexStatus {
+  total_chunks: number;
+  embedded_chunks: number;
+  embedding_model: string;
+  detail: string;
+  active_index: { id: number; model: string; model_digest: string; dimensions: number; row_count: number } | null;
+}
+
+export type SegmentStatus = "cited" | "uncited" | "invalid_citation" | "quote_not_found" | "structure";
+
+export interface Segment {
+  start: number;
+  end: number;
+  text: string;
+  status: SegmentStatus;
+  labels: string[];
+  invalid_labels: string[];
+  unverified_quotes: string[];
+}
+
+export interface Validation {
+  segments: Segment[];
+  used_labels: Record<string, number>;
+  invalid_labels: Record<string, number>;
+  unused_labels: string[];
+  summary: {
+    cited: number;
+    uncited: number;
+    invalid_citation: number;
+    quote_not_found: number;
+    statements: number;
+    supported: number;
+    unsupported: number;
+  };
+  method: string;
+}
+
+export interface ChatRequest {
+  question: string;
+  scope: Scope;
+  conversation_id?: number | null;
+  retrieval?: "hybrid" | "fulltext" | "semantic";
+  top_k?: number | null;
+  pinned_artifact_ids?: number[];
+}
+
+export interface RunEventSource {
+  label: string;
+  rank: number;
+  artifact: ArtifactSummary;
+  chunk_id: number | null;
+  char_start: number;
+  char_end: number;
+  passage_text: string;
+  scores: Record<string, number>;
+  injection_flags: string[];
+}
+
+export interface RunEvent {
+  run_uuid: string;
+  conversation_id: number;
+  model: string;
+  model_digest: string;
+  sources: RunEventSource[];
+  coverage_statement: string;
+  warnings: string[];
+}
+
+export interface FinalEvent {
+  run_id: number;
+  run_uuid: string;
+  status: "completed" | "cancelled" | "failed";
+  error: string;
+  response_text: string;
+  validation: Validation;
+  stats: Record<string, unknown>;
+  warnings: string[];
+  audit_seq: number;
+  conversation_id: number;
+}
+
+export type ReviewStatus = "unreviewed" | "confirmed" | "rejected" | "needs_followup";
+
+export interface Review {
+  status: ReviewStatus;
+  note: string;
+  reviewer_name: string;
+  reviewer_id: string;
+  reviewed_at: string | null;
+}
+
+export interface RunListItem {
+  id: number;
+  run_uuid: string;
+  conversation_id: number | null;
+  status: string;
+  started_at: string;
+  finished_at: string;
+  model: string;
+  model_digest: string;
+  question: string;
+  error: string;
+  review: Review;
+}
+
+export interface RunSource {
+  label: string;
+  artifact_id: number;
+  ref: string;
+  chunk_id: number | null;
+  char_start: number;
+  char_end: number;
+  rank: number;
+  passage_text: string;
+  passage_sha256: string;
+  artifact_type: string;
+  title: string | null;
+  ts_utc: string | null;
+  ts_status: TsStatus;
+  injection_flags: string[];
+  scores: Record<string, number>;
+}
+
+export interface RunDetail {
+  id: number;
+  run_uuid: string;
+  conversation_id: number | null;
+  status: "completed" | "cancelled" | "failed";
+  examiner_name: string;
+  started_at: string;
+  finished_at: string;
+  provider: string;
+  endpoint: string;
+  model: string;
+  model_digest: string;
+  prompt_template: string;
+  prompt_template_version: string;
+  question: string;
+  response_text: string;
+  thinking_text: string;
+  error: string;
+  audit_seq: number;
+  record_sha256: string;
+  software_version: string;
+  retrieval: { coverage_statement?: string; passages_dropped_for_context?: number; [k: string]: unknown };
+  validation: Validation;
+  response_stats: Record<string, unknown>;
+  sources: RunSource[];
+  review: Review;
+}
+
+export interface Conversation {
+  id: number;
+  title: string;
+  created_at: string;
+  runs: number;
+  last_run_at: string | null;
+}
+
+export interface AuditEntry {
+  seq: number;
+  ts: string;
+  actor_name: string;
+  actor_id: string;
+  action: string;
+  object_type: string;
+  object_id: string;
+  payload_size?: number;
+  payload_json: string | null;
+  software_version: string;
+  prev_hash: string;
+  entry_hash: string;
+}

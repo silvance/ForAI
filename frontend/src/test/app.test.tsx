@@ -1,0 +1,141 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "../App";
+import { AppProvider } from "../state/app";
+
+const baseStatus = {
+  version: "0.1.0",
+  examiner: { name: "", examiner_id: "", organization: "" },
+  examiner_set: false,
+  inference: {
+    provider: "ollama",
+    base_url: "http://127.0.0.1:11434",
+    chat_model: "",
+    embedding_model: "",
+    ok: false,
+    version: "",
+    detail: "connection refused",
+    network: "loopback",
+    running: [],
+  },
+  jobs: [],
+  resources: { disk: { total: 1000, free: 500 }, memory: null },
+  policy: { allow_lan_inference: false, allow_public_inference: false, path_import_enabled: false, import_roots: [], bind_host: "127.0.0.1" },
+  data_dir: "/data",
+};
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function installFetch(overrides: Record<string, (init?: RequestInit) => Response> = {}) {
+  const calls: { url: string; method: string }[] = [];
+  const handler = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    calls.push({ url, method });
+    const key = `${method} ${url}`;
+    if (overrides[key]) return overrides[key](init);
+    if (url === "/api/status") return json(200, baseStatus);
+    if (url === "/api/cases") return json(200, { cases: [] });
+    return json(404, { error: { code: "not_found", message: `no mock for ${key}` } });
+  });
+  vi.stubGlobal("fetch", handler);
+  return calls;
+}
+
+function renderApp(hash: string) {
+  window.location.hash = hash;
+  return render(
+    <AppProvider>
+      <App />
+    </AppProvider>,
+  );
+}
+
+describe("application shell", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.location.hash = "";
+  });
+
+  it("shows the navigation, the examiner banner with a link to Settings, and the status bar", async () => {
+    installFetch();
+    renderApp("#/");
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    for (const label of ["Dashboard", "Cases", "Evidence", "Search", "AI Analysis", "Audit Log", "Settings"]) {
+      expect(within(nav).getByRole("link", { name: new RegExp(label) })).toBeInTheDocument();
+    }
+    const banner = await screen.findByText(/No examiner profile is set/);
+    expect(within(banner.closest(".banner") as HTMLElement).getByRole("link", { name: "Open Settings" })).toHaveAttribute(
+      "href",
+      "#/settings",
+    );
+    const status = screen.getByLabelText("Status bar");
+    await waitFor(() => expect(status).toHaveTextContent("Inference: offline"));
+    expect(status).toHaveTextContent("http://127.0.0.1:11434");
+    expect(status).toHaveTextContent("Chat: not selected");
+    expect(status).toHaveTextContent("No jobs running");
+  });
+
+  it("shows an empty state on case-bound pages until a case is open", async () => {
+    installFetch();
+    renderApp("#/search");
+    expect(await screen.findByText("No case is open")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to Cases" })).toHaveAttribute("href", "#/cases");
+    expect(screen.getByRole("link", { name: /Search/ })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("forgets a stored case that no longer exists", async () => {
+    localStorage.setItem("forai.case", JSON.stringify("gone-uuid"));
+    installFetch({
+      "GET /api/cases/gone-uuid": () => json(404, { error: { code: "not_found", message: "case not found" } }),
+    });
+    renderApp("#/evidence");
+    expect(await screen.findByText("No case is open")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("forai.case") as string)).toBeNull();
+  });
+
+  it("explains a 428 response when creating a case without an examiner profile", async () => {
+    installFetch({
+      "POST /api/cases": () =>
+        json(428, { error: { code: "examiner_required", message: "Set the examiner profile before changing data." } }),
+    });
+    renderApp("#/cases");
+    await userEvent.click(await screen.findByRole("button", { name: /New case/ }));
+    const dialog = screen.getByRole("dialog", { name: "New case" });
+    await userEvent.type(within(dialog).getByLabelText("Case number"), "C-1");
+    await userEvent.type(within(dialog).getByLabelText("Case name"), "Test");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create case" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Set the examiner profile before changing data.");
+    expect(within(alert).getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "#/settings");
+  });
+
+  it("opens the shortcut help with ? and closes it with Escape", async () => {
+    installFetch();
+    renderApp("#/");
+    await screen.findByText(/No examiner profile is set/);
+    await userEvent.keyboard("?");
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("navigates with g then a letter", async () => {
+    installFetch({
+      "GET /api/settings": () => json(200, { examiner: baseStatus.examiner, inference: { provider: "ollama", base_url: "http://127.0.0.1:11434", api_key_set: false, chat_model: "", embedding_model: "", num_ctx: 8192, max_output_tokens: 1024, temperature: 0.1, seed: 0, think: null, keep_alive: "10m", connect_timeout_s: 5, request_timeout_s: 600, embed_batch_size: 32, embed_document_prefix: "", embed_query_prefix: "", retrieval_top_k: 8, history_turns: 2 } }),
+    });
+    renderApp("#/");
+    await screen.findByText(/No examiner profile is set/);
+    await userEvent.keyboard("gt");
+    await waitFor(() => expect(window.location.hash).toBe("#/settings"));
+    expect(await screen.findByRole("heading", { name: "Settings", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByLabelText("Examiner name")).toBeInTheDocument();
+    // The API key field is write-only.
+    expect(await screen.findByLabelText("API key (optional)")).toHaveValue("");
+  });
+});
