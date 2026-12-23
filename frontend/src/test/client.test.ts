@@ -19,6 +19,17 @@ describe("api client", () => {
     expect(init.headers["Content-Type"]).toBe("application/json");
   });
 
+  it("marks every request as coming from the application", async () => {
+    // The server refuses state-changing requests without this header (a page from another
+    // origin cannot add it), so it must be on every call the UI makes.
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
+    vi.stubGlobal("fetch", fetchMock);
+    await post("/api/x", {});
+    await api("DELETE", "/api/x");
+    await api("PUT", "/api/x", { a: 1 });
+    for (const call of fetchMock.mock.calls) expect(call[1].headers["X-ForAI-Request"]).toBe("1");
+  });
+
   it("does not send a body for GET", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, {}));
     vi.stubGlobal("fetch", fetchMock);

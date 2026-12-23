@@ -380,7 +380,7 @@ def test_chat_requires_an_examiner(tmp_path: Path, fake) -> None:
     from starlette.testclient import TestClient
 
     app, _ = build_env(tmp_path)
-    with TestClient(app, base_url=BASE_URL) as client:
+    with TestClient(app, base_url=BASE_URL, headers={"X-ForAI-Request": "1"}) as client:
         created = client.post("/api/cases", json={"case_number": "C-1", "name": "n"})
         assert created.status_code == 428
         assert created.json()["error"]["code"] == "examiner_required"
@@ -505,7 +505,8 @@ def test_audit_export_is_complete_and_self_describing(env, case: str) -> None:
 
 
 def live_env(live, fake, synthetic_dir: Path) -> tuple[Env, str]:
-    client = httpx.Client(base_url=live.url, timeout=30, trust_env=False)
+    client = httpx.Client(base_url=live.url, timeout=30, trust_env=False,
+                          headers={"X-ForAI-Request": "1"})
     env = Env(client=client, state=live.state, config=live.config)
     env.ok(client.put("/api/settings/examiner", json=EXAMINER))
     case = env.make_case()

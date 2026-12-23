@@ -127,7 +127,7 @@ describe("application shell", () => {
 
   it("navigates with g then a letter", async () => {
     installFetch({
-      "GET /api/settings": () => json(200, { examiner: baseStatus.examiner, inference: { provider: "ollama", base_url: "http://127.0.0.1:11434", api_key_set: false, chat_model: "", embedding_model: "", num_ctx: 8192, max_output_tokens: 1024, temperature: 0.1, seed: 0, think: null, keep_alive: "10m", connect_timeout_s: 5, request_timeout_s: 600, embed_batch_size: 32, embed_document_prefix: "", embed_query_prefix: "", retrieval_top_k: 8, history_turns: 2 } }),
+      "GET /api/settings": () => json(200, { examiner: baseStatus.examiner, inference: { provider: "ollama", base_url: "http://127.0.0.1:11434", api_key_set: false, chat_model: "", embedding_model: "", num_ctx: 8192, max_output_tokens: 1024, temperature: 0.1, seed: 0, think: null, keep_alive: "10m", connect_timeout_s: 5, request_timeout_s: 600, embed_batch_size: 32, max_concurrent_generations: 2, embed_document_prefix: "", embed_query_prefix: "", retrieval_top_k: 8, history_turns: 2 } }),
     });
     renderApp("#/");
     await screen.findByText(/No examiner profile is set/);

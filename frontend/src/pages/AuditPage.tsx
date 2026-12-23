@@ -205,7 +205,7 @@ export function AuditPage({ caseUuid }: { caseUuid: string }) {
           <Icon name="refresh" /> Refresh
         </button>
         <button className="btn" disabled={verifying} onClick={() => void verify()}>
-          <Icon name="audit" /> {verifying ? "Verifying…" : "Verify chain"}
+          <Icon name="audit" /> {verifying ? "Verifying…" : "Verify log and records"}
         </button>
         <a className="btn" href={`${base}/audit/export`} download>
           <Icon name="download" /> Export (JSONL)
@@ -227,8 +227,10 @@ export function AuditPage({ caseUuid }: { caseUuid: string }) {
         ) : null}
         {verification ? (
           <Note kind={verification.ok ? "ok" : "error"}>
-            <strong>{verification.ok ? "Chain intact." : "Chain verification FAILED."}</strong>{" "}
-            {verification.entries} entries checked, {verification.ai_runs_checked} AI run records checked, head #
+            <strong>{verification.ok ? "No problems found." : "Verification FAILED."}</strong>{" "}
+            {verification.entries} log entries, {verification.ai_runs_checked} AI run records and{" "}
+            {verification.artifacts_checked ?? 0} stored records in {verification.datasets_checked ?? 0} dataset(s)
+            checked, head #
             {verification.head_seq} <span className="mono">{shortHash(verification.head_hash, 16)}</span>, verified at{" "}
             {formatUtc(verification.verified_at)}.
             {verification.problems.length > 0 ? (
@@ -236,7 +238,35 @@ export function AuditPage({ caseUuid }: { caseUuid: string }) {
                 {JSON.stringify(verification.problems, null, 2)}
               </pre>
             ) : null}
+            {verification.not_checked && verification.not_checked.length > 0 ? (
+              <div style={{ marginTop: 4 }}>
+                <strong>Not checked:</strong> {verification.not_checked.join("; ")}.
+              </div>
+            ) : null}
             <div style={{ marginTop: 4 }}>{verification.note}</div>
+            {verification.covers ? (
+              <details style={{ marginTop: 4 }}>
+                <summary>What this check covers</summary>
+                <div className="kv" style={{ marginTop: 4 }}>
+                  <div className="k">Covered</div>
+                  <div className="v">
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {verification.covers.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div className="k">Not covered</div>
+                  <div className="v">
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {(verification.does_not_cover ?? []).map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </details>
+            ) : null}
           </Note>
         ) : null}
       </div>

@@ -24,6 +24,7 @@ export interface InferenceSettings {
   connect_timeout_s: number;
   request_timeout_s: number;
   embed_batch_size: number;
+  max_concurrent_generations: number;
   embed_document_prefix: string;
   embed_query_prefix: string;
   retrieval_top_k: number;
@@ -113,6 +114,8 @@ export interface ExportResult {
   size: number;
   sha256: string;
   files: number;
+  /** Things the archive does not contain, e.g. sources referenced in place. */
+  warnings?: string[];
   audit_head: { seq: number; hash: string };
   download_url: string;
   directory: string;
@@ -124,6 +127,12 @@ export interface AuditVerification {
   head_seq: number;
   head_hash: string;
   ai_runs_checked: number;
+  datasets_checked?: number;
+  artifacts_checked?: number;
+  /** Parts that could not be checked yet, e.g. an import that has not finished. */
+  not_checked?: string[];
+  covers?: string[];
+  does_not_cover?: string[];
   problems: Record<string, unknown>[];
   verified_at: string;
   note: string;
@@ -428,6 +437,7 @@ export interface Validation {
     statements: number;
     supported: number;
     unsupported: number;
+    quotes_too_short_to_check?: number;
   };
   method: string;
 }

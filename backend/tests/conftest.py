@@ -163,7 +163,7 @@ def build_env(tmp_path: Path, **config: Any) -> tuple[Any, AppConfig]:
 @pytest.fixture()
 def env(tmp_path: Path) -> Iterator[Env]:
     app, cfg = build_env(tmp_path)
-    with TestClient(app, base_url=BASE_URL) as client:
+    with TestClient(app, base_url=BASE_URL, headers={"X-ForAI-Request": "1"}) as client:
         e = Env(client=client, state=app.state.forai, config=cfg, tmp=tmp_path)
         e.ok(client.put("/api/settings/examiner", json=EXAMINER))
         yield e

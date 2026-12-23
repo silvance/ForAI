@@ -22,6 +22,7 @@ from forai.ingest import registry
 from forai.ingest.base import ImportError_, RawRecord
 from forai.ingest.mapping import Mapping, suggest_mapping
 from forai.ingest.timestamps import parse_timestamp
+from forai.integrity import dataset_digest
 from forai.jobs import JobContext
 from forai.rag import guard
 from forai.util import dumps_preserving, sha256_hex, utc_now
@@ -501,6 +502,12 @@ def run_ingest(ctx: JobContext) -> None:
         next_seq = int(ctx.checkpoint.get("next_seq", 0))
 
         def finish(status: str, action: str, extra: dict[str, Any]) -> None:
+            if status != "interrupted":
+                # A hash of everything this dataset now holds, read back from the database,
+                # goes into the audit chain; verification recomputes it (forai/integrity.py).
+                # Skipped when shutting down: the next run of the job records it.
+                content, stored, _ = dataset_digest(conn, dataset_id)
+                extra = {**extra, "content_sha256": content, "records_stored": stored}
             with tx(conn):
                 conn.execute(
                     "UPDATE datasets SET status = ?, record_count = ?, warning_count = ?,"
@@ -509,6 +516,7 @@ def run_ingest(ctx: JobContext) -> None:
                      utc_now() if status == "complete" else None, dataset_id))
                 audit.append(conn, ctx.case.case_uuid, ctx.actor, action, object_type="dataset",
                              object_id=dataset_id, payload={**counters, **extra})
+
 
         try:
             with tx(conn):

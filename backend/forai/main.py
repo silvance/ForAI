@@ -22,6 +22,7 @@ from forai.errors import AppError
 from forai.inference.base import InferenceError
 from forai.ingest import registry
 from forai.ingest.pipeline import run_ingest
+from forai.instance import InstanceLock
 from forai.jobs import JobManager
 from forai.search.embedding import run_embedding
 from forai.security import RequestGuard
@@ -37,14 +38,22 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     jobs = JobManager(store, max_workers=config.max_concurrent_jobs)
     jobs.register("ingest", run_ingest)
     jobs.register("embed", run_embedding)
-    recovered = jobs.recover()
-    if recovered:
-        log.warning("%d job(s) were interrupted by the previous shutdown and can be resumed", recovered)
+    lock = InstanceLock(config.data_dir / "forai.lock")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        yield
-        jobs.shutdown()
+        # Before anything is touched: a second server on this data directory would take
+        # the first one's running jobs for leftovers of a crash.
+        lock.acquire()
+        try:
+            recovered = jobs.recover()
+            if recovered:
+                log.warning("%d job(s) were interrupted by the previous shutdown and can be resumed",
+                            recovered)
+            yield
+            jobs.shutdown()
+        finally:
+            lock.release()
 
     # The interactive API documentation pages load assets from a CDN, so they are disabled.
     app = FastAPI(title="ForAI Workbench", version=__version__, lifespan=lifespan,

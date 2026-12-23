@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import sqlite3
+import stat
 import uuid
 import zipfile
 from collections.abc import Iterator
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from forai import __version__, audit
+from forai import __version__, audit, integrity
 from forai.audit import Actor
 from forai.config import AppConfig
 from forai.db import connect, migrate, tx
@@ -158,6 +159,10 @@ class CaseStore:
             raise NotFound("case database is missing")
         conn = connect(case.db_path, bulk=bulk)
         try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version != latest_version("case"):
+                # Older: bring it up to date. Newer: migrate() refuses, and so do we.
+                migrate(conn, "case")
             yield conn
         finally:
             conn.close()
@@ -266,6 +271,15 @@ class CaseStore:
             reg.execute("UPDATE cases SET updated_at = ? WHERE case_uuid = ?",
                         (utc_now(), case.case_uuid))
 
+    def exports_of(self, case: CaseRef) -> list[str]:
+        """Export archives of this case still in the exports directory."""
+        if not self.config.exports_dir.is_dir():
+            return []
+        pattern = re.compile(re.escape(_safe_label(case.case_number))
+                             + r"_\d{8}T\d{6}(?:_[0-9a-f]{6})?\.forai-case\.zip")
+        return sorted(p.name for p in self.config.exports_dir.iterdir()
+                      if p.is_file() and pattern.fullmatch(p.name))
+
     def delete(self, case: CaseRef, actor: Actor, *, confirm_case_number: str) -> None:
         if confirm_case_number != case.case_number:
             raise Invalid("confirmation does not match the case number")
@@ -292,7 +306,9 @@ class CaseStore:
         stamp = utc_now().replace(":", "").replace("-", "")[:15]
         work = self.config.tmp_dir / f"export-{uuid.uuid4().hex}"
         work.mkdir(parents=True)
-        archive = self.config.exports_dir / f"{_safe_label(case.case_number)}_{stamp}.forai-case.zip"
+        # The random part keeps two exports made in the same second apart.
+        archive = self.config.exports_dir / (
+            f"{_safe_label(case.case_number)}_{stamp}_{uuid.uuid4().hex[:6]}.forai-case.zip")
         try:
             with self.open_db(case) as conn:
                 with tx(conn):
@@ -466,7 +482,8 @@ class CaseStore:
                     ).fetchone()
                 if clash:
                     raise Conflict("a case with this identifier or number already exists here")
-                verification = audit.verify(conn, case_uuid, check_ai_runs=True)
+                # The full check: the log, and the records the log vouches for.
+                verification = integrity.verify_case(conn, case_uuid)
                 exported_head = manifest.get("audit_head", {})
                 verification["matches_manifest_head"] = (
                     exported_head.get("hash") == verification["head_hash"]
@@ -505,6 +522,10 @@ class CaseStore:
                              object_id=case_uuid,
                              payload={"case_number": info["case_number"],
                                       "chain_ok": verification["ok"]})
+                # Stored source copies are read-only here as they were where they came from.
+                for stored in (work / "sources").glob("*/*"):
+                    if stored.is_file():
+                        stored.chmod(stat.S_IREAD)
                 shutil.move(str(work), str(destination))
             return {"case": self.describe(self.get(case_uuid)), "audit_verification": verification}
         finally:

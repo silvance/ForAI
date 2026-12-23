@@ -36,13 +36,17 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, message);
 }
 
+/** Required by the server on every state-changing request (see backend/forai/security.py):
+ * a page from another origin cannot add it. */
+export const REQUEST_HEADERS: Record<string, string> = { "X-ForAI-Request": "1" };
+
 export async function api<T>(
   method: string,
   path: string,
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const init: RequestInit = { method, signal, headers: {} };
+  const init: RequestInit = { method, signal, headers: { ...REQUEST_HEADERS } };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
     (init.headers as Record<string, string>)["Content-Type"] = "application/json";
@@ -76,6 +80,7 @@ export function uploadRaw<T>(
   const promise = new Promise<T>((resolve, reject) => {
     xhr.open("POST", path);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    for (const [name, value] of Object.entries(REQUEST_HEADERS)) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && onProgress) onProgress(event.loaded, event.total);
     };

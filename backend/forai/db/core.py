@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 
 _MIGRATION_RE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+_MIGRATE_LOCK = threading.Lock()  # two requests may open the same out-of-date database
 
 
 class SchemaError(RuntimeError):
@@ -28,6 +30,8 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False) -> sqlite
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA trusted_schema = OFF")
+    # So that INSERT OR REPLACE cannot remove a row behind the append-only triggers' back.
+    conn.execute("PRAGMA recursive_triggers = ON")
     conn.execute("PRAGMA busy_timeout = 30000")
     if not readonly:
         conn.execute("PRAGMA journal_mode = WAL")
@@ -85,24 +89,25 @@ def reference_fingerprint(kind: str, version: int) -> list[tuple[str, str, str, 
 
 def migrate(conn: sqlite3.Connection, kind: str, upto: int | None = None) -> int:
     """Apply pending migrations for ``kind`` ('registry' or 'case'). Returns the version."""
-    migrations = _migrations(kind)
-    if upto is not None:
-        migrations = migrations[:upto]
-    current = conn.execute("PRAGMA user_version").fetchone()[0]
-    if current > len(migrations):
-        raise SchemaError(
-            f"{kind} database has schema version {current}, newer than this software "
-            f"supports ({len(migrations)}). Refusing to open it."
-        )
-    for number, name, sql in migrations:
-        if number <= current:
-            continue
-        # executescript commits implicitly, so wrap the whole script explicitly.
-        script = f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {number};\nCOMMIT;"
-        try:
-            conn.executescript(script)
-        except sqlite3.Error as exc:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise SchemaError(f"migration {kind}/{name} failed: {exc}") from exc
+    with _MIGRATE_LOCK:
+        migrations = _migrations(kind)
+        if upto is not None:
+            migrations = migrations[:upto]
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current > len(migrations):
+            raise SchemaError(
+                f"{kind} database has schema version {current}, newer than this software "
+                f"supports ({len(migrations)}). Refusing to open it."
+            )
+        for number, name, sql in migrations:
+            if number <= current:
+                continue
+            # executescript commits implicitly, so wrap the whole script explicitly.
+            script = f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {number};\nCOMMIT;"
+            try:
+                conn.executescript(script)
+            except sqlite3.Error as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise SchemaError(f"migration {kind}/{name} failed: {exc}") from exc
     return len(migrations)

@@ -43,7 +43,8 @@ FILES = {
 
 
 def seed(base: str, fake_url: str, data: Path) -> None:
-    with httpx.Client(base_url=base, timeout=120, trust_env=False) as c:
+    with httpx.Client(base_url=base, timeout=120, trust_env=False,
+                      headers={"X-ForAI-Request": "1"}) as c:
         def ok(r: httpx.Response) -> dict:
             r.raise_for_status()
             return r.json()

@@ -1,0 +1,194 @@
+"""Whole-case verification: the audit chain, plus what the chain vouches for.
+
+The audit log is a hash chain, so an entry cannot be changed without breaking it. Entries
+written when something is stored carry a SHA-256 of what was stored; this module
+recomputes those from the tables and compares. A match shows the tables still hold what
+the log says was written. It cannot show that the log and the tables were not replaced
+together: for that, compare the head hash with a copy kept outside this system.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from typing import Any
+
+from forai import audit
+from forai.db.core import SchemaError, reference_fingerprint, schema_fingerprint
+from forai.util import canonical_json
+
+_BATCH = 500
+_MAX_PROBLEMS = 20
+_FINISHED = ("complete", "failed", "cancelled")
+_DIGEST_ACTIONS = ("dataset.ingested", "dataset.ingest_failed", "dataset.ingest_cancelled")
+
+
+def _feed(digest: Any, values: list[Any]) -> None:
+    data = canonical_json(values).encode("utf-8", "surrogatepass")
+    digest.update(len(data).to_bytes(8, "big"))
+    digest.update(data)
+
+
+def dataset_digest(conn: sqlite3.Connection, dataset_id: int,
+                   prefix: int | None = None) -> tuple[str, int, str | None]:
+    """SHA-256 over every stored record of a dataset, in source order, with its normalised
+    timestamps and passage boundaries. Returns ``(digest, records, digest_of_first_prefix)``;
+    the last is the digest as it stood after ``prefix`` records (None if there are fewer).
+    """
+    digest = hashlib.sha256()
+    count = 0
+    at_prefix: str | None = digest.hexdigest() if prefix == 0 else None
+    last_seq = -1
+    while True:
+        rows = conn.execute("SELECT * FROM artifacts WHERE dataset_id = ? AND source_seq > ?"
+                            " ORDER BY source_seq LIMIT ?", (dataset_id, last_seq, _BATCH)).fetchall()
+        if not rows:
+            break
+        ids = [row["id"] for row in rows]
+        marks = ",".join("?" * len(ids))
+        stamps: dict[int, list[list[Any]]] = {}
+        for stamp in conn.execute(f"SELECT * FROM artifact_timestamps WHERE artifact_id IN ({marks})"
+                                  " ORDER BY artifact_id, source_field", ids):
+            stamps.setdefault(stamp["artifact_id"], []).append(list(stamp))
+        chunks: dict[int, list[list[Any]]] = {}
+        for chunk in conn.execute("SELECT artifact_id, chunk_index, char_start, char_end FROM chunks"
+                                  f" WHERE artifact_id IN ({marks}) ORDER BY artifact_id, chunk_index",
+                                  ids):
+            chunks.setdefault(chunk["artifact_id"], []).append(list(chunk)[1:])
+        for row in rows:
+            _feed(digest, [list(row), stamps.get(row["id"], []), chunks.get(row["id"], [])])
+            count += 1
+            if count == prefix:
+                at_prefix = digest.hexdigest()
+        last_seq = rows[-1]["source_seq"]
+    return digest.hexdigest(), count, at_prefix
+
+
+def _payload(entry: sqlite3.Row) -> dict[str, Any]:
+    try:
+        value = json.loads(entry["payload_json"])
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
+    result = audit.verify(conn, case_uuid, check_ai_runs=True)
+    problems: list[dict[str, Any]] = result["problems"]
+    not_checked: list[str] = []
+
+    def problem(**fields: Any) -> None:
+        if len(problems) < _MAX_PROBLEMS:
+            problems.append(fields)
+
+    # 1. The schema, including the triggers that make the tables append-only.
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    try:
+        if schema_fingerprint(conn) != reference_fingerprint("case", version):
+            problem(problem="the database structure differs from the one this software creates "
+                            "(a table, index or protective trigger was added, changed or removed)")
+    except SchemaError as exc:
+        problem(problem=f"the database structure could not be checked: {exc}")
+
+    # 2. What the log says was stored.
+    audited: dict[str, dict[str, Any]] = {"digest": {}, "withdrawn": {}, "source": {}}
+    reviews: dict[str, list[list[str]]] = {}
+    for entry in conn.execute(
+            "SELECT seq, action, object_id, payload_json FROM audit_log WHERE action IN"
+            " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
+            "  'dataset.withdrawn','dataset.restored','source.registered','ai.run.reviewed')"
+            " AND seq <= ? ORDER BY seq", (result["head_seq"],)):
+        payload = _payload(entry)
+        action = entry["action"]
+        if action in _DIGEST_ACTIONS:
+            audited["digest"][entry["object_id"]] = payload
+        elif action in ("dataset.withdrawn", "dataset.restored"):
+            audited["withdrawn"][entry["object_id"]] = (action == "dataset.withdrawn",
+                                                        payload.get("reason", ""))
+        elif action == "source.registered":
+            audited["source"][entry["object_id"]] = payload
+        else:
+            reviews.setdefault(entry["object_id"], []).append(
+                [str(payload.get("status")), str(payload.get("note"))])
+
+    # 3. Source files: identity as registered.
+    for source in conn.execute("SELECT id, sha256, size_bytes, stored_path FROM source_files"):
+        logged = audited["source"].get(str(source["id"]))
+        if logged is None:
+            problem(source_file_id=source["id"], problem="source file has no audit entry")
+        elif (logged.get("sha256"), logged.get("size"), logged.get("stored_path")) != (
+                source["sha256"], source["size_bytes"], source["stored_path"]):
+            problem(source_file_id=source["id"],
+                    problem="source file hash, size or location differs from its audit entry")
+
+    # 4. Datasets: every stored record, and the withdrawn state.
+    datasets_checked = artifacts_checked = 0
+    for dataset in conn.execute("SELECT id, status, withdrawn, withdrawn_reason, record_count"
+                                " FROM datasets ORDER BY id").fetchall():
+        key = str(dataset["id"])
+        withdrawn, reason = audited["withdrawn"].get(key, (False, ""))
+        if bool(dataset["withdrawn"]) != withdrawn or (withdrawn and dataset["withdrawn_reason"] != reason):
+            problem(dataset_id=dataset["id"],
+                    problem="withdrawn state differs from the last audited withdrawal or restoration")
+        logged = audited["digest"].get(key)
+        expected = logged.get("content_sha256") if logged else None
+        expected_records = logged.get("records_stored") if logged else None
+        prefix = expected_records if isinstance(expected_records, int) else None
+        _, count, at_prefix = dataset_digest(conn, dataset["id"], prefix)
+        artifacts_checked += count
+        finished = dataset["status"] in _FINISHED
+        if expected is None:
+            if count:
+                not_checked.append(
+                    f"dataset {dataset['id']}: {count} record(s) have no recorded content hash "
+                    + ("(written by an earlier version)" if finished
+                       else f"yet (import status: {dataset['status']})"))
+            continue
+        datasets_checked += 1
+        if at_prefix != expected:
+            problem(dataset_id=dataset["id"],
+                    problem="stored records differ from the content hash in the audit log"
+                    if count >= (prefix or 0) else
+                    f"{(prefix or 0) - count} audited record(s) are missing")
+        elif count > (prefix or 0):
+            if finished:
+                problem(dataset_id=dataset["id"],
+                        problem=f"{count - (prefix or 0)} record(s) were added after the audited import")
+            else:
+                not_checked.append(f"dataset {dataset['id']}: {count - (prefix or 0)} record(s) from "
+                                   f"an unfinished import (status: {dataset['status']})")
+        if dataset["record_count"] != count:
+            problem(dataset_id=dataset["id"], problem="record count differs from the records stored")
+
+    # 5. Review decisions on AI runs.
+    stored: dict[str, list[list[str]]] = {}
+    for review in conn.execute("SELECT r.run_uuid, v.status, v.note FROM ai_run_reviews v"
+                               " JOIN ai_runs r ON r.id = v.run_id ORDER BY v.id"):
+        stored.setdefault(review["run_uuid"], []).append([review["status"], review["note"]])
+    for run_uuid in sorted(set(stored) | set(reviews)):
+        if stored.get(run_uuid, []) != reviews.get(run_uuid, []):
+            problem(run_uuid=run_uuid, problem="review decisions differ from the audit log")
+
+    result.update({
+        "ok": not problems,
+        "datasets_checked": datasets_checked,
+        "artifacts_checked": artifacts_checked,
+        "not_checked": not_checked,
+        "covers": [
+            "the audit log's hash chain",
+            "each AI run record against the hash logged when it was written",
+            "every stored record, its normalised timestamps and passage boundaries against the "
+            "content hash logged when its import finished",
+            "source file hashes, dataset withdrawals and review decisions against their log entries",
+            "the database structure, including the triggers that refuse changes",
+        ],
+        "does_not_cover": [
+            "the source files on disk (their hash is checked when they are read for an import)",
+            "the full-text and vector indexes, which are derived and can be rebuilt",
+            "case details, evidence item descriptions, conversations and job history",
+            "replacement of the whole database together with its log, or removal of the newest "
+            "entries: compare the head hash with a copy recorded outside this system",
+        ],
+    })
+    return result

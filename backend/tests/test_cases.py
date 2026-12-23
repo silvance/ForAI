@@ -44,7 +44,6 @@ def test_cases_are_isolated(env, synthetic_dir: Path) -> None:
     in_a = env.ok(env.client.post(f"/api/cases/{a}/search", json={"query": "Kestrel"}))
     in_b = env.ok(env.client.post(f"/api/cases/{b}/search", json={"query": "Kestrel"}))
     assert in_a["total"] > 0 and in_b["total"] > 0
-    assert all(h["artifact_type"] != "record" or True for h in in_a["hits"])
     # Content that exists only in A is not reachable through B, by search or by id.
     assert env.ok(env.client.post(f"/api/cases/{b}/search", json={"query": "pallets"}))["total"] == 0
     count_b = env.ok(env.client.get(f"/api/cases/{b}"))["counts"]["artifacts"]

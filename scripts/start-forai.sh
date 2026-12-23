@@ -9,7 +9,9 @@ if [ ! -x "$PY" ]; then
     echo "No Python environment found (.venv). See docs/OFFLINE_INSTALL.md." >&2
     exit 1
 fi
-export PYTHONPATH="$ROOT/backend" PIP_NO_INDEX=1 OTEL_SDK_DISABLED=true NO_PROXY="127.0.0.1,localhost,::1"
+# Run from source in this folder; never contact a package index or a proxy.
+export PYTHONPATH="$ROOT/backend" PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_INDEX=1 \
+    OTEL_SDK_DISABLED=true NO_PROXY="127.0.0.1,localhost,::1"
 if [ -f "$ROOT/forai.toml" ]; then
     exec "$PY" -m forai --config "$ROOT/forai.toml" "$@"
 fi

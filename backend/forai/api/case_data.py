@@ -136,6 +136,12 @@ def list_sources(case: CaseRef = Depends(get_case),
         return {"sources": [pipeline.describe_source(conn, i) for i in ids]}
 
 
+def _consume(out: Any, digest: Any, block: bytes) -> None:
+    """Hash and write one block; run off the event loop so a slow disk stalls nothing else."""
+    digest.update(block)
+    out.write(block)
+
+
 @router.post("/sources/upload", status_code=201)
 async def upload_source(request: Request, filename: str, evidence_item_id: int | None = None,
                         case: CaseRef = Depends(get_open_case),
@@ -151,8 +157,7 @@ async def upload_source(request: Request, filename: str, evidence_item_id: int |
                 size += len(block)
                 if size > state.config.max_upload_bytes:
                     raise Invalid("upload exceeds the configured maximum size")
-                digest.update(block)
-                out.write(block)
+                await run_in_threadpool(_consume, out, digest, block)
     except BaseException:
         incoming.unlink(missing_ok=True)
         raise

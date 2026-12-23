@@ -68,18 +68,28 @@ async def stream_chat(provider: Any, model: str, messages: list[dict[str, str]],
     text, thinking, stats, chunks = "", "", {}, 0
     started = time.monotonic()
     first: float | None = None
-    async for chunk in provider.chat_stream(model, messages, options):
-        if chunk.content or chunk.thinking:
-            first = first if first is not None else time.monotonic() - started
-            chunks += 1
-        text += chunk.content
-        thinking += chunk.thinking
-        if chunk.done:
-            stats = chunk.stats
-        if stop_after is not None and chunks >= stop_after:
-            break
-    return {"text": text, "thinking": thinking, "stats": stats, "chunks": chunks,
+    finished = False
+    stream = provider.chat_stream(model, messages, options)
+    try:
+        async for chunk in stream:
+            if chunk.content or chunk.thinking:
+                first = first if first is not None else time.monotonic() - started
+                chunks += 1
+            text += chunk.content
+            thinking += chunk.thinking
+            if chunk.done:
+                stats = chunk.stats
+                finished = True
+            if stop_after is not None and chunks >= stop_after:
+                break
+    finally:
+        await stream.aclose()  # closes the connection, which is how the application cancels
+    return {"text": text, "thinking": thinking, "stats": stats, "chunks": chunks, "finished": finished,
             "first_token_s": first, "total_s": time.monotonic() - started}
+
+
+def seconds(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.1f}s"
 
 
 def main() -> int:
@@ -140,7 +150,7 @@ def main() -> int:
             out = asyncio.run(stream_chat(provider, info.name, messages, options))
             stats = out["stats"]
             record("streaming chat", "PASS" if out["chunks"] > 1 and out["text"] else "FAIL",
-                   f"{out['chunks']} chunks, first token {out['first_token_s']:.1f}s, total "
+                   f"{out['chunks']} chunks, first token {seconds(out['first_token_s'])}, total "
                    f"{out['total_s']:.1f}s, prompt tokens {stats.get('prompt_eval_count')}, "
                    f"output tokens {stats.get('eval_count')}", answer=out["text"], stats=stats,
                    thinking_chars=len(out["thinking"]))
@@ -170,12 +180,26 @@ def main() -> int:
                 record("structured output", "FAIL", exc.message)
                 failed = True
 
-            started = time.monotonic()
+            # Cancellation: close a long answer early, then see how soon the model answers
+            # something else. If the server were still writing the long answer, the short
+            # one would have to wait for it. This is evidence, not proof: confirm in
+            # `ollama ps` or a GPU monitor.
+            short = [{"role": "user", "content": "Reply with the single word: ready"}]
+            brief = options.model_copy(update={"max_output_tokens": 8})
+            baseline = asyncio.run(stream_chat(provider, info.name, short, brief))["total_s"]
             long_prompt = [{"role": "user", "content": "Count from 1 to 400, one number per line."}]
             cut = asyncio.run(stream_chat(provider, info.name, long_prompt, options, stop_after=5))
-            record("cancellation", "PASS", f"stream closed after {cut['chunks']} chunks in "
-                   f"{time.monotonic() - started:.1f}s; confirm in `ollama ps` / GPU monitor that "
-                   "generation stopped")
+            after = asyncio.run(stream_chat(provider, info.name, short, brief))["total_s"]
+            detail = (f"stream closed after {cut['chunks']} chunks in {cut['total_s']:.1f}s; a short "
+                      f"request then took {after:.1f}s (before: {baseline:.1f}s)")
+            if cut["finished"]:
+                record("cancellation", "WARN", "the long answer finished before it could be "
+                       "interrupted, so cancellation was not exercised")
+            elif after <= baseline * 2 + 3:
+                record("cancellation", "PASS", detail + ": consistent with generation having stopped")
+            else:
+                record("cancellation", "WARN", detail + ": the server may have kept generating "
+                       "after the connection closed")
         except InferenceError as exc:
             record("chat model", "FAIL", f"{exc.kind}: {exc.message}")
             failed = True

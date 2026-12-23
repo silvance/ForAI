@@ -147,6 +147,17 @@ export function SourceViewer({
             </div>,
           ])}
         </div>
+        <details style={{ marginTop: 6 }}>
+          <summary>Stored text of the record, character for character</summary>
+          <p className="hint">
+            The table above is a reading aid. This is the record as stored: number spellings, repeated keys and
+            escaped characters are exactly as they were in the source.{" "}
+            <CopyButton text={data.original_json} label="Copy stored record text" />
+          </p>
+          <pre className="json" aria-label="Stored record text">
+            {data.original_json}
+          </pre>
+        </details>
       </div>
 
       <div className="section">

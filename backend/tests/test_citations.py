@@ -182,7 +182,8 @@ def test_sentences_without_spaces_between_them_are_judged_separately() -> None:
 
 
 def test_a_reference_before_a_semicolon_does_not_cover_what_follows() -> None:
-    assert review_statuses("The code was sent [S1]; the driver then left the country.") == ["cited", "uncited"]
+    split = review_statuses("The code was sent [S1]; the driver then left the country.")
+    assert split == ["cited", "uncited"]
     assert review_statuses("The driver left; the code was sent [S1].") == ["cited"]
 
 

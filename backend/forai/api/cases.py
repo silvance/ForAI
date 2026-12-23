@@ -102,7 +102,14 @@ def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case),
     if reason := state.busy(case.case_uuid):
         raise Conflict(reason, code="case_busy")
     state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
-    return {"deleted": case.case_uuid}
+    # Deleting a case does not reach into the exports directory: archives made earlier
+    # are the examiner's copies. Say so, so that nobody assumes they went too.
+    return {"deleted": case.case_uuid, "exports_remaining": state.store.exports_of(case)}
+
+
+def _consume(out: Any, digest: Any, block: bytes) -> None:
+    digest.update(block)
+    out.write(block)
 
 
 @router.post("/cases/import", status_code=201)
@@ -118,8 +125,9 @@ async def import_case(request: Request, state: AppState = Depends(get_state),
                 size += len(block)
                 if size > state.config.max_upload_bytes:
                     raise Invalid("archive exceeds the configured maximum size")
-                digest.update(block)
-                out.write(block)
+                # Hashing and writing happen off the event loop, so a slow disk does not
+                # stall other requests (or a streaming answer) during a large upload.
+                await run_in_threadpool(_consume, out, digest, block)
         if size == 0:
             raise Invalid("no archive was sent")
         return await run_in_threadpool(state.store.import_archive, target, actor)

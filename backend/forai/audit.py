@@ -113,7 +113,7 @@ def verify(conn: sqlite3.Connection, scope_id: str, *, check_ai_runs: bool = Fal
             try:
                 payload = json.loads(entry["payload_json"])
                 run_hashes[payload["run_uuid"]] = payload["record_sha256"]
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 problems.append({"seq": entry["seq"], "problem": "unreadable ai.run payload"})
         expected_prev = entry["entry_hash"]
         expected_seq += 1
@@ -149,9 +149,10 @@ def verify(conn: sqlite3.Connection, scope_id: str, *, check_ai_runs: bool = Fal
         "problems": problems,
         "verified_at": utc_now(),
         "note": (
-            "A consistent chain shows the log was not altered piecemeal. It cannot show that "
-            "the whole log was not replaced, or that newest entries were not removed, unless "
-            "the head hash is compared with a copy recorded outside this system."
+            "A consistent result shows the log and the records it vouches for were not "
+            "altered piecemeal. It cannot show that the whole database was not replaced, or "
+            "that the newest entries were not removed, unless the head hash is compared with "
+            "a copy recorded outside this system."
         ),
     }
 

@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from forai import __version__, audit
+from forai import __version__, audit, integrity
 from forai.api.deps import AppState, get_actor, get_case, get_open_case, get_state
 from forai.audit import Actor
 from forai.cases import CaseRef
@@ -157,7 +157,7 @@ def audit_entry(seq: int, case: CaseRef = Depends(get_case),
 def audit_verify(case: CaseRef = Depends(get_case),
                  state: AppState = Depends(get_state)) -> dict[str, Any]:
     with state.store.open_db(case) as conn:
-        return audit.verify(conn, case.case_uuid, check_ai_runs=True)
+        return integrity.verify_case(conn, case.case_uuid)
 
 
 @router.get("/audit/export")
@@ -168,7 +168,7 @@ def audit_export(case: CaseRef = Depends(get_case),
 
     def lines() -> Iterator[bytes]:
         with state.store.open_db(case) as conn:
-            verification = audit.verify(conn, case.case_uuid, check_ai_runs=True)
+            verification = integrity.verify_case(conn, case.case_uuid)
             yield (json.dumps({"type": "forai-audit-export", "case_uuid": case.case_uuid,
                                "case_number": case.case_number, "exported_at": utc_now(),
                                "software_version": __version__,

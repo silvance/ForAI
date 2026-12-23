@@ -1,6 +1,6 @@
 // Server-sent-events parsing for POST responses (EventSource only supports GET).
 
-import { errorFromResponse } from "./client";
+import { REQUEST_HEADERS, errorFromResponse } from "./client";
 import type { ChatRequest, FinalEvent, RunEvent } from "./types";
 
 export interface SseEvent {
@@ -80,7 +80,7 @@ export async function streamChat(
 ): Promise<void> {
   const response = await fetch(`/api/cases/${caseUuid}/chat`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    headers: { ...REQUEST_HEADERS, "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(body),
     signal,
   });

@@ -91,10 +91,18 @@ function DeleteCaseDialog({ item, onClose }: { item: CaseListItem; onClose: () =
   const submit = async () => {
     setBusy(true);
     try {
-      await del(`/api/cases/${item.case_uuid}`, { confirm_case_number: typed });
+      const result = await del<{ exports_remaining?: string[] }>(`/api/cases/${item.case_uuid}`, {
+        confirm_case_number: typed,
+      });
       if (app.caseUuid === item.case_uuid) app.openCase(null);
       await app.refreshCases();
-      app.notify(`Case ${item.case_number} deleted.`, "ok");
+      const kept = result?.exports_remaining?.length ?? 0;
+      app.notify(
+        kept > 0
+          ? `Case ${item.case_number} deleted. ${kept} export archive(s) of it remain in the exports folder; remove them yourself if they should go too.`
+          : `Case ${item.case_number} deleted.`,
+        kept > 0 ? "info" : "ok",
+      );
       onClose();
     } catch (err) {
       setError(err);
@@ -175,8 +183,19 @@ function ExportDialog({ result, onClose }: { result: ExportResult; onClose: () =
           #{result.audit_head.seq} · {result.audit_head.hash}
         </div>
       </div>
+      {result.warnings && result.warnings.length > 0 ? (
+        <Note kind="warn">
+          <strong>Not everything is in this archive.</strong>
+          <ul style={{ margin: "4px 0 0 18px" }}>
+            {result.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </Note>
+      ) : null}
       <p className="muted" style={{ marginTop: 8 }}>
-        Record the SHA-256 with your case notes so the archive can be checked after transfer.
+        Record the SHA-256 with your case notes so the archive can be checked after transfer. The archive stays in
+        the exports folder until you remove it, even if the case is deleted later.
       </p>
     </Modal>
   );
@@ -270,8 +289,12 @@ export function CasesPage() {
               Imported case <span className="mono">{imported.case.case_number}</span> — {imported.case.name}.
             </p>
             <p>
-              Audit chain check: {imported.audit_verification.ok ? "intact" : "PROBLEMS FOUND"} (
-              {imported.audit_verification.entries} entries, head #{imported.audit_verification.head_seq}).{" "}
+              Integrity check: {imported.audit_verification.ok ? "no problems found" : "PROBLEMS FOUND"} (
+              {imported.audit_verification.entries} log entries, {imported.audit_verification.artifacts_checked ?? 0}{" "}
+              records, head #{imported.audit_verification.head_seq}).{" "}
+              {imported.audit_verification.matches_manifest_head === false
+                ? "The log's head hash differs from the one written in the archive manifest. "
+                : ""}
               {imported.audit_verification.note}
             </p>
             <div className="row">

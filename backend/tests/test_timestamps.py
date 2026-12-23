@@ -70,8 +70,10 @@ def test_offsets_ranges_and_month_names_are_read_strictly() -> None:
     # Only real month and weekday names.
     for text in ("Marble 1, 2024 10:00", "1 Junk 2024", "Decade 5, 2024", "Monster, 4 March 2024"):
         assert parse_timestamp(text, UNKNOWN).status == "unparsed", text
-    for text, expected in (("March 1, 2024 10:00", "2024-03-01T10:00"), ("Sept. 3, 2024 10:00", "2024-09-03T10:00"),
-                           ("3 Mar 2024 10:00", "2024-03-03T10:00"), ("Tuesday, 5 March 2024 10:00", "2024-03-05T10:00"),
+    for text, expected in (("March 1, 2024 10:00", "2024-03-01T10:00"),
+                           ("Sept. 3, 2024 10:00", "2024-09-03T10:00"),
+                           ("3 Mar 2024 10:00", "2024-03-03T10:00"),
+                           ("Tuesday, 5 March 2024 10:00", "2024-03-05T10:00"),
                            ("Thurs 7 March 2024 10:00", "2024-03-07T10:00")):
         assert parse_timestamp(text, UNKNOWN).utc.startswith(expected), text
 

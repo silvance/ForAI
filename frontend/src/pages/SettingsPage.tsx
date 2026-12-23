@@ -464,6 +464,18 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
           />
         </div>
         <div className="field">
+          <label htmlFor="inf-concurrent">Answers generated at the same time</label>
+          <input
+            id="inf-concurrent"
+            type="number"
+            min={1}
+            max={16}
+            value={form.max_concurrent_generations}
+            onChange={(e) => set("max_concurrent_generations", num(e.target.value, form.max_concurrent_generations))}
+          />
+          <span className="hint">Further questions are refused until one finishes. Keep low on one GPU.</span>
+        </div>
+        <div className="field">
           <label htmlFor="inf-batch">Embedding batch size</label>
           <input
             id="inf-batch"

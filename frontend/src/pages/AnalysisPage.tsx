@@ -211,6 +211,9 @@ function RunCard({
           <span className="muted">
             {summary.statements} statement{summary.statements === 1 ? "" : "s"}: {summary.supported} with valid
             references, {summary.unsupported} unsupported
+            {summary.quotes_too_short_to_check
+              ? `; ${summary.quotes_too_short_to_check} short quotation(s) not checked`
+              : ""}
           </span>
         ) : null}
         <span className="spacer" />

@@ -1,6 +1,8 @@
 @echo off
 rem Start ForAI Workbench on this machine and open it in the default browser.
 rem Double-click this file, or run it from a command prompt.
+rem   start-forai.bat --no-browser     start without opening a browser window
+rem Any other arguments are passed to the application (see: python -m forai --help).
 setlocal
 set "ROOT=%~dp0.."
 pushd "%ROOT%"
@@ -13,9 +15,11 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-rem Run from source in this folder; never contact a package index or a proxy.
+rem Run from source in this folder; never contact a package index or a proxy, and do
+rem not write compiled files into the hash-checked source folders.
 set "PYTHONPATH=%CD%\backend"
 set "PYTHONUTF8=1"
+set "PYTHONDONTWRITEBYTECODE=1"
 set "PIP_NO_INDEX=1"
 set "OTEL_SDK_DISABLED=true"
 set "NO_PROXY=127.0.0.1,localhost,::1"
@@ -23,8 +27,17 @@ set "NO_PROXY=127.0.0.1,localhost,::1"
 set "CONFIG_ARGS="
 if exist "forai.toml" set CONFIG_ARGS=--config "forai.toml"
 
+set "BROWSER_ARG=--open-browser"
+set "REST="
+:next_argument
+if "%~1"=="" goto run
+if /i "%~1"=="--no-browser" (set "BROWSER_ARG=") else (set REST=%REST% %1)
+shift
+goto next_argument
+
+:run
 echo Starting ForAI Workbench. Close this window to stop it.
-".venv\Scripts\python.exe" -m forai %CONFIG_ARGS% --open-browser %*
+".venv\Scripts\python.exe" -m forai %CONFIG_ARGS% %BROWSER_ARG% %REST%
 set "CODE=%ERRORLEVEL%"
 popd
 if not "%CODE%"=="0" pause

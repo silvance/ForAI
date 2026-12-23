@@ -196,9 +196,10 @@ def test_unreachable_endpoint_is_reported_not_raised() -> None:
 def test_ollama_embeddings(ollama: OllamaProvider, fake) -> None:
     vectors = ollama.embed("fake-embed:latest", ["pier nine", "kestrel street", "pier nine"])
     assert len(vectors) == 3 and len(vectors[0]) == 64 and vectors[0] == vectors[2]
-    assert fake.requests[-1] == ("/api/embed", {"model": "fake-embed:latest", "truncate": False,
-                                                "input": ["pier nine", "kestrel street", "pier nine"]}) \
-        or fake.requests[-1][1]["input"] == ["pier nine", "kestrel street", "pier nine"]
+    # Exactly this request; "truncate" is what the server is asked to do with a passage
+    # longer than the model's context (see docs/KNOWN_LIMITATIONS.md).
+    assert fake.requests[-1] == ("/api/embed", {"model": "fake-embed:latest", "truncate": True,
+                                                "input": ["pier nine", "kestrel street", "pier nine"]})
     fake.embed_max_batch = 1
     with pytest.raises(InferenceError) as err:
         ollama.embed("fake-embed:latest", ["a", "b"])

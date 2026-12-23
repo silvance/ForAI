@@ -11,7 +11,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,7 +84,6 @@ class JobManager:
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="forai-job")
         self._handlers: dict[str, Handler] = {}
         self._active: dict[tuple[str, int], JobContext] = {}
-        self._futures: dict[tuple[str, int], Future[None]] = {}
         self._lock = threading.Lock()
 
     def register(self, kind: str, handler: Handler) -> None:
@@ -144,7 +143,7 @@ class JobManager:
         ctx = JobContext(self.store, case, job_id, kind, params, actor, checkpoint)
         key = (case.case_uuid, job_id)
         self._active[key] = ctx
-        self._futures[key] = self._pool.submit(self._run, ctx)
+        self._pool.submit(self._run, ctx)
 
     # ---- execution ------------------------------------------------------------------
 
@@ -217,11 +216,6 @@ class JobManager:
                 row.update(progress_current=ctx.current, progress_total=ctx.total,
                            message=ctx.message)
         return rows
-
-    def wait(self, case_uuid: str, job_id: int, timeout: float | None = None) -> None:
-        future = self._futures.get((case_uuid, job_id))
-        if future is not None:
-            future.result(timeout=timeout)
 
     def recover(self) -> int:
         """Mark jobs left 'queued' or 'running' by a previous process as interrupted."""
