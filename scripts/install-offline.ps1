@@ -18,6 +18,19 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $probe = "import struct, sys; print('%d.%d %d' % (sys.version_info[0], sys.version_info[1], struct.calcsize('P') * 8))"
 
+function Get-PythonInfo($exe, $pre) {
+    # "<major>.<minor> <bits>" of an interpreter, or "" if it cannot be run. All of its
+    # output is collected before the first line is taken: cutting the pipeline short with
+    # Select-Object -First 1 stops the interpreter before its exit code is recorded, and
+    # a working Python was then reported as missing (seen on Windows PowerShell 5.1).
+    $info = ""
+    try {
+        $lines = @(& $exe @pre -c $probe 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $lines.Count -gt 0) { $info = "$($lines[0])".Trim() }
+    } catch { $info = "" }
+    return $info
+}
+
 Push-Location -LiteralPath $root
 try {
     $version = "3.12"
@@ -39,12 +52,11 @@ try {
         $pre = @()
     }
 
-    $found = ""
-    try { $found = (& $exe @pre -c $probe 2>$null | Select-Object -First 1) } catch { $found = "" }
-    if ($LASTEXITCODE -ne 0 -or -not $found) {
+    $found = Get-PythonInfo $exe $pre
+    if (-not $found) {
         throw "Python $version was not found. Install it from the staged installer first, or pass -Python <full path to python.exe>."
     }
-    if ("$found".Trim() -ne "$version 64") {
+    if ($found -ne "$version 64") {
         throw "This bundle was built for 64-bit Python $version, but the interpreter found is Python $found-bit. The bundled packages will not install on it."
     }
     Write-Host "Using 64-bit Python $version."
@@ -55,9 +67,8 @@ try {
 
     $venvPython = Join-Path $root ".venv\Scripts\python.exe"
     if (Test-Path -LiteralPath $venvPython) {
-        $existing = ""
-        try { $existing = (& $venvPython -c $probe 2>$null | Select-Object -First 1) } catch { $existing = "" }
-        if ("$existing".Trim() -ne "$version 64") {
+        $existing = Get-PythonInfo $venvPython @()
+        if ($existing -ne "$version 64") {
             throw "The existing environment in .venv was made with a different Python ($existing). Delete the .venv folder and run this installer again."
         }
         Write-Host "Reusing the existing virtual environment."
@@ -71,7 +82,7 @@ try {
     $env:PIP_NO_INDEX = "1"
     $env:PIP_NO_CACHE_DIR = "1"
     $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
-    $env:PIP_CONFIG_FILE = "NUL"
+    $env:PIP_CONFIG_FILE = "nul"
     & $venvPython -m pip install --no-index --find-links (Join-Path $root "wheels") `
         --require-hashes --only-binary=:all: -r (Join-Path $root "backend\requirements.lock.txt")
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
