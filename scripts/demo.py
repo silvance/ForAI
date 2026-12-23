@@ -39,6 +39,10 @@ FILES = {
     "calls.jsonl": None,
     "locations.tsv": {"artifact_type": "location", "timestamp_field": "Time (UTC)",
                       "timestamps": {"timezone": "UTC"}},
+    "file_listing.csv": {"artifact_type": "file", "timestamp_field": "Created",
+                         "extra_timestamp_fields": ["Modified", "Accessed"],
+                         "title_field": None, "actor_field": "Owner", "original_path_field": "Path",
+                         "timestamps": {"timezone": "America/New_York"}},
 }
 
 

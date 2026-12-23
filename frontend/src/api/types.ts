@@ -317,6 +317,53 @@ export interface ArtifactSummary {
   preview?: string;
 }
 
+export interface TimelineEvent {
+  role: string;
+  source_field: string;
+  /** The value exactly as it appears in the source. */
+  original: string;
+  utc: string;
+  status: "explicit_offset" | "assumed_tz" | "unknown_tz";
+  tz: string | null;
+  precision: string | null;
+  /** Empty when the position is certain to the second. */
+  uncertainty: string;
+  /** False for a value placed outside the selected period that could lie inside it. */
+  in_period: boolean;
+}
+
+export interface TimelineItem extends ArtifactSummary {
+  event: TimelineEvent;
+}
+
+export interface UnplacedItem extends ArtifactSummary {
+  unplaced: { source_field: string; role: string; original: string | null; status: TsStatus; reason: string };
+}
+
+export interface TimelineBucket {
+  key: string;
+  count: number;
+  start: string;
+  end: string;
+}
+
+export interface TimelineSummary {
+  records_in_scope: number;
+  events: number;
+  records_with_events: number;
+  first_utc: string | null;
+  last_utc: string | null;
+  by_status: Record<string, number>;
+  date_only: number;
+  possibly_in_period: number;
+  unplaced_values: Record<string, number>;
+  unplaced_values_total: number;
+  records_without_timestamp: number;
+  fields: { source_field: string; primary: number; other: number }[];
+  histogram: { unit: "hour" | "day" | "month" | "year"; requested: string; sparse: boolean; buckets: TimelineBucket[] } | null;
+  coverage: { statement: string };
+}
+
 export interface ArtifactTimestamp {
   role: string;
   source_field: string;

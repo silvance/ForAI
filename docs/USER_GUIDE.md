@@ -117,7 +117,9 @@ Nothing is guessed. An ambiguous or unparsed value has **no** normalised time: i
 not appear inside a date-range filter unless you tick *Include records with no usable
 timestamp*, and the result tells you how many records were left out for that reason. When
 a date filter is applied to records whose zone is unknown, the result warns that the
-boundaries may be off by the unknown offset.
+boundaries may be off by the unknown offset. The **Timeline** (section 10) shows every
+mapped timestamp field of a record, not only the primary one, and lists what could not be
+placed.
 
 ## 6. Browsing and the source record view
 
@@ -237,7 +239,53 @@ the earlier versions stay under *History* with who wrote them and when, and each
 is in the audit log with a hash that **Verify log and records** rechecks. There is no way
 to erase a note; *Remove* takes it out of the lists.
 
-## 10. Audit log
+## 10. Timeline
+
+**Timeline** (`g i`) lists every timestamp value of every record in scope in order of
+time. A record with three mapped timestamp fields (say *Created*, *Modified* and
+*Accessed*) appears three times, each row under the name of its field, so that the file
+changed at 20:58 sits next to the message sent at 20:54 whichever export each came from.
+Times are shown in UTC; the value as written in the source is in the row's tooltip and in
+the box above the source record when you select a row.
+
+What the page tells you, always:
+
+* **The coverage statement** at the top says how many values from how many records are
+  shown, out of how many records in scope, and what is *not* on the timeline.
+* **Not placed** lists what has no position: values that were not recognised as a
+  timestamp, values that can be read in more than one way, and records with no
+  timestamp value at all. Nothing is given an invented position, and this list ignores
+  the period you selected, because a value without a position cannot be said to lie
+  outside it.
+* **Position** says how the position of each value is known. *Offset in source* is exact.
+  *Zone assumed* means the zone you chose when importing was applied. *Zone unknown* means
+  the value is placed as if it were UTC, and its real time may be up to 14 hours earlier
+  or 12 hours later. *Date only* means the source gave a date without a time; the value is
+  placed at the start of that day. A `~` after the time marks every position that is not
+  exact.
+
+Working with it:
+
+* The bars show how many values fall in each hour, day, month or year (the unit is
+  chosen from the span shown and named above the bars). Select a bar to show just that
+  unit; **Whole range** goes back. You can also type a period: a date (`2025-03-14`, the
+  whole day) or a date and time (`2025-03-14 20:50` or `2025-03-14 20:50:30`), in UTC.
+* Select a row, then **± 1 min**, **± 5 min**, **± 1 h** or **± 1 day** to see everything in
+  scope around that moment, from every imported source. The other filters stay as set;
+  clear them to look across the whole case.
+* **Also list values that might lie in the period** adds the values that are placed
+  outside the period but could lie inside it: values with no time zone, and bare dates.
+  They are shown in italics and marked *may be in period*. The coverage statement gives
+  their number whether or not you list them.
+* *Timestamp fields* narrows the list to chosen fields or to each record's primary
+  timestamp; *How the position is known* narrows it by certainty. Both are filters on
+  what is listed: the statement says when one is set.
+
+A time window is not a finding. Two values close together on the timeline were recorded
+by different clocks, possibly in zones you assumed; read the *Position* column before
+drawing a conclusion from an order of events.
+
+## 11. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -257,12 +305,12 @@ passage list to see it as imported.
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 11. Keyboard shortcuts
+## 12. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, AI Analysis, Notes, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `i` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, AI Analysis, Notes, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -270,7 +318,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 12. If something goes wrong
+## 13. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

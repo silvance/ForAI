@@ -67,6 +67,7 @@ backend/forai/
   instance.py               one running server per data directory (OS file lock)
   cases.py                  case lifecycle, export/import archives
   annotations.py            the examiner's bookmarks, notes and findings (versions, never updates)
+  timeline.py               every placed timestamp value in order; what is not placed, counted and listed
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic

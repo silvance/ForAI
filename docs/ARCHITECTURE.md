@@ -306,7 +306,26 @@ statement and at least one stored record (D-14). The search scope has a `bookmar
 filter; nothing else in retrieval depends on annotations, and no annotation text is ever
 sent to a model.
 
-### 3.9 User interface
+### 3.9 Timeline
+
+`forai/timeline.py` reads; it stores nothing. An event is one row of
+`artifact_timestamps` with a normalised instant, joined to its record, so a record
+contributes one event per mapped timestamp field. Order is `(utc, record id, field name)`,
+which the existing index on `utc` serves, and pages are fetched by keyset on that triple,
+so a page boundary inside a group of simultaneous events neither repeats nor skips one.
+
+The scope's date range bounds the *event* time here (elsewhere it bounds a record's
+primary timestamp). Values with no instant, and records with no timestamp row, are never
+positioned: `summary` counts them for the scope regardless of the period and `unplaced`
+lists them. Two uncertainties are carried into a period query instead of being resolved:
+a value without a zone is placed as UTC but may really lie 14 hours earlier to 12 hours
+later, and a bare date lies somewhere in its 24 hours. `summary` counts the events placed
+outside a period that could lie inside it for those reasons, and `events` returns them on
+request, each marked `in_period: false`. The histogram unit is the finest of hour, day,
+month, year that needs at most 400 bars for the span; beyond that only non-empty years
+are returned. The coverage statement is composed on the server from the same counts.
+
+### 3.10 User interface
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or

@@ -358,6 +358,23 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         ("PUT", f"{base}/annotations/not-a-uuid", {"expected_version": 1, "body": "x"}),
         ("PUT", f"{base}/annotations/not-a-uuid", {"expected_version": huge}),
         ("POST", f"{base}/search", {"query": "x", "scope": {"bookmarked_only": "perhaps"}}),
+        ("POST", f"{base}/timeline/events", {"cursor": "!!"}),
+        ("POST", f"{base}/timeline/events", {"cursor": cursor(["2025", huge, "f"])}),
+        ("POST", f"{base}/timeline/events", {"cursor": cursor(["2025", 1])}),
+        ("POST", f"{base}/timeline/events", {"cursor": cursor([1, 1, "f"])}),
+        ("POST", f"{base}/timeline/events", {"cursor": cursor(["2025", True, "f"])}),
+        ("POST", f"{base}/timeline/events", {"cursor": cursor(["2025", 1, "f" * 3000])}),
+        ("POST", f"{base}/timeline/events", {"limit": 0}),
+        ("POST", f"{base}/timeline/events", {"direction": "sideways"}),
+        ("POST", f"{base}/timeline/events", {"statuses": ["certain"]}),
+        ("POST", f"{base}/timeline/events", {"source_fields": [""]}),
+        ("POST", f"{base}/timeline/events", {"source_fields": "when"}),
+        ("POST", f"{base}/timeline/events", {"scope": {"date_from": "yesterday"}}),
+        ("POST", f"{base}/timeline/summary", {"bucket": "week"}),
+        ("POST", f"{base}/timeline/summary", {"scope": {"dataset_ids": [huge]}}),
+        ("POST", f"{base}/timeline/unplaced", {"kind": "everything"}),
+        ("POST", f"{base}/timeline/unplaced", {"cursor": cursor(["one", "f"])}),
+        ("POST", f"{base}/timeline/unplaced", {"cursor": cursor([1, "f", "g"])}),
     ]
     for method, url, body in requests:
         response = env.client.request(method, url, json=body)

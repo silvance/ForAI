@@ -22,6 +22,19 @@ versioning once a first release is tagged.
   good and keeps its link to the run. New page **Notes** (`g n`), bookmark and note
   controls in the record view, *Draft a finding from this answer* under AI answers, and a
   *Bookmarked only* scope filter.
+* **Timeline** (no schema change). Every mapped timestamp value of every record in scope,
+  in order of time, each under the name of its field, across all imported sources. Values
+  that could not be placed and records without a timestamp are counted in a coverage
+  statement and listed separately; none is given a position. Each value says how its
+  position is known (offset in the source, zone chosen at import, no zone, date only).
+  A period can be typed, picked from a bar chart (hour, day, month or year, chosen from
+  the span) or opened around a selected value (±1 min to ±1 day); values placed outside
+  a period that could lie inside it - no zone, or a bare date - are counted and can be
+  listed. New page **Timeline** (`g i`), endpoints `timeline/events`, `timeline/summary`
+  and `timeline/unplaced` (read-only).
+* Synthetic data: `file_listing.csv`, a file listing with three local timestamps per
+  file, an all-zero value, a year-1601 value and an evidence-marker look-alike in a file
+  name.
 
 ### 0.1.0 — Phase 1: core workbench
 

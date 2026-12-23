@@ -15,11 +15,14 @@ export function ScopeFilters({
   value,
   onChange,
   idPrefix = "f",
+  hideDates = false,
 }: {
   facets: Facets | null;
   value: FilterState;
   onChange: (next: FilterState) => void;
   idPrefix?: string;
+  /** For a view that has its own period control (the timeline). */
+  hideDates?: boolean;
 }) {
   const set = (patch: Partial<FilterState>) => onChange({ ...value, ...patch });
   const hasDate = Boolean(value.dateFrom || value.dateTo);
@@ -98,6 +101,7 @@ export function ScopeFilters({
         </div>
       </div>
 
+      {hideDates ? null : (
       <div className="filter-group" role="group" aria-label="Date range">
         <h3>Date range (UTC)</h3>
         <div className="stack" style={{ gap: 6 }}>
@@ -145,6 +149,7 @@ export function ScopeFilters({
           ) : null}
         </div>
       </div>
+      )}
 
       <div className="filter-group" role="group" aria-label="Record flags">
         <h3>Record flags</h3>

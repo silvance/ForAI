@@ -46,6 +46,9 @@ how to meet them.
 | 5 | Triage | `triage`, `api/triage`, Triage page | examiner-defined criteria, structured model output per record, review queue, overrides, nothing excluded |
 | 6 | Translation | `translation/`, `api/translation`, in the record view and a queue | script and language detection, provider interface, single and batch translation, corrections with history, bilingual export |
 
+Status: packages 1 and 2 are done. Package 2 needed no migration: the timeline reads
+`artifact_timestamps` as written at import.
+
 Order inside each package: migration, service with tests, API, UI, synthetic-data
 exercise, documentation.
 

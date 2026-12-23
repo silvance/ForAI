@@ -50,9 +50,13 @@ not make findings.
   the configuration file allows a private network; models served from a remote host are
   refused; no CDN, telemetry or external service is used.
 
-Not in Phase 1: reports, timeline, entities, translation, triage, communications
-analysis, image analysis, other file formats, multi-user access. See
-[docs/ROADMAP.md](docs/ROADMAP.md).
+Phase 2 is under way. Built so far: the examiner's notes, bookmarks and findings
+(append-only versions, quotations checked against the record) and a timeline of every
+mapped timestamp value across sources, with what could not be placed listed rather than
+positioned.
+
+Not built yet: entities, communications review, triage, translation, reports, image
+analysis, other file formats, multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout
 

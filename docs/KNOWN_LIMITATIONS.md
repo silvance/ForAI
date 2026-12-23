@@ -355,6 +355,37 @@ Not shown by any of this: anything listed in the table above.
 * Notes are plain text. No formatting, no attachments, no export of notes or findings on
   their own yet (they are in the case archive); reports are Phase 3.
 
+## Timeline
+
+* **A position is only as good as the import.** The timeline orders values by the instant
+  computed at import. Where the zone was chosen by the examiner, a wrong choice moves
+  every value of that dataset by the same amount and the timeline cannot notice. Clock
+  error of the device that wrote a value is not modelled at all: two values from two
+  devices that look a minute apart may not be.
+* **The uncertainty carried into a period is zone and date only.** A value given to the
+  minute is treated as the start of that minute; a value with an assumed zone is treated
+  as exact. The 14-hours-earlier / 12-hours-later range for a value without a zone is
+  the range of UTC offsets in civil use, applied to every such value whatever its age
+  or origin.
+* A local time that is ambiguous at a clock change, or a date whose day and month could
+  be either way round, is **not placed**, although it has only two possible instants
+  (for a clock change both are in the record's parse warnings; for day and month order
+  only the fact is). It appears only under *Not placed*, not at either candidate
+  position.
+* Zero and sentinel values in an export ("1601-01-01", "0001-01-01", "9999-12-31") are
+  real timestamp values as far as the workbench can tell and are placed where they say.
+  They stretch the bar chart to years; select the bar of interest to zoom.
+* Counting is done per request by scanning the timestamp values in scope. On the
+  synthetic data this is immediate; it has **not been measured on a large case**, and
+  with several million values the summary (counts and bars) can be expected to take
+  seconds. The list itself is paged through an index and does not have this cost unless
+  a scope filter excludes most records.
+* The bar chart counts values, not records, and has no keyboard zoom other than moving
+  along the bars with the arrow keys and selecting one. There is no export of the
+  timeline and no free-text filter on it yet; search first and use the record's time,
+  or narrow by dataset, type and metadata.
+* The model has no part in the timeline. No narrative of events is generated here.
+
 ## Interface
 
 * English only. No accessibility audit has been carried out.
