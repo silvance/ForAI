@@ -1,0 +1,123 @@
+<#
+.SYNOPSIS
+    Runs the Windows scripts of an offline bundle the way an examiner would: install,
+    start, try to start a second copy, stop, start again, then the demonstration.
+    Used by .github/workflows/tests.yml; it can be run by hand on a Windows machine too:
+        pwsh .github\scripts\windows-install-check.ps1 -Bundle "C:\path to\offline-bundle"
+    Synthetic data and the scripted fake model only.
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Bundle,
+    [string]$Python = ""
+)
+$ErrorActionPreference = "Stop"
+$logs = Join-Path ([System.IO.Path]::GetTempPath()) ("forai-check-" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $logs | Out-Null
+$started = @()
+
+function Show-Logs {
+    Get-ChildItem -LiteralPath $logs | ForEach-Object {
+        Write-Host "----- $($_.Name)"
+        Get-Content -LiteralPath $_.FullName -ErrorAction SilentlyContinue | Write-Host
+    }
+}
+function Stop-Tree($process) {
+    if ($process -and -not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F | Out-Null }
+}
+function Fail($message) {
+    Write-Host "FAIL: $message" -ForegroundColor Red
+    Show-Logs
+    foreach ($p in $script:started) { Stop-Tree $p }
+    exit 1
+}
+function Wait-Health($port, $seconds, $process) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($process -and $process.HasExited) { return $false }
+        try {
+            $reply = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 3
+            if ($reply.status -eq "ok") { return $true }
+        } catch { Start-Sleep -Milliseconds 500 }
+    }
+    return $false
+}
+function Start-Logged($name, $file, $arguments, $directory) {
+    $process = Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $directory `
+        -RedirectStandardOutput (Join-Path $logs "$name.out.txt") `
+        -RedirectStandardError (Join-Path $logs "$name.err.txt") -PassThru -WindowStyle Hidden
+    $script:started += $process
+    return $process
+}
+
+if ($Python -eq "") { $Python = (Get-Command python).Source }
+$scripts = Join-Path $Bundle "scripts"
+
+Write-Host "== 1. install-offline.bat"
+$env:FORAI_NO_PAUSE = "1"
+& (Join-Path $scripts "install-offline.bat") -Python $Python
+if ($LASTEXITCODE -ne 0) { Fail "install-offline.bat ended with exit code $LASTEXITCODE" }
+if (-not (Test-Path -LiteralPath (Join-Path $Bundle ".venv\Scripts\python.exe"))) { Fail "no virtual environment was created" }
+if (-not (Test-Path -LiteralPath (Join-Path $Bundle "forai.toml"))) { Fail "forai.toml was not created" }
+
+Write-Host "== 2. install-offline.bat a second time (must reuse the environment)"
+& (Join-Path $scripts "install-offline.bat") -Python $Python
+if ($LASTEXITCODE -ne 0) { Fail "the second run of install-offline.bat ended with exit code $LASTEXITCODE" }
+
+Write-Host "== 3. start-forai.ps1"
+$first = Start-Logged "start-ps1" "powershell.exe" @(
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $scripts 'start-forai.ps1')`"", "-NoBrowser") $Bundle
+if (-not (Wait-Health 8765 120 $first)) { Fail "the workbench did not answer on 127.0.0.1:8765" }
+$page = Invoke-WebRequest -Uri "http://127.0.0.1:8765/" -UseBasicParsing
+if ($page.Content -notmatch 'id="root"') { Fail "the user interface was not served" }
+$headers = @{ "X-ForAI-Request" = "1" }
+Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:8765/api/settings/examiner" -Headers $headers `
+    -ContentType "application/json" -Body '{"name":"Check Examiner","examiner_id":"CHK-1","organization":"Lab"}' | Out-Null
+$case = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/cases" -Headers $headers `
+    -ContentType "application/json" -Body '{"case_number":"SYN-WIN-1","name":"Install check (synthetic)"}'
+if (-not $case.case_uuid) { Fail "a case could not be created" }
+if (-not (Test-Path -LiteralPath (Join-Path $Bundle "forai-data\registry.db"))) { Fail "the data directory is not where forai.toml says" }
+
+Write-Host "== 4. a second copy on the same data directory must refuse to start"
+$second = Start-Logged "second-bat" "cmd.exe" @("/c", "call `"$(Join-Path $scripts 'start-forai.bat')`" --no-browser < NUL") $Bundle
+if (-not $second.WaitForExit(90000)) { Fail "the second copy kept running" }
+if ($second.ExitCode -eq 0) { Fail "the second copy ended with exit code 0" }
+$said = (Get-Content -LiteralPath (Join-Path $logs "second-bat.out.txt"), (Join-Path $logs "second-bat.err.txt") -ErrorAction SilentlyContinue) -join "`n"
+if ($said -notmatch "already running on the data directory") { Fail "the second copy did not say that another one is running" }
+if (-not (Wait-Health 8765 10 $first)) { Fail "the first copy stopped answering after the second was refused" }
+
+Write-Host "== 5. stop it, then start-forai.bat (the lock of a stopped copy must not remain)"
+Stop-Tree $first
+$first.WaitForExit(30000) | Out-Null
+$third = Start-Logged "start-bat" "cmd.exe" @("/c", "call `"$(Join-Path $scripts 'start-forai.bat')`" --no-browser < NUL") $Bundle
+if (-not (Wait-Health 8765 120 $third)) { Fail "start-forai.bat did not bring the workbench up after the first copy was stopped" }
+$cases = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/cases"
+if (@($cases.cases | Where-Object { $_.case_number -eq "SYN-WIN-1" }).Count -ne 1) { Fail "the case created before the restart is not listed" }
+Stop-Tree $third
+$third.WaitForExit(30000) | Out-Null
+
+Write-Host "== 6. scripts\demo.py (synthetic data, scripted fake model)"
+$demoData = Join-Path (Split-Path -Parent $Bundle) "demo data"
+$demo = Start-Logged "demo" (Join-Path $Bundle ".venv\Scripts\python.exe") @(
+    "`"$(Join-Path $scripts 'demo.py')`"", "--port", "8799", "--data-dir", "`"$demoData`"", "--token-delay", "0") $Bundle
+$deadline = (Get-Date).AddSeconds(300)
+$ready = $false
+while ((Get-Date) -lt $deadline -and -not $demo.HasExited) {
+    $text = Get-Content -LiteralPath (Join-Path $logs "demo.out.txt") -Raw -ErrorAction SilentlyContinue
+    if ($text -and $text -match "DEMONSTRATION MODE") { $ready = $true; break }
+    Start-Sleep -Seconds 1
+}
+if (-not $ready) { Fail "the demonstration did not finish building its case" }
+$cases = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases"
+$uuid = $cases.cases[0].case_uuid
+$facets = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/facets"
+$verify = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/audit/verify"
+$jobs = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/jobs"
+Write-Host ("   records: {0}   verification ok: {1}   jobs: {2}" -f $facets.totals.artifacts, $verify.ok, (($jobs.jobs | ForEach-Object { "$($_.kind)=$($_.status)" }) -join ", "))
+if ($facets.totals.artifacts -lt 1) { Fail "the demonstration case holds no records" }
+if ($verify.ok -ne $true) { Fail "the demonstration case does not verify: $($verify | ConvertTo-Json -Depth 6 -Compress)" }
+$bad = @($jobs.jobs | Where-Object { $_.status -ne "complete" })
+if ($bad.Count) { Fail "jobs of the demonstration did not complete: $(($bad | ForEach-Object { "$($_.kind): $($_.status) $($_.error)" }) -join '; ')" }
+Stop-Tree $demo
+
+Write-Host "All Windows install checks passed."
+exit 0

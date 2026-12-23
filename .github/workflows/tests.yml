@@ -1,0 +1,80 @@
+# Runs the checks from AGENTS.md on Windows, the platform the workbench is meant for, and
+# on Linux, where it is developed. Synthetic data and the scripted fake model only.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the locked dependencies
+        run: python -m pip install --require-hashes -r requirements.lock.txt -r requirements-dev.lock.txt
+      - name: Tests
+        run: python -m pytest -q
+      - name: Lint
+        run: python -m ruff check . ../scripts
+
+  frontend:
+    name: frontend (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  windows-install:
+    name: offline bundle, install and start (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the user interface
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Build the offline bundle into a folder with a space in its name
+        shell: pwsh
+        run: python scripts/build_offline_bundle.py --target windows --python-version 3.12 --output "C:\ForAI Test\offline-bundle"
+      - name: Install from the bundle, start it, run the demonstration
+        shell: pwsh
+        run: ./.github/scripts/windows-install-check.ps1 -Bundle "C:\ForAI Test\offline-bundle"
