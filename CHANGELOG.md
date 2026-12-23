@@ -46,6 +46,26 @@ versioning once a first release is tagged.
   *Search for this text* hand-over to Search, a read-only view of a batch run record.
   New shared base for model tasks with a fixed reply structure
   (`forai/rag/structured.py`, task wording in `forai/rag/tasks.py`).
+* **Communications** (case schema 7). *Conversation profiles*: per dataset, the examiner
+  says which stored field holds the sender, the recipients (and what separates them), a
+  thread identifier, the message text and an attachment; append-only versions with their
+  hash in the audit log, covered by case verification; the workbench suggests from field
+  names and applies nothing unsaved. *Conversations*: built from the profile in a
+  resumable job - by thread identifier where the source has one, otherwise by the exact
+  set of participants, labelled as such; participants as written, nothing merged;
+  records in neither counted and listed. Every list states how many records in scope
+  belong to a profiled dataset, are in a conversation, or are in datasets without a
+  profile. *Conversation view*: messages in order of time by position, zone-less times
+  marked, messages without a usable time listed apart and never positioned.
+  *Summaries written by a model*: one recorded AI run of kind `conversation_summary`
+  over a stated stretch of messages; statements and topics carry references to
+  server-issued labels, unknown labels are dropped, statements without a reference and
+  quotations not found in the cited messages are marked; reviewed like any AI run. New
+  page **Communications** (`g m`), endpoints under `comms/`.
+* Synthetic data: `sms.csv`, text messages without a thread identifier - numbers as
+  participants in two spellings, a message to two recipients, one without a time, a
+  draft with neither sender nor recipient, and an instruction addressed to a
+  summarising model.
 * `scripts/smoke_ollama.py` has a **names task** check: the task as the workbench runs
   it, with a planted instruction in one record, judged by what the server-side checks
   keep. A reply that consists of reasoning only, cut off at the output limit (seen with a
@@ -55,6 +75,14 @@ versioning once a first release is tagged.
 * Synthetic data: `file_listing.csv`, a file listing with three local timestamps per
   file, an all-zero value, a year-1601 value and an evidence-marker look-alike in a file
   name.
+
+#### Changed
+
+* The review controls of an AI run are one shared component
+  (`frontend/src/components/ReviewControls.tsx`), used by AI Analysis and Communications.
+* `forai/rag/citations.py::check_quotes` is public: the verbatim check of quotations
+  against cited records, used by answers and by conversation summaries.
+* The navigation column is slightly wider (190 px) to fit the new entry.
 
 ### 0.1.0 — Phase 1: core workbench
 

@@ -150,6 +150,11 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
                       "DROP TABLE entity_model_passes", "DROP TABLE entity_extractor_state",
                       "DROP TABLE entity_mentions", "DROP TABLE entities"):  # added by migration 6
         conn.execute(statement)
+    for statement in ("DROP VIEW comm_profiles_current", "DROP TABLE comm_thread_participants",
+                      "DROP TABLE comm_message_participants", "DROP TABLE comm_messages",
+                      "DROP TABLE comm_threads", "DROP TABLE comm_participants",
+                      "DROP TABLE comm_dataset_state", "DROP TABLE comm_profiles"):  # added by migration 7
+        conn.execute(statement)
     conn.execute("PRAGMA user_version = 1")  # as schema version 1 left it
     conn.close()
 

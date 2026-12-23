@@ -163,6 +163,24 @@ def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def check_quotes(text: str, cited: dict[str, str]) -> dict[str, Any]:
+    """Quotations in ``text`` against the texts it cites (``label -> text``): which of those
+    long enough to check are found in none of them, and how many were too short to check."""
+    normalised = {label: _normalise(body) for label, body in cited.items()}
+    not_found: list[str] = []
+    checked = too_short = 0
+    for match in _QUOTE_RE.finditer(text):
+        quoted = _quote_text(match)
+        needle = _normalise(quoted).strip(" .,;:!?…\"'")
+        if len(needle) < _MIN_QUOTE:
+            too_short += len(needle) >= 2
+            continue
+        checked += 1
+        if not any(needle in body for body in normalised.values()):
+            not_found.append(quoted)
+    return {"checked": checked, "not_found": not_found, "too_short": too_short}
+
+
 def validate(text: str, passages: dict[str, str]) -> dict[str, Any]:
     """Classify each sentence of ``text`` against the supplied ``label -> passage`` map."""
     normalised = {label: _normalise(body) for label, body in passages.items()}

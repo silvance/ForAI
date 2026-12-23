@@ -17,6 +17,7 @@ Never place genuine evidence in this repository.
 | `malformed.csv` | deliberately damaged | inconsistent rows, an invalid UTF-8 byte, a NUL byte |
 | `file_listing.csv` | file listing, three local timestamps per file | several timestamps on one record, a bare date, an all-zero value, empty values, a year-1601 "zero" date, an evidence-marker look-alike in a file name, files changed minutes around a message in `messages.csv` |
 | `contacts.csv` | address book, local times without a zone | identifiers of the other files in other spellings (letter case, separators, with and without country code, one without any separator), a MAC address, an IPv6 address, a digest, a name in Cyrillic, an instruction addressed to a model with chat-template tokens |
+| `sms.csv` | text messages with UTC offsets, no thread identifier | conversations that can only be formed from the participants, numbers as participants in two spellings, a message to two recipients, a message without a time, a draft with neither sender nor recipient, an instruction addressed to a summarising model with chat-template tokens |
 
 The story: a logistics clerk ("Mara Voss") says by message that she is at *Pier 9* while
 the location export places the same phone at *Kestrel Street*; a delivery note says 22

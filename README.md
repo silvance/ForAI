@@ -55,9 +55,11 @@ Phase 2 is under way. Built so far: the examiner's notes, bookmarks and findings
 mapped timestamp value across sources, with what could not be placed listed rather than
 positioned; and entities - identifiers found in record text by fixed patterns, names
 suggested by a local model and marked as such, and identity groups that only the
-examiner makes.
+examiner makes; and communications - datasets read as conversations under a profile the
+examiner states, messages in order of time, and summaries by a local model that say
+which messages they were given and rest on.
 
-Not built yet: communications review, triage, translation, reports, image
+Not built yet: triage, translation, reports, image
 analysis, other file formats, multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout

@@ -45,6 +45,8 @@ FILES = {
                          "timestamps": {"timezone": "America/New_York"}},
     "contacts.csv": {"artifact_type": "contact", "timestamp_field": "Updated", "title_field": "Name",
                      "timestamps": {"timezone": "America/New_York"}},
+    "sms.csv": {"artifact_type": "text message", "timestamp_field": "Time", "actor_field": "Sender",
+                "recipients_field": "Recipients"},
 }
 
 
@@ -77,6 +79,17 @@ def seed(base: str, fake_url: str, data: Path) -> None:
         ok(c.post(f"/api/cases/{case}/index/embed"))
         wait(c, case)
         ok(c.post(f"/api/cases/{case}/entities/extract"))
+        wait(c, case)
+        # The demonstration examiner's conversation profiles: a chat export with thread
+        # identifiers and a text-message export without.
+        datasets = {d["name"]: d["id"] for d in ok(c.get(f"/api/cases/{case}/datasets"))["datasets"]}
+        ok(c.put(f"/api/cases/{case}/comms/datasets/{datasets['messages.csv']}/profile", json={
+            "expected_version": 0, "sender_field": "From", "recipients_field": "To",
+            "thread_field": "Thread", "body_field": "Body", "attachment_field": "Attachment"}))
+        wait(c, case)
+        ok(c.put(f"/api/cases/{case}/comms/datasets/{datasets['sms.csv']}/profile", json={
+            "expected_version": 0, "sender_field": "Sender", "recipients_field": "Recipients",
+            "recipients_separator": ";", "body_field": "Text"}))
         wait(c, case)
 
 

@@ -133,6 +133,31 @@ patterns have examined and the shapes they recognise; a scope built on it would 
 out records without saying so. The Entities page hands the text to keyword search, which
 reads every record.
 
+### D-18 How a dataset is read as communications is the examiner's record
+No importer and no heuristic decides that a field is a sender or a thread identifier. The
+examiner states it per dataset in a profile, which is versioned, hashed and verified like
+their other records; conversations are derived from it. *Why:* generic CSV and JSON
+exports carry no such meaning, guessing it would be an unproven claim about the source,
+and a wrong guess would silently regroup evidence. The suggestion from field names is
+shown as a suggestion and saved only by the examiner.
+
+### D-19 Participants are compared as written; grouping by participants is labelled
+A participant is the stored value (Unicode-normalised, whitespace collapsed). Two
+spellings are two participants, and identity groups are not applied. Messages without a
+thread identifier are grouped by their exact set of participants, and every view of such
+a conversation says that the source does not define it. *Why:* deciding that two values
+are one person is the examiner's conclusion, and a grouping that looks like the source's
+own would mislead. *Cost:* one correspondent under two spellings appears as two
+conversations.
+
+### D-20 A summary is an AI run, not a property of a conversation
+Summaries are found by the dataset, basis and thread key recorded with the run. *Why:*
+conversations are derived and rebuilt; a summary must not disappear with them, and it
+must stay tied to exactly the messages the model was given, which the run records.
+*Cost:* after a profile change that regroups messages, an earlier summary is shown with
+the conversation that now has the same key, while its record still lists the messages it
+was actually made from.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

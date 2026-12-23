@@ -83,6 +83,20 @@ Controls
   returned for, and the result is a suggestion marked as such. A record cannot make the
   model attach a name to another record unless that name stands there too, and cannot
   make it remove what patterns found.
+* The conversation summary is the one batch task whose output is free text, so the
+  server's checks bound it less: a steered model can write a false statement. What the
+  checks do guarantee is that a reference names a message that was really supplied, that
+  a statement without one is marked, that a quotation not found in the cited messages is
+  marked, and that the summary states exactly which messages the model was given. The
+  summary is displayed as text, labelled as generated, never used to order, filter or
+  hide messages, and stays unreviewed until the examiner decides. Seen with one small
+  real model: a message that told it how to summarise the conversation had its wording
+  repeated in a statement (see KNOWN_LIMITATIONS, "What was run against a real server").
+* Sender, recipient, thread and attachment values are record text. They reach a prompt
+  only through `guard.header_value` and the fence, reach SQL only as parameters, and
+  reach the interface as text nodes. A conversation profile holds field *names*, which
+  are length-limited, free of control characters and used only as keys into the stored
+  record - never in SQL text.
 
 Residual risk: a model can still be persuaded to produce a wrong or slanted summary. The
 heuristic detector is an aid, not a boundary, and will miss paraphrased or non-English

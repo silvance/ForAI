@@ -801,3 +801,180 @@ export interface IdentityView {
   item: IdentityGroup;
   history: IdentityGroup[];
 }
+
+// ---- Communications ---------------------------------------------------------------------
+
+export interface CommProfile {
+  dataset_id: number;
+  version: number;
+  status: "active" | "removed";
+  sender_field: string;
+  recipients_field: string;
+  recipients_separator: string;
+  thread_field: string;
+  body_field: string;
+  attachment_field: string;
+  reason: string;
+  created_at: string;
+  created_by_name: string;
+}
+
+export interface CommDatasetStatus {
+  dataset_id: number;
+  name: string;
+  withdrawn: boolean;
+  records: number;
+  profile: CommProfile | null;
+  built: "no_profile" | "to_clear" | "current" | "stale" | "not_built" | "incomplete";
+  messages: number;
+  threads: number;
+  without_thread: number;
+  cut_values: number;
+  unreadable: number;
+}
+
+export interface CommStatus {
+  datasets: CommDatasetStatus[];
+  deriver_version: string;
+  needs_build: boolean;
+}
+
+export interface CommDatasetFields {
+  dataset_id: number;
+  name: string;
+  sampled: number;
+  fields: { name: string; records: number; example: string }[];
+  suggestion: Record<string, string>;
+  profile: CommProfile | null;
+  history: CommProfile[];
+}
+
+export interface CommCoverage {
+  records_in_scope: number;
+  messages: number;
+  in_conversations: number;
+  not_in_a_conversation: number;
+  datasets_without_profile: { dataset_id: number; name: string; records: number }[];
+  not_built: number;
+  statement: string;
+}
+
+export type CommBasis = "thread_field" | "participants";
+
+export interface CommThreadRow {
+  id: number;
+  dataset_id: number;
+  dataset: string;
+  basis: CommBasis;
+  basis_label: string;
+  label: string;
+  messages: number;
+  messages_total: number;
+  undated: number;
+  first_utc: string | null;
+  last_utc: string | null;
+  attachments: number;
+  participants: string[];
+  participant_count: number;
+}
+
+export interface CommThreadList {
+  items: CommThreadRow[];
+  total: number;
+  next_offset: number | null;
+  coverage: CommCoverage;
+}
+
+export interface CommRef {
+  label: string;
+  artifact_id: number;
+  position: number | null;
+}
+
+export interface CommStatement {
+  text: string;
+  labels: string[];
+  status: "referenced" | "unreferenced" | "quote_not_found";
+  unverified_quotes?: string[];
+  refs: CommRef[];
+}
+
+export interface CommTopic {
+  topic: string;
+  labels: string[];
+  status: "referenced" | "unreferenced";
+  refs: CommRef[];
+}
+
+export interface CommSummary {
+  run_id: number;
+  status: "completed" | "cancelled" | "failed";
+  started_at: string;
+  finished_at: string;
+  model: string;
+  examiner_name: string;
+  template_version: string;
+  error: string;
+  first_position: number | null;
+  last_position: number | null;
+  total_dated: number | null;
+  coverage_statement: string;
+  unusable: string;
+  statements: CommStatement[];
+  topics: CommTopic[];
+  dropped: Record<string, number>;
+  summary: Record<string, number>;
+  method: string;
+  warnings: string[];
+  review: Review;
+}
+
+export interface CommThread {
+  id: number;
+  dataset_id: number;
+  dataset: string;
+  withdrawn: boolean;
+  basis: CommBasis;
+  basis_label: string;
+  label: string;
+  messages: number;
+  dated: number;
+  undated: number;
+  first_utc: string | null;
+  last_utc: string | null;
+  attachments: number;
+  zone_unknown: number;
+  participants: { name: string; sent: number; received: number }[];
+  profile: CommProfile | null;
+  statement: string;
+  stale: boolean;
+  summaries: CommSummary[];
+}
+
+export interface CommMessage {
+  position: number;
+  artifact_id: number;
+  ts_utc: string | null;
+  ts_original: string | null;
+  ts_status: TsStatus;
+  ts_precision: string | null;
+  artifact_type: string;
+  source_locator: string;
+  duplicate_of: number | null;
+  injection_flags: string[];
+  sender: string;
+  recipients: string[];
+  text: string;
+  text_truncated: boolean;
+  text_from: "field" | "record";
+  attachment: string;
+  has_attachment: boolean;
+}
+
+export interface CommMessagePage {
+  thread_id: number;
+  undated: boolean;
+  items: CommMessage[];
+  next_position: number | null;
+  body_field: string;
+}

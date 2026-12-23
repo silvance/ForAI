@@ -17,6 +17,7 @@ import { AnswerView, Legend, ReviewLabel } from "../components/AnswerView";
 import { Empty, ErrorNote, Note, StatusBadge, TsBadge } from "../components/common";
 import { Icon } from "../components/Icon";
 import { Panes } from "../components/Panes";
+import { ReviewControls } from "../components/ReviewControls";
 import { ScopeFilters } from "../components/ScopeFilters";
 import { SourceViewer } from "../components/SourceViewer";
 import { findingDraftFromRun, type Draft } from "../lib/annotations";
@@ -113,70 +114,6 @@ export function runWarnings(run: RunDetail, fromStream?: string[]): string[] {
     out.push(`${unsupported} statement(s) have no valid source reference.`);
   }
   return out;
-}
-
-const REVIEW_CHOICES: { status: ReviewStatus; label: string; icon: string }[] = [
-  { status: "confirmed", label: "Confirm", icon: "check" },
-  { status: "needs_followup", label: "Needs follow-up", icon: "flag" },
-  { status: "rejected", label: "Reject", icon: "x" },
-];
-
-function ReviewControls({
-  run,
-  disabled,
-  onReview,
-}: {
-  run: RunDetail;
-  disabled: boolean;
-  onReview: (status: ReviewStatus, note: string) => Promise<void>;
-}) {
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const review = run.review;
-  const submit = async (status: ReviewStatus) => {
-    setBusy(true);
-    try {
-      await onReview(status, note.trim());
-      setNote("");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="stack" style={{ gap: 6 }}>
-      {review.status !== "unreviewed" ? (
-        <div className="muted">
-          Review: <strong>{review.status.replace("_", " ")}</strong> by {review.reviewer_name} ({review.reviewer_id}) at{" "}
-          {formatUtcSeconds(review.reviewed_at)}
-          {review.note ? <> — “{review.note}”</> : null}
-        </div>
-      ) : null}
-      <div className="row wrap" role="group" aria-label={`Examiner review of run ${run.id}`}>
-        <label className="sr-only" htmlFor={`review-note-${run.id}`}>
-          Review note
-        </label>
-        <input
-          id={`review-note-${run.id}`}
-          type="text"
-          placeholder="Review note (recorded in the audit log)"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          style={{ flex: 1, minWidth: 180 }}
-          disabled={disabled}
-        />
-        {REVIEW_CHOICES.map((choice) => (
-          <button
-            key={choice.status}
-            className={`btn small${review.status === choice.status ? " active" : ""}`}
-            disabled={disabled || busy}
-            onClick={() => void submit(choice.status)}
-          >
-            <Icon name={choice.icon} /> {choice.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 function RunCard({

@@ -42,7 +42,7 @@ the tests pass.
 9. **Everything that matters is audited.** State changes and every AI run go through
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
    `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources`, `ai_run_reviews`,
-   `annotations`, `annotation_links` and `identity_groups` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   `annotations`, `annotation_links`, `identity_groups` and `comm_profiles` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
    list it under `covers` / `does_not_cover` there.
@@ -70,6 +70,8 @@ backend/forai/
   timeline.py               every placed timestamp value in order; what is not placed, counted and listed
   entities/                 identifiers found by patterns (derived), names suggested by a model
                             (recorded runs), the examiner's identity groups (versions)
+  comms/                    conversation profiles (the examiner's, versions), conversations
+                            built from them (derived), summaries by a model (recorded runs)
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic
@@ -137,7 +139,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   of the reply against the record text before anything is stored. Derived results say
   how many records they rest on; anything the model produced is marked as such in the UI.
 * Bump `EXTRACTOR_VERSION` in `forai/entities/extract.py` when the patterns' output for
-  the same text would change.
+  the same text would change, and `DERIVER_VERSION` in `forai/comms/derive.py` when the
+  conversations built from the same records and profile would change.
+* What a field of a source *means* (sender, thread identifier) is never guessed and
+  applied: it is the examiner's saved statement, and a suggestion is shown as one.
 * Importer output must be deterministic; bump the importer's `version` when output for
   the same input would change. See `docs/IMPORTER_DEVELOPMENT.md`.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.

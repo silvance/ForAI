@@ -74,10 +74,21 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `entity_extractor_state` | single row: extractor version, the highest record id examined, how many records hit the per-record limit | updatable |
 | `entity_model_passes` | records a model has answered for when asked for names, with the run and how much of the record's text it was shown | derived, **not** protected |
 | `identity_groups` | the examiner's groups of identifiers: one row per **version** of a group, members as (kind, value) pairs | append-only (triggers) |
+| `comm_profiles` | the examiner's conversation profile of a dataset: one row per **version** (`status` active or removed, the field names for sender, recipients, separator, thread identifier, message text and attachment, reason, content hash) | append-only (triggers) |
+| `comm_dataset_state` | per dataset: the profile version and deriver version the conversations were built with, the last record read, whether the pass is complete, counts of values cut short and records that could not be read | updatable; derived |
+| `comm_participants` | one row per participant value as written (NFC, whitespace collapsed) | derived, **not** protected |
+| `comm_threads` | one row per conversation: dataset, `basis` (`thread_field` or `participants`), key and label | derived, **not** protected |
+| `comm_messages` | which record is a message of which conversation (or of none), its sender, whether an attachment is noted | derived, **not** protected: deleted and rebuilt when the profile or the deriver version changes |
+| `comm_message_participants`, `comm_thread_participants` | sender and recipients of each message; participants of each conversation | derived, **not** protected |
 | `audit_log` | hash-chained case audit log | append-only (triggers) |
 
-`annotations_current` and `identity_groups_current` are views: the highest version of
-every item.
+`annotations_current`, `identity_groups_current` and `comm_profiles_current` are views:
+the highest version of every item.
+
+Schema 7 (migration `0007_communications.sql`) added the `comm_*` tables. A model's
+summary of a conversation has no table: it is an `ai_runs` row of kind
+`conversation_summary` whose retrieval record names the dataset, the basis and the
+thread key.
 
 ### `annotations`
 
@@ -144,13 +155,16 @@ stored carry a hash of what was stored, and verification recomputes it from the 
   and that no version of an item is missing;
 * every `identity_groups` row against its own `content_sha256` and against the hash in
   its `identity.saved` entry, and that no version of a group is missing;
+* every `comm_profiles` row against its own `content_sha256` and against the hash in its
+  `comms.profile.saved` entry, and that no version of a profile is missing;
 * the schema (tables, indexes, triggers) against the one this software creates for the
   database's version.
 
 The result lists what was covered (`covers`), what verification does not look at
 (`does_not_cover`: source files on disk, the full-text and vector indexes, the list of
-identifiers found in records (`entities`, `entity_mentions`), case details,
-evidence item descriptions, conversations, job history, and replacement of the whole
+identifiers found in records (`entities`, `entity_mentions`), the conversations built
+from profiles (`comm_threads`, `comm_messages`, `comm_participants`), case details,
+evidence item descriptions, the grouping of AI questions, job history, and replacement of the whole
 database together with its log) and what could not be checked this time (`not_checked`,
 for example a dataset whose import is unfinished or was written before content hashes
 were recorded).

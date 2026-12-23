@@ -76,9 +76,31 @@ def names_reply(messages: list[dict[str, Any]]) -> str:
     return json.dumps({"records": records})
 
 
+def summary_reply(messages: list[dict[str, Any]]) -> str:
+    """Scripted stand-in for the conversation summary: one statement per message that
+    repeats its first words as a quotation, one statement with no reference, one with a
+    reference that was never issued, and one topic. Not a summary - a demonstration of how
+    statements and their checks are shown."""
+    statements = []
+    labels = []
+    for _, label, inner in _RECORD.findall(messages[-1]["content"]):
+        lines = [line[2:] for line in inner.split("\n")]
+        sender = next((part[6:] for part in lines[0].split(" | ") if part.startswith("From: ")), "someone")
+        words = " ".join(" ".join(lines[2:]).split()[:6])
+        statements.append({"text": f'{sender} wrote "{words}".', "labels": [label]})
+        labels.append(label)
+    statements = statements[:12]
+    statements.append({"text": "Interpretation: this statement names no message.", "labels": []})
+    statements.append({"text": "This statement cites a message that was not supplied.", "labels": ["S999"]})
+    return json.dumps({"statements": statements,
+                       "topics": [{"topic": "scripted topic", "labels": labels[:3]}]})
+
+
 def default_reply(messages: list[dict[str, Any]]) -> str:
     if "extraction step" in messages[0]["content"] and "names of people" in messages[0]["content"]:
         return names_reply(messages)
+    if "summarising step" in messages[0]["content"]:
+        return summary_reply(messages)
     labels = _LABEL.findall(messages[-1]["content"])
     if not labels:
         return "No records were supplied, so the question cannot be answered from the evidence."

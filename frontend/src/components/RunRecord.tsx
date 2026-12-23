@@ -19,7 +19,9 @@ const DROPPED_LABEL: Record<string, string> = {
   not_in_record: "not found in the record's text",
   not_a_name: "not a name (too short, too long, no letters, or with control characters)",
   unknown_kind: "of a kind that does not exist",
-  over_limit: "beyond the number kept per record",
+  over_limit: "beyond the number kept",
+  empty: "empty",
+  too_long: "longer than is kept",
 };
 
 export function RunRecord({ caseUuid, runId, onClose }: { caseUuid: string; runId: number; onClose: () => void }) {

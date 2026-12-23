@@ -342,7 +342,78 @@ audit log. The group view counts the records that mention at least one of its id
 A group may also hold an identifier that the patterns have not found; it is shown as "not
 found".
 
-## 12. Audit log
+## 12. Communications
+
+**Communications** (`g m`) reads the records of a dataset as messages and shows them as
+conversations, in order of time. Nothing is treated as a message until you have said how
+a dataset is to be read.
+
+### Conversation profiles
+
+Open **Profiles…**, choose a dataset and say which of its fields holds the sender, the
+recipients, a thread identifier, the message text and an attachment. The field names
+offered are those seen in the first 500 records, each with an example value. A first
+selection is suggested from the field names alone and is marked as a suggestion: check it
+against the examples before saving. At least one of sender, recipients and thread
+identifier is needed. If several recipients stand in one field, say what separates them
+(a name that contains the separator would be split).
+
+The profile is your statement about the dataset. It is kept in versions with its hash in
+the audit log; removing it needs a reason. The conversations are computed from it and are
+rebuilt when it changes (*Build conversations* appears whenever they are out of date).
+
+### What a conversation is
+
+* Messages with the **same thread identifier** in the same dataset form one conversation
+  (badge *Thread identifier*).
+* A message without a thread identifier is grouped with the messages of that dataset
+  that have **the same set of participants** (badge *Same participants*). The source does
+  not say that these are one conversation; they may be several, and the view says so.
+* A record with neither is in no conversation. Such records are counted in the note
+  above the list and can be listed from there.
+* Conversations never span datasets, and participants are compared **exactly as
+  written**: `+1-555-0101` and `+15550101` are two participants, as are two spellings of
+  a name. Nothing is merged. (Identity groups on the Entities page are your own record
+  and are not applied here.)
+
+The note above the list always says how many records in scope belong to a profiled
+dataset, how many of them are in a conversation, and how many records are in datasets
+without a profile and therefore do not appear at all. Filters on the left: conversation
+name, what holds the conversation together, participants (all chosen must take part),
+and the usual scope filters. With a period or filter set, the *Messages* column shows
+"2 of 16": the messages in scope of the whole conversation.
+
+### Reading a conversation
+
+Messages that have a usable time are shown in order of that time, numbered `#1`, `#2`…
+A message whose time has no zone is placed as if it were UTC and is marked; its real
+position may differ by hours. **Messages without a usable time are listed separately**,
+in the order of the source, with the value as written: where they belong is not known and
+they are not given a position. Each message shows sender, recipients, the text of the
+field you named (or the whole record if you named none), an attachment note, duplicate and
+instruction-like-text marks, and `ART-n`, which opens the source record.
+
+### Summaries written by a model
+
+**Summarise with the model…** gives the configured local model the messages of the
+conversation in order of time, from a position you choose, as many as fit its context
+window (at most 200; of a long message the first 2,000 characters). The request and reply
+are recorded as an AI run. What comes back is shown as *AI-generated — requires examiner
+review*, with:
+
+* a sentence saying exactly which messages the model was given (for example "messages 1
+  to 9 of 14") and what it was not given - including every message without a usable time;
+* each statement with the messages it names as its basis (`#4` jumps to that message).
+  A statement that names none is marked *No message cited*; a statement that quotes
+  something not found in the messages it names is marked *Quotation not in the cited
+  messages*. References to messages the model was never given are dropped and counted;
+* topics the model named, with their messages.
+
+**A reference shows that the model pointed at a message it was given, not that the message
+supports the statement.** Read the messages. Record your decision with *Confirm*, *Needs
+follow-up* or *Reject*; a longer conversation is summarised in stretches, each its own run.
+
+## 13. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -355,19 +426,20 @@ passage list to see it as imported.
 * Entries are chained by hash; they cannot be edited or removed through the application.
 * **Verify log and records** rechecks the chain, every AI run record, every stored
   record against the hash logged when its import finished, every version of your notes,
-  bookmarks and findings, and the database structure.
+  bookmarks, findings, identity groups and conversation profiles, and the database
+  structure.
   The result lists what was covered and what was not.
 * **Export (JSONL)** downloads the log as JSON Lines with the verification result.
 * The head hash is shown at the top. **Record it in your case notes** (or keep the
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 13. Keyboard shortcuts
+## 14. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `i` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, AI Analysis, Notes, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `i` `y` `m` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, AI Analysis, Notes, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -375,7 +447,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 14. If something goes wrong
+## 15. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

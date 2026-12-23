@@ -46,7 +46,11 @@ how to meet them.
 | 5 | Triage | `triage`, `api/triage`, Triage page | examiner-defined criteria, structured model output per record, review queue, overrides, nothing excluded |
 | 6 | Translation | `translation/`, `api/translation`, in the record view and a queue | script and language detection, provider interface, single and batch translation, corrections with history, bilingual export |
 
-Status: packages 1, 2 and 3 are done. Package 2 needed no migration: the timeline reads
+Status: packages 1, 2, 3 and 4 are done. Package 4 added decisions D-18 to D-20; what a
+"participant" is was deliberately left at "the value as written" (no use of identity
+groups), which is recorded as a limitation.
+
+Earlier: packages 1, 2 and 3. Package 2 needed no migration: the timeline reads
 `artifact_timestamps` as written at import. Package 3 brought the shared base for model
 tasks with a fixed reply structure (`forai/rag/structured.py`, `forai/rag/tasks.py`),
 which packages 4 to 6 build on, and decisions D-15 to D-17.

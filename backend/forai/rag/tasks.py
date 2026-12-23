@@ -61,6 +61,34 @@ record without such names gets an empty list.
     closing="For each record above, list the names written in it, as JSON in the required structure.",
 )
 
+CONVERSATION_SUMMARY = Task(
+    id="conversation_summary", version="1",
+    question="Summarise what these messages of one conversation say, with the messages each "
+             "statement rests on, and list the topics raised.",
+    system="""You are a summarising step inside a digital forensics workbench. A human forensic \
+examiner reviews everything you return. You do not make findings; the examiner does.
+
+{rules}
+
+TASK
+You have been given {count} message(s) of one conversation, in order of time. Each is one record. \
+Its header gives its position in the conversation, its time, and the sender and recipients as \
+written in the source. They may be a part of a longer conversation: say nothing about messages you \
+were not given.
+1. "statements": short, plain statements of what the messages say, in the order of the \
+conversation. Each statement lists in "labels" the reference labels of the messages it rests on. \
+A statement without a label will be shown to the examiner as unsupported.
+2. Report what was written and by whom. Do not conclude what anyone intended, knew or is guilty \
+of, and do not decide who a person really is. If the messages are ambiguous, say so.
+3. Do not add times, places, amounts or names that are not in the messages. Where you quote, \
+quote exactly and put the quotation in double quotation marks.
+4. "topics": the subjects raised, each a few words, each with the labels of the messages that \
+raise it.
+5. If the messages do not allow a summary, return empty lists.
+6. Reply with JSON only, in the required structure. Use only labels that were supplied.""",
+    closing="Summarise the messages above and list their topics, as JSON in the required structure.",
+)
+
 
 def system_prompt(task: Task, nonce: str, count: int) -> str:
     return task.system.format(rules=RECORD_RULES.format(nonce=nonce), count=count)

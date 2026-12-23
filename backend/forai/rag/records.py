@@ -75,6 +75,9 @@ def _review(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     return {k: row[k] for k in ("status", "note", "reviewer_name", "reviewer_id", "reviewed_at")}
 
 
+current_review = _review
+
+
 def list_runs(conn: sqlite3.Connection, *, conversation_id: int | None = None, limit: int = 100,
               before_id: int | None = None) -> list[dict[str, Any]]:
     cond, params = ["1=1"], []

@@ -364,7 +364,43 @@ context window), a token budget for records, one call with a JSON schema, and a 
 record whatever the outcome. Task wording lives in `tasks.py` with an id and a version
 per task.
 
-### 3.11 User interface
+### 3.11 Communications
+
+The same three standings as Entities, in `forai/comms/`:
+
+* **Conversation profile** (`profiles.py`, `comm_profiles`). The examiner's statement of
+  how one dataset is to be read: which stored field is the sender, the recipients (and
+  their separator), a thread identifier, the message text, an attachment. Append-only
+  versions under triggers, content hash in the `comms.profile.saved` audit entry,
+  recomputed by case verification. The workbench suggests fields from their names and
+  applies nothing until a profile is saved.
+* **Conversations** (`derive.py`; `comm_threads`, `comm_messages`, `comm_participants`
+  and their link tables). Derived, rebuildable, outside verification (D-15). A resumable
+  job reads each record's stored original (`artifacts.original_json`) under the current
+  profile. A thread is keyed by `(dataset, basis, key)`: basis `thread_field` with the
+  identifier as written, or basis `participants` with the sorted set of participant
+  values. Participant values are NFC-normalised and whitespace-collapsed, nothing else:
+  no case folding, no matching of spellings. `comm_dataset_state` records profile version,
+  `DERIVER_VERSION` and the last record read, so every response can say whether what it
+  shows is current, and a changed profile or deriver clears and rebuilds that dataset.
+* **Reading** (`service.py`). Conversations are listed under the ordinary search scope,
+  with a coverage statement (records in scope / in profiled datasets / in a conversation
+  / in datasets without a profile). Inside a conversation, messages with a usable time
+  are ordered by `(ts_utc, id)` and numbered by position; messages without one are a
+  separate list in source order and never get a position.
+* **Summary** (`summary.py`). One request through `forai/rag/structured.py` with the task
+  `conversation_summary`: dated messages from a chosen position, as many as the budget
+  allows, each fenced under a server-issued label with a header (position, time and its
+  status, sender, recipients) built with `guard.header_value`. The reply is JSON
+  (`statements` and `topics`, each with labels). The server keeps a label only if it was
+  issued for this request, marks a statement without one as unreferenced, and checks
+  quotations of eight or more characters against the cited messages
+  (`citations.check_quotes`). The run is stored whatever the outcome; summaries are not
+  a table of their own but AI runs of kind `conversation_summary`, found again by
+  dataset, basis and thread key in the run's retrieval record, so they survive a rebuild
+  of the derived tables and are covered by verification like every run.
+
+### 3.12 User interface
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or

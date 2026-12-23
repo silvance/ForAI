@@ -298,7 +298,7 @@ input[type="checkbox"] {
 
 .app {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-columns: 190px minmax(0, 1fr);
   grid-template-rows: 38px minmax(0, 1fr) 24px;
   grid-template-areas: "nav top" "nav main" "status status";
   height: 100%;
@@ -1536,4 +1536,107 @@ button.ent-group {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
+}
+
+/* ---- Communications ---- */
+.com-messages {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+}
+.com-message {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+}
+.com-message.focused {
+  border-left-color: var(--accent);
+  background: var(--accent-bg);
+}
+.com-message-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.com-from {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.com-meta {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-shrink: 0;
+}
+.com-pos {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  min-width: 30px;
+}
+.com-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 3px 0 2px 38px;
+}
+.com-flags {
+  gap: 6px;
+  margin-left: 38px;
+}
+.com-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+.com-summaries > h3,
+.ent-detail > h3 {
+  margin: 12px 0 4px;
+  font-size: 12.5px;
+}
+.com-summary {
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--ai, var(--border-strong));
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.com-cover {
+  color: var(--text-2);
+}
+.com-statements,
+.com-topics > ul {
+  margin: 0;
+  padding-left: 22px;
+}
+.com-statements > li,
+.com-topics li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.com-ref {
+  margin-right: 4px;
+}
+.com-form-title {
+  margin: 0;
+  font-size: 14px;
+}
+.com-profile-form th {
+  width: 46%;
+  font-weight: 600;
+  color: var(--text);
+  background: none;
+}
+.com-profile-form select {
+  width: 100%;
+}
+.com-example {
+  overflow-wrap: anywhere;
+}
+.com-remove > input {
+  flex: 1;
+  min-width: 200px;
 }
