@@ -7,8 +7,10 @@
 Synthetic chat messages (samples/synthetic/generate.py) are imported through the
 application itself - upload, preview, import job, a search, case verification - and the
 records per second are printed. Two things the import leans on are timed by themselves
-first: flushing written data to the disk, and plain SQLite inserts. That shows whether a
-slow import is the disk or the workbench.
+first: flushing written data to the disk, plain SQLite inserts, and opening a database
+that is being written to. The import itself is run twice, once left alone and once with
+its progress asked for ten times a second. Together that shows whether a slow import is
+the disk, the workbench, or the watching.
 
 No model and no network are involved, and no existing case is touched: everything is
 written to a new folder inside --data-dir (default: the system's temporary folder) and
@@ -31,6 +33,7 @@ import sqlite3
 import statistics
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -85,6 +88,55 @@ def sqlite_alone(folder: Path, rows: int = 20_000) -> float:
     return elapsed
 
 
+def sqlite_opening(folder: Path, repeats: int = 40) -> tuple[float, float, float, float]:
+    """Milliseconds to open a database, read one value and close it again: median and
+    slowest while nothing else uses the file, then while another connection keeps writing
+    to it. Every request of the workbench opens the case database this way."""
+    path = folder / "sqlite-open.db"
+    writer = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
+    writer.execute("PRAGMA journal_mode = WAL")
+    writer.execute("PRAGMA synchronous = NORMAL")
+    writer.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT)")
+    payload = [("routine entry number", "x" * 200)] * 1000
+
+    def write_once() -> None:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.executemany("INSERT INTO t (a, b) VALUES (?, ?)", payload)
+        writer.execute("COMMIT")
+
+    def opens() -> list[float]:
+        times = []
+        for _ in range(repeats):
+            started = time.perf_counter()
+            conn = sqlite3.connect(str(path), isolation_level=None, timeout=30.0)
+            conn.execute("SELECT id FROM t LIMIT 1").fetchone()
+            conn.close()
+            times.append((time.perf_counter() - started) * 1000)
+            time.sleep(0.01)
+        return times
+
+    for _ in range(20):
+        write_once()
+    idle = opens()
+    stop = threading.Event()
+
+    def keep_writing() -> None:
+        while not stop.is_set():
+            write_once()
+
+    thread = threading.Thread(target=keep_writing, daemon=True)
+    thread.start()
+    try:
+        busy = opens()
+    finally:
+        stop.set()
+        thread.join()
+        writer.close()
+    for leftover in folder.glob("sqlite-open.db*"):
+        leftover.unlink()
+    return statistics.median(idle), max(idle), statistics.median(busy), max(busy)
+
+
 def rate(count: int, seconds: float) -> str:
     return f"{count / seconds:,.0f}" if seconds > 0 else "n/a"
 
@@ -113,6 +165,11 @@ def main() -> int:
               f" slowest {slowest:.1f} ms)")
         alone = sqlite_alone(work)
         print(f"  SQLite:    20,000 plain rows in {alone:.2f} s ({rate(20_000, alone)} rows/s)")
+        idle, idle_slowest, busy, busy_slowest = sqlite_opening(work)
+        print(f"  opening:   a database opened, read and closed in {idle:.1f} ms (median of 40; slowest"
+              f" {idle_slowest:.1f} ms);")
+        print(f"             while another connection writes to it: {busy:.1f} ms (slowest"
+              f" {busy_slowest:.1f} ms)")
 
         samples = work / "_synthetic"
         generate(samples, args.rows)
@@ -132,33 +189,46 @@ def main() -> int:
 
             ok(c.put("/api/settings/examiner",
                      json={"name": "Measurement", "examiner_id": "MEASURE", "organization": ""}))
-            case = ok(c.post("/api/cases", json={"case_number": "MEASURE-1",
-                                                 "name": "Import measurement (synthetic)"}))["case_uuid"]
-            base = f"/api/cases/{case}"
+
+            def run_import(number: str, every: float) -> tuple[str, int, float, list[float]]:
+                """One case, one import; the job list is asked for every ``every`` seconds,
+                as a page showing the progress does."""
+                case = ok(c.post("/api/cases", json={"case_number": number,
+                                                     "name": "Import measurement (synthetic)"}))["case_uuid"]
+                base = f"/api/cases/{case}"
+                stored = ok(c.post(f"{base}/sources/upload", params={"filename": "messages.csv"},
+                                   content=content))
+                preview = ok(c.post(f"{base}/sources/{stored['id']}/preview", json={"options": {}}))
+                started = time.perf_counter()
+                ok(c.post(f"{base}/sources/{stored['id']}/ingest", json={
+                    "importer": preview["importer"]["name"], "options": preview["options"],
+                    "mapping": {**preview["suggested_mapping"], **MAPPING}, "name": "messages.csv"}))
+                asked: list[float] = []
+                while True:
+                    before = time.perf_counter()
+                    jobs = ok(c.get(f"{base}/jobs"))["jobs"]
+                    asked.append((time.perf_counter() - before) * 1000)
+                    ingest = next(job for job in jobs if job["kind"] == "ingest")
+                    if ingest["status"] not in ("queued", "running"):
+                        break
+                    time.sleep(every)
+                elapsed = time.perf_counter() - started
+                if ingest["status"] != "complete":
+                    raise SystemExit(f"the import ended as {ingest['status']}: {ingest['error']}")
+                return base, ok(c.get(f"{base}/facets"))["totals"]["artifacts"], elapsed, asked
 
             started = time.perf_counter()
-            stored = ok(c.post(f"{base}/sources/upload", params={"filename": "messages.csv"},
-                               content=content))
-            upload = time.perf_counter() - started
-            print(f"  upload:    {len(content) / 1048576:.1f} MiB stored and hashed in {upload:.2f} s")
-
-            preview = ok(c.post(f"{base}/sources/{stored['id']}/preview", json={"options": {}}))
-            started = time.perf_counter()
-            ok(c.post(f"{base}/sources/{stored['id']}/ingest", json={
-                "importer": preview["importer"]["name"], "options": preview["options"],
-                "mapping": {**preview["suggested_mapping"], **MAPPING}, "name": "messages.csv"}))
-            while True:
-                jobs = ok(c.get(f"{base}/jobs"))["jobs"]
-                ingest = next(job for job in jobs if job["kind"] == "ingest")
-                if ingest["status"] not in ("queued", "running"):
-                    break
-                time.sleep(0.05)
-            elapsed = time.perf_counter() - started
-            if ingest["status"] != "complete":
-                raise SystemExit(f"the import ended as {ingest['status']}: {ingest['error']}")
-            records = ok(c.get(f"{base}/facets"))["totals"]["artifacts"]
-            print(f"  import:    {records:,} records in {elapsed:.1f} s"
-                  f" ({rate(records, elapsed)} records/s)")
+            base, records, elapsed, asked = run_import("MEASURE-1", 2.0)
+            print(f"  import:    {records:,} records in {elapsed:.1f} s ({rate(records, elapsed)} records/s),"
+                  f" progress asked for every 2 s")
+            if profile is not None:
+                # From here on the profile would only blur: it is one import's.
+                app.state.forai.jobs.register("ingest", run_ingest)
+            _, records_b, elapsed_b, asked = run_import("MEASURE-2", 0.1)
+            print(f"             {records_b:,} records in {elapsed_b:.1f} s ({rate(records_b, elapsed_b)}"
+                  f" records/s), progress asked for 10 times a second:")
+            print(f"             {len(asked)} answers, each after {statistics.median(asked):.0f} ms (median;"
+                  f" slowest {max(asked):.0f} ms)")
 
             started = time.perf_counter()
             hits = ok(c.post(f"{base}/search", json={"query": "pallets"}))["hits"]

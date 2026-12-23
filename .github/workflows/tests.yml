@@ -42,6 +42,13 @@ jobs:
       - name: Import speed on this machine, and where the time goes
         if: always()
         run: python ../scripts/measure_import.py --rows 30000 --profile
+      - name: Whether a virus scanner watches files on this machine
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { Get-MpComputerStatus | Format-List AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled }
+          catch { "Get-MpComputerStatus is not available: $_" }
+          try { (Get-MpPreference).ExclusionPath } catch { "no exclusion list: $_" }
 
   frontend:
     name: frontend (windows-latest)
