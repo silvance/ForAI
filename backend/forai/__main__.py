@@ -13,6 +13,7 @@ import uvicorn
 
 from forai import __version__
 from forai.config import load_config
+from forai.instance import AlreadyRunning, InstanceLock
 from forai.main import create_app, frontend_available
 
 
@@ -30,6 +31,16 @@ def main() -> None:
             "Listening on %s. This build has no authentication; anything that can reach this "
             "address can read and change case data. Use 127.0.0.1 unless the network is isolated "
             "and access-controlled.", config.host)
+    # A second copy on the same data directory - the launch script started twice - is
+    # refused when the application starts (forai/main.py); asked here first, so that the
+    # examiner gets one sentence instead of a start-up traceback that ends with it.
+    probe = InstanceLock(config.data_dir / "forai.lock")
+    try:
+        probe.acquire()
+    except AlreadyRunning as exc:
+        print(f"ForAI Workbench was not started. {exc}", file=sys.stderr)
+        sys.exit(3)
+    probe.release()
     app = create_app(config)
     url = f"http://{'127.0.0.1' if config.host in ('0.0.0.0', '::') else config.host}:{config.port}/"  # noqa: S104
     print(f"ForAI Workbench {__version__}\n  data directory: {config.data_dir}\n  address: {url}")

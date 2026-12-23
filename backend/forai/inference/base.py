@@ -107,6 +107,13 @@ def classify_error_text(text: str, status: int | None) -> str:
 
 
 def map_transport_error(exc: Exception) -> InferenceError:
+    # No answer to the connection attempt is a server that cannot be reached, not a slow
+    # one. Windows does not refuse a connection to a closed local port at once (it tries
+    # again for about two seconds), so with a short connect timeout a stopped server shows
+    # up here as a timeout; it must read the same as a refused connection.
+    if isinstance(exc, httpx.ConnectTimeout):
+        return InferenceError("connection", "cannot reach the inference endpoint (no answer to the "
+                                            "connection attempt; is the server running at this address?)")
     if isinstance(exc, httpx.TimeoutException):
         return InferenceError("timeout", "the inference endpoint did not respond in time")
     if isinstance(exc, httpx.TransportError):

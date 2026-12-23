@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -30,8 +31,12 @@ class Server:
         self.url = f"http://127.0.0.1:{port}"
         env = {**os.environ, "FORAI_DATA_DIR": str(data_dir), "FORAI_PORT": str(port),
                "PYTHONPATH": str(BACKEND), "NO_PROXY": "127.0.0.1,localhost"}
+        # Output goes to a file, not a pipe: nobody reads it while the server runs, and a
+        # process that writes into a full pipe stops. A pipe holds 64 KiB on Linux and
+        # far less on Windows.
+        self.log = tempfile.TemporaryFile()  # noqa: SIM115 - closed in kill()
         self.process = subprocess.Popen([sys.executable, "-m", "forai"], env=env, cwd=BACKEND,  # noqa: S603
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                        stdout=self.log, stderr=subprocess.STDOUT)
         self.client = httpx.Client(base_url=self.url, timeout=30, trust_env=False, headers=HEADERS)
 
     def wait_ready(self, timeout: float = 30.0) -> bool:
@@ -46,13 +51,15 @@ class Server:
 
     def output(self) -> str:
         self.process.wait(timeout=30)
-        return (self.process.stdout.read() if self.process.stdout else b"").decode("utf-8", "replace")
+        self.log.seek(0)
+        return self.log.read().decode("utf-8", "replace")
 
     def kill(self) -> None:
         self.client.close()
         if self.process.poll() is None:
             self.process.send_signal(signal.SIGKILL if os.name != "nt" else signal.SIGTERM)
         self.process.wait(timeout=30)
+        self.log.close()
 
 
 def test_an_import_survives_the_server_being_killed(tmp_path: Path) -> None:
@@ -88,7 +95,13 @@ def test_an_import_survives_the_server_being_killed(tmp_path: Path) -> None:
         # While the first is alive, a second server on the same data directory must refuse.
         second = Server(data_dir, free_port())
         assert not second.wait_ready(timeout=20)
-        assert "already running" in second.output()
+        refusal = second.output()
+        second.kill()
+        assert "already running" in refusal, refusal
+        # One plain sentence for the commonest mistake (the launch script started twice),
+        # not a start-up traceback with the sentence at its end.
+        assert "Traceback" not in refusal, refusal
+        assert second.process.returncode == 3
     finally:
         first.kill()
 

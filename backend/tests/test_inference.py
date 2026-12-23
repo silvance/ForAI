@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import socket
 
+import httpx
 import pytest
 from pydantic import BaseModel
 
-from forai.inference.base import ChatOptions, InferenceError, Timeouts
+from forai.inference.base import ChatOptions, InferenceError, Timeouts, map_transport_error
 from forai.inference.ollama import OllamaProvider
 from forai.inference.openai_compat import OpenAICompatibleProvider
 from forai.inference.policy import EndpointRejected, check_endpoint
@@ -186,6 +187,16 @@ def test_ollama_unknown_model_and_timeouts(fake) -> None:
     with pytest.raises(InferenceError) as slow:
         collect(provider)
     assert slow.value.kind == "timeout"
+
+
+def test_no_answer_to_a_connection_attempt_is_a_connection_problem_not_a_slow_server() -> None:
+    # First run of the suite on Windows: a closed local port gave ConnectTimeout, not
+    # ConnectError, and a stopped server was reported as one that "did not respond in time".
+    unanswered = map_transport_error(httpx.ConnectTimeout("no answer"))
+    assert unanswered.kind == "connection" and "is the server running" in unanswered.message
+    assert map_transport_error(httpx.ConnectError("refused")).kind == "connection"
+    assert map_transport_error(httpx.ReadTimeout("slow")).kind == "timeout"
+    assert map_transport_error(httpx.WriteTimeout("slow")).kind == "timeout"
 
 
 def test_unreachable_endpoint_is_reported_not_raised() -> None:

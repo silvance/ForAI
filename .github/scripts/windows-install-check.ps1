@@ -63,6 +63,23 @@ Write-Host "== 2. install-offline.bat a second time (must reuse the environment)
 & (Join-Path $scripts "install-offline.bat") -Python $Python
 if ($LASTEXITCODE -ne 0) { Fail "the second run of install-offline.bat ended with exit code $LASTEXITCODE" }
 
+Write-Host "== 2b. install-offline.bat without -Python (the Python launcher, as on a double-click)"
+$version = "3.12"
+$targetLine = Get-Content -LiteralPath (Join-Path $Bundle "BUNDLE_TARGET.txt") | Where-Object { $_ -like "python=*" } | Select-Object -First 1
+if ($targetLine) { $version = $targetLine.Substring(7).Trim() }
+$launcher = $false
+if (Get-Command "py" -ErrorAction SilentlyContinue) {
+    $answer = @(& py "-$version" -c "print('launcher-ok')" 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $answer -contains "launcher-ok") { $launcher = $true }
+}
+if ($launcher) {
+    & (Join-Path $scripts "install-offline.bat")
+    if ($LASTEXITCODE -ne 0) { Fail "install-offline.bat without -Python ended with exit code $LASTEXITCODE" }
+    Write-Host "   ran through the Python launcher (py -$version)."
+} else {
+    Write-Host "   SKIPPED: this machine has no Python launcher that finds Python $version. The default path of the installer was not exercised."
+}
+
 Write-Host "== 3. start-forai.ps1"
 $first = Start-Logged "start-ps1" "powershell.exe" @(
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $scripts 'start-forai.ps1')`"", "-NoBrowser") $Bundle
