@@ -288,6 +288,7 @@ export interface Scope {
   date_to?: string | null;
   include_undated?: boolean;
   flagged_only?: boolean;
+  bookmarked_only?: boolean;
   exclude_duplicates?: boolean;
   include_withdrawn?: boolean;
   metadata?: MetadataCondition[];
@@ -583,4 +584,64 @@ export interface AuditEntry {
   software_version: string;
   prev_hash: string;
   entry_hash: string;
+}
+
+// ---- the examiner's own records ----------------------------------------------------------
+
+export type AnnotationKind = "bookmark" | "note" | "finding";
+export type AnnotationStatus = "active" | "removed" | "draft" | "confirmed" | "withdrawn";
+
+export interface AnnotationLink {
+  type: "artifact" | "ai_run";
+  id: number;
+  quote: string;
+  /** Present on the current version of an item; null when the target no longer exists. */
+  target?: {
+    id: number;
+    artifact_type?: string;
+    title?: string | null;
+    actor?: string | null;
+    ts_utc?: string | null;
+    ts_status?: TsStatus;
+    kind?: string;
+    status?: string;
+    question?: string;
+    model?: string;
+    started_at?: string;
+    conversation_id?: number | null;
+  } | null;
+}
+
+export interface Annotation {
+  id: number;
+  item_uuid: string;
+  version: number;
+  kind: AnnotationKind;
+  status: AnnotationStatus;
+  title: string;
+  body: string;
+  tags: string[];
+  links: AnnotationLink[];
+  origin: "examiner" | "ai_assisted";
+  reason: string;
+  created_at: string;
+  created_by_name: string;
+  created_by_id: string;
+  content_sha256: string;
+  first_created_at?: string;
+}
+
+export interface AnnotationDetail {
+  item: Annotation;
+  history: Annotation[];
+}
+
+export interface AnnotationList {
+  items: Annotation[];
+  next_before_id: number | null;
+}
+
+export interface AnnotationSummary {
+  counts: Record<AnnotationKind, Record<string, number>>;
+  tags: { tag: string; n: number }[];
 }

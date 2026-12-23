@@ -61,6 +61,7 @@ class Scope(BaseModel):
     flagged_only: bool = False
     exclude_duplicates: bool = False
     include_withdrawn: bool = False
+    bookmarked_only: bool = False
     metadata: list[MetadataCondition] = Field(default_factory=list, max_length=20)
 
     @field_validator("date_from")
@@ -80,7 +81,7 @@ class Scope(BaseModel):
     def is_unrestricted(self) -> bool:
         return not (self.dataset_ids or self.evidence_item_ids or self.artifact_types
                     or self.has_date_range or self.flagged_only or self.exclude_duplicates
-                    or self.metadata or self.include_withdrawn)
+                    or self.metadata or self.include_withdrawn or self.bookmarked_only)
 
 
 def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False) -> tuple[str, list[Any]]:
@@ -113,6 +114,11 @@ def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False) -> tupl
         parts.append(f"({clause} OR {a}.ts_utc IS NULL)" if scope.include_undated else clause)
     if scope.flagged_only:
         parts.append(f"{a}.injection_flags IS NOT NULL")
+    if scope.bookmarked_only:
+        parts.append(
+            "EXISTS (SELECT 1 FROM annotation_links bl JOIN annotations_current bc"
+            " ON bc.id = bl.annotation_id WHERE bl.target_type = 'artifact'"
+            f" AND bl.target_id = {a}.id AND bc.kind = 'bookmark' AND bc.status = 'active')")
     if scope.exclude_duplicates:
         # Decided against what this scope can see, not against the copy that happened to
         # be ingested first: if that copy is withdrawn or outside the selected datasets,

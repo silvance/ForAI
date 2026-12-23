@@ -281,7 +281,8 @@ Verification (`forai/integrity.py`) walks the chain and then recomputes what the
 vouches for: each stored AI run against the hash logged when it was written; every
 stored record of each dataset, with its normalised timestamps and passage boundaries,
 against the content hash logged when its import ended; source file identity, dataset
-withdrawals and review decisions against their log entries; and the database structure,
+withdrawals and review decisions against their log entries; every version of every
+bookmark, note and finding against the hash logged when it was written; and the database structure,
 triggers included, against the one this software creates. The result says what it
 covers, what it does not cover (source files on disk, the derived full-text and vector
 indexes, case details, conversations, job history) and what could not be checked. The
@@ -292,7 +293,18 @@ Verification cannot show that the database and its log were not replaced togethe
 that the newest entries were not removed; for that the head hash must be compared with a
 copy kept outside the system. Limits of this mechanism are stated in `THREAT_MODEL.md`.
 
-### 3.8 User interface
+### 3.8 The examiner's records
+
+`forai/annotations.py` holds bookmarks, notes and findings. An item is a series of
+versions; nothing is updated (D-13). A version may link to records and to AI runs, each
+link optionally with a quotation that is checked against the record's stored text (or the
+run's answer) before the version is stored. Findings have a life cycle - draft, confirmed,
+withdrawn - in which only the examiner's explicit action confirms, and only with a
+statement and at least one stored record (D-14). The search scope has a `bookmarked_only`
+filter; nothing else in retrieval depends on annotations, and no annotation text is ever
+sent to a model.
+
+### 3.9 User interface
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or

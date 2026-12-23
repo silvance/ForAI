@@ -6,6 +6,7 @@ import type { ArtifactDetail } from "../api/types";
 import { describeTsStatus, formatBytes, formatUtc } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { useApp } from "../state/app";
+import { RecordNotes, useRecordAnnotations } from "./Annotations";
 import { CopyButton, Empty, ErrorNote, Note, TsBadge } from "./common";
 import { Icon } from "./Icon";
 
@@ -31,7 +32,8 @@ export function SourceViewer({
   artifactId: number | null;
   onOpenArtifact?: (id: number) => void;
 }) {
-  const { pinned, togglePin } = useApp();
+  const { pinned, togglePin, readOnly } = useApp();
+  const annotations = useRecordAnnotations(caseUuid, artifactId);
   const { data, error, loading } = useLoad<ArtifactDetail>(
     artifactId === null ? null : () => get<ArtifactDetail>(`/api/cases/${caseUuid}/artifacts/${artifactId}`),
     [caseUuid, artifactId],
@@ -79,6 +81,15 @@ export function SourceViewer({
           {data.dataset.withdrawn ? <span className="badge warn">dataset withdrawn</span> : null}
           <span className="spacer" />
           <button
+            className={`btn small${annotations.bookmark ? " active" : ""}`}
+            aria-pressed={annotations.bookmark !== null}
+            disabled={readOnly || annotations.busy}
+            onClick={() => void annotations.toggleBookmark()}
+            title="Bookmarks are listed under Notes & Findings and can be used as a search filter."
+          >
+            <Icon name="bookmark" /> {annotations.bookmark ? "Bookmarked" : "Bookmark"}
+          </button>
+          <button
             className={`btn small${isPinned ? " active" : ""}`}
             aria-pressed={isPinned}
             onClick={() => togglePin(data.id)}
@@ -100,6 +111,8 @@ export function SourceViewer({
           </div>
         ) : null}
       </div>
+
+      <RecordNotes caseUuid={caseUuid} artifactId={data.id} state={annotations} />
 
       <div className="section">
         <h3>Timestamps</h3>

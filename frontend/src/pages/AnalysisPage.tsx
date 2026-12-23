@@ -12,12 +12,14 @@ import type {
   RunListItem,
   TsStatus,
 } from "../api/types";
+import { AnnotationEditor } from "../components/Annotations";
 import { AnswerView, Legend, ReviewLabel } from "../components/AnswerView";
 import { Empty, ErrorNote, Note, StatusBadge, TsBadge } from "../components/common";
 import { Icon } from "../components/Icon";
 import { Panes } from "../components/Panes";
 import { ScopeFilters } from "../components/ScopeFilters";
 import { SourceViewer } from "../components/SourceViewer";
+import { findingDraftFromRun, type Draft } from "../lib/annotations";
 import { formatUtc, formatUtcSeconds, shortHash } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { buildHash } from "../lib/router";
@@ -186,6 +188,7 @@ function RunCard({
   onSelect,
   onCite,
   onReview,
+  onDraftFinding,
 }: {
   run: RunDetail;
   selected: boolean;
@@ -195,6 +198,7 @@ function RunCard({
   onSelect: () => void;
   onCite: (label: string) => void;
   onReview: (status: ReviewStatus, note: string) => Promise<void>;
+  onDraftFinding: () => void;
 }) {
   const summary = run.validation?.summary;
   const warnings = runWarnings(run, streamWarnings);
@@ -254,6 +258,21 @@ function RunCard({
           {run.prompt_template_version} · run {run.run_uuid} · audit #{run.audit_seq}
         </div>
         <ReviewControls run={run} disabled={readOnly} onReview={onReview} />
+        {run.response_text ? (
+          <div className="row wrap">
+            <button
+              className="btn small"
+              disabled={readOnly}
+              onClick={(event) => {
+                event.stopPropagation();
+                onDraftFinding();
+              }}
+              title="Start a finding of your own that refers to this answer and the records it cited. It stays a draft until you confirm it."
+            >
+              <Icon name="note" /> Draft a finding from this answer
+            </button>
+          </div>
+        ) : null}
       </div>
     </article>
   );
@@ -280,6 +299,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
   const [selectedRunId, setSelectedRunId] = useState<number | "live" | null>(null);
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
   const [streamWarnings, setStreamWarnings] = useState<Record<number, string[]>>({});
+  const [findingDraft, setFindingDraft] = useState<Draft | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runUuidRef = useRef<string | null>(null);
   const finalRef = useRef(false);
@@ -574,6 +594,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
                 setSelectedLabel(label);
               }}
               onReview={(status, note) => review(run, status, note)}
+              onDraftFinding={() => setFindingDraft(findingDraftFromRun(run))}
             />
           ))}
           {live ? (
@@ -770,6 +791,17 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
           { id: "sources", label: "Sources", width: compact ? 360 : 440, min: 300, max: 900, content: sourcesPane },
         ]}
       />
+      {findingDraft ? (
+        <AnnotationEditor
+          caseUuid={caseUuid}
+          draft={findingDraft}
+          onClose={() => setFindingDraft(null)}
+          onSaved={(saved) => {
+            setFindingDraft(null);
+            app.notify(`Draft finding saved. It is under Notes & Findings (${saved.item.title}).`, "ok");
+          }}
+        />
+      ) : null}
     </div>
   );
 }

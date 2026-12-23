@@ -1275,3 +1275,57 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- the examiner's notes, bookmarks and findings ---- */
+.ann-item {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ann-item:last-of-type {
+  border-bottom: 0;
+}
+.ann-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 8px 0 4px;
+  overflow-wrap: anywhere;
+}
+.ann-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ann-quote {
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+  border-left: 3px solid var(--evidence);
+  background: var(--evidence-bg);
+  color: var(--text);
+}
+.ann-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ann-link > input {
+  flex: 1;
+  min-width: 0;
+}
+.ann-version {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ann-version > summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+.ann-version[open] > summary {
+  margin-bottom: 4px;
+}

@@ -348,6 +348,16 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         ("POST", f"{base}/sources/{source['id']}/preview", {"options": {"delimiter": '"'}}),
         ("POST", f"{base}/sources/path", {"path": "\x00"}),
         ("POST", f"{base}/chat", {"question": "x", "pinned_artifact_ids": [huge]}),
+        ("POST", f"{base}/annotations", {"kind": "bookmark", "links": [{"type": "artifact", "id": huge}]}),
+        ("POST", f"{base}/annotations", {"kind": "diary", "body": "x"}),
+        ("POST", f"{base}/annotations", {"kind": "note", "body": "x", "tags": ["t" * 61]}),
+        ("POST", f"{base}/annotations", {"kind": "note", "body": "x", "links": "ART-1"}),
+        ("POST", f"{base}/annotations/query", {"before_id": huge}),
+        ("POST", f"{base}/annotations/query", {"artifact_id": "one"}),
+        ("GET", f"{base}/annotations/not-a-uuid", None),
+        ("PUT", f"{base}/annotations/not-a-uuid", {"expected_version": 1, "body": "x"}),
+        ("PUT", f"{base}/annotations/not-a-uuid", {"expected_version": huge}),
+        ("POST", f"{base}/search", {"query": "x", "scope": {"bookmarked_only": "perhaps"}}),
     ]
     for method, url, body in requests:
         response = env.client.request(method, url, json=body)

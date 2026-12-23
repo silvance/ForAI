@@ -10,6 +10,7 @@ export interface FilterState {
   dateTo: string;
   includeUndated: boolean;
   flaggedOnly: boolean;
+  bookmarkedOnly: boolean;
   excludeDuplicates: boolean;
   metadata: MetadataCondition[];
 }
@@ -22,6 +23,7 @@ export const emptyFilters: FilterState = {
   dateTo: "",
   includeUndated: false,
   flaggedOnly: false,
+  bookmarkedOnly: false,
   excludeDuplicates: false,
   metadata: [],
 };
@@ -54,6 +56,7 @@ export function buildScope(state: FilterState): Scope {
   if (to) scope.date_to = to;
   if ((from || to) && state.includeUndated) scope.include_undated = true;
   if (state.flaggedOnly) scope.flagged_only = true;
+  if (state.bookmarkedOnly) scope.bookmarked_only = true;
   if (state.excludeDuplicates) scope.exclude_duplicates = true;
   const metadata = state.metadata
     .map((c) => ({ field: c.field.trim(), op: c.op, value: c.op === "exists" ? "" : c.value }))

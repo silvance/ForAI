@@ -6,6 +6,22 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### Phase 2: specialised workflows (in progress)
+
+#### Added
+
+* **Notes, bookmarks and findings** (case schema 4). The examiner's own records, stored
+  as append-only versions: an edit, a removal, a confirmation or a withdrawal is a new
+  version, earlier versions stay readable, each version's content hash is in the audit
+  log and case verification recomputes it. Items link to records and AI runs; a quotation
+  attached to a link must occur in that record (or that answer) or the item is refused.
+  A finding is a draft until the examiner confirms it, which needs a statement and at
+  least one stored record; a confirmed finding's wording and records are fixed until it
+  is returned to draft. A finding drafted from a model's answer is marked as such for
+  good and keeps its link to the run. New page **Notes** (`g n`), bookmark and note
+  controls in the record view, *Draft a finding from this answer* under AI answers, and a
+  *Bookmarked only* scope filter.
+
 ### 0.1.0 — Phase 1: core workbench
 
 First working version. Tested with synthetic data and a scripted fake inference server

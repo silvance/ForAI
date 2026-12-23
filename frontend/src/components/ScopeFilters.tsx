@@ -161,6 +161,14 @@ export function ScopeFilters({
           <label className="check">
             <input
               type="checkbox"
+              checked={value.bookmarkedOnly}
+              onChange={(e) => set({ bookmarkedOnly: e.target.checked })}
+            />
+            Bookmarked only
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
               checked={value.excludeDuplicates}
               onChange={(e) => set({ excludeDuplicates: e.target.checked })}
             />

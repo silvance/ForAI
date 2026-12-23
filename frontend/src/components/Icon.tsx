@@ -30,6 +30,8 @@ const PATHS: Record<string, string> = {
   lock: "M4 7.5h8v6H4zM5.5 7.5V5.2a2.5 2.5 0 0 1 5 0v2.3",
   flag: "M3.5 14V2.5M3.5 3h8l-1.5 2.8L11.5 8.5h-8",
   dup: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
+  bookmark: "M4 2h8v12l-4-3-4 3z",
+  note: "M2.5 2.5h11v8l-3 3h-8zM10.5 13.5v-3h3M5 5.5h6M5 8h4",
 };
 
 export function Icon({ name, title }: { name: string; title?: string }) {

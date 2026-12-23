@@ -13,7 +13,7 @@ migration files are never edited; changes are new files.
 | Database | Migrations | Current version |
 |----------|------------|-----------------|
 | registry | `0001_initial.sql` | 1 |
-| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened) | 3 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings) | 4 |
 
 The registry is migrated at start-up. A case database is checked every time it is opened:
 an older one is migrated forward before use (also when it arrives in an imported archive),
@@ -67,7 +67,23 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `ai_runs` | one AI-assisted operation, written once at the end | immutable (triggers) |
 | `ai_run_sources` | the exact passages supplied to the model, with labels | immutable (triggers) |
 | `ai_run_reviews` | examiner review decisions; latest per run is current | append-only (triggers) |
+| `annotations` | the examiner's bookmarks, notes and findings: one row per **version** of an item | append-only (triggers) |
+| `annotation_links` | which records and AI runs each version refers to | append-only (triggers) |
 | `audit_log` | hash-chained case audit log | append-only (triggers) |
+
+`annotations_current` is a view: the highest version of every item.
+
+### `annotations`
+
+An item (`item_uuid`) is never updated. Editing a note, removing a bookmark, confirming
+or withdrawing a finding each insert a row with the next `version`; the item's state is
+its highest version. `kind` is `bookmark`, `note` or `finding`; `status` is `active` /
+`removed` for bookmarks and notes and `draft` / `confirmed` / `withdrawn` for findings.
+`origin` is `examiner` or `ai_assisted` (drafted from a model's answer) and is the same
+in every version of an item. `links_json` holds the links with their quotations;
+`annotation_links` repeats type and id for look-ups. `content_sha256` is the hash of the
+canonical version (item, version, kind, status, title, body, tags, links, origin, reason,
+time, examiner) and is also in the `annotation.saved` audit entry.
 
 ### `artifacts`
 
@@ -117,6 +133,9 @@ stored carry a hash of what was stored, and verification recomputes it from the 
 * the `withdrawn` state of each dataset against the last `dataset.withdrawn` /
   `dataset.restored` entry;
 * `ai_run_reviews` against the `ai.run.reviewed` entries;
+* every `annotations` row against its own `content_sha256` and against the hash in its
+  `annotation.saved` entry, its `annotation_links` rows against the links it declares,
+  and that no version of an item is missing;
 * the schema (tables, indexes, triggers) against the one this software creates for the
   database's version.
 
@@ -147,7 +166,7 @@ database and `SHA-256("forai-audit-genesis:registry")` in the registry.
 
 ## Planned additions (later phases)
 
-Notes, bookmarks, findings and reports; conversation threads and participants;
+Reports; conversation threads and participants;
 translations with review history; triage criteria and decisions; entities, identifiers and
 examiner-approved merges; attachments and extracted media text. Each arrives as its own
 migration when its phase is implemented.

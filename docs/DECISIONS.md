@@ -89,6 +89,23 @@ The endpoint policy accepts IP literals and `localhost` only. *Why:* a host name
 checked at one moment and resolved again when the connection is made, so the address
 checked would not necessarily be the address used.
 
+### D-13 The examiner's own records are append-only versions
+Bookmarks, notes, findings (and, as they arrive, identity groups, triage decisions and
+translation corrections) are never updated in place: every change is a new version row,
+protected by triggers, with its content hash in the audit log and recomputed by
+verification. *Why:* an examiner's finding is part of the case record. What it said, when,
+and what it said before must be answerable later, and "removed" must not mean "gone".
+*Cost:* the tables grow with every edit; there is no way to erase a note written by
+mistake (it can be removed from the lists, with a reason).
+
+### D-14 A confirmed finding is fixed
+Confirming is an explicit action by the examiner and is refused unless the finding has a
+statement and refers to at least one stored record; a model's answer alone is not enough.
+While a finding is confirmed its wording and its records cannot be changed: it goes back
+to draft, is changed and is confirmed again, and all of that is in its history. A finding
+drafted from a model's answer keeps `origin = ai_assisted` and its link to that run for
+good.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

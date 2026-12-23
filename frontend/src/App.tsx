@@ -11,6 +11,7 @@ import { AuditPage } from "./pages/AuditPage";
 import { CasesPage } from "./pages/CasesPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EvidencePage } from "./pages/EvidencePage";
+import { NotesPage } from "./pages/NotesPage";
 import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { useApp } from "./state/app";
@@ -21,18 +22,19 @@ const NAV = [
   { path: "/evidence", label: "Evidence", icon: "evidence", key: "g e" },
   { path: "/search", label: "Search", icon: "search", key: "g s" },
   { path: "/analysis", label: "AI Analysis", icon: "analysis", key: "g a" },
+  { path: "/notes", label: "Notes", icon: "note", key: "g n" },
   { path: "/audit", label: "Audit Log", icon: "audit", key: "g l" },
   { path: "/settings", label: "Settings", icon: "settings", key: "g t" },
 ];
 
-const CASE_BOUND = new Set(["/evidence", "/search", "/analysis", "/audit"]);
+const CASE_BOUND = new Set(["/evidence", "/search", "/analysis", "/notes", "/audit"]);
 
 function NoCase() {
   return (
     <div className="page">
       <div className="empty">
         <strong>No case is open</strong>
-        <div>Open or create a case to work with evidence, search, AI analysis and the audit log.</div>
+        <div>Open or create a case to work with evidence, search, AI analysis, notes and the audit log.</div>
         <a className="btn primary" href={buildHash("/cases")}>
           Go to Cases
         </a>
@@ -244,6 +246,9 @@ export function App() {
         break;
       case "/analysis":
         page = <AnalysisPage key={uuid} caseUuid={uuid} params={route.params} />;
+        break;
+      case "/notes":
+        page = <NotesPage key={uuid} caseUuid={uuid} params={route.params} />;
         break;
       case "/audit":
         page = <AuditPage key={uuid} caseUuid={uuid} />;

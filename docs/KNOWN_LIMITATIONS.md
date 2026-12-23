@@ -312,10 +312,31 @@ Not shown by any of this: anything listed in the table above.
 * Seeds and temperature are recorded, but identical output on re-run is not guaranteed by
   local inference servers.
 
+## Notes, bookmarks and findings
+
+* **Nothing can be erased.** A note written by mistake - including one that contains
+  something that should not be in the case - can be removed from the lists but stays in
+  the database, in exports and in the audit log (title, links and hash; the text is in
+  the table).
+* A quotation is checked when the item is saved, against the record's stored text and its
+  searchable text, ignoring differences in white space only. It is not checked again
+  later (records cannot change), and a quotation that is accurate but misleading out of
+  context is still accepted.
+* A link says that an item *refers to* a record. Nothing checks that the record supports
+  the statement; that judgement is the examiner's.
+* A finding may link to a record from a dataset that is later withdrawn. The link and the
+  finding stay as they are; the finding is not flagged.
+* Record tables do not show which rows are bookmarked; use the *Bookmarked only* filter or
+  the Notes page.
+* One examiner at a time is assumed. Two browser windows editing the same item are kept
+  apart by a version check (the second save is refused), not merged.
+* Notes are plain text. No formatting, no attachments, no export of notes or findings on
+  their own yet (they are in the case archive); reports are Phase 3.
+
 ## Interface
 
 * English only. No accessibility audit has been carried out.
-* No notes, bookmarks, tags, timeline, entity or report screens (later phases).
+* No timeline, entity or report screens yet.
 * Evidence text and model output are always shown as plain text; Markdown is not rendered.
 
 ## Operations

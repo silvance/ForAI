@@ -8,7 +8,7 @@ before making changes; update it when a rule or command changes.
 ForAI Workbench: an offline, single-workstation web application for reviewing digital
 forensic artifact exports with the help of a **local** language model (Ollama). Python /
 FastAPI backend, React / TypeScript frontend, one SQLite database per case. Phase 1 is
-implemented; see `docs/ROADMAP.md` for what is and is not built.
+implemented and Phase 2 is under way; see `docs/ROADMAP.md` for what is and is not built.
 
 ## Non-negotiable rules
 
@@ -41,8 +41,8 @@ the tests pass.
    identities are never merged automatically.
 9. **Everything that matters is audited.** State changes and every AI run go through
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
-   `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources` and `ai_run_reviews` are
-   append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources`, `ai_run_reviews`,
+   `annotations` and `annotation_links` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
    list it under `covers` / `does_not_cover` there.
@@ -66,6 +66,7 @@ backend/forai/
   integrity.py              whole-case verification: the log plus the records it vouches for
   instance.py               one running server per data directory (OS file lock)
   cases.py                  case lifecycle, export/import archives
+  annotations.py            the examiner's bookmarks, notes and findings (versions, never updates)
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic

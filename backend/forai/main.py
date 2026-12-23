@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from forai import __version__
-from forai.api import ai, case_data, cases, system
+from forai.api import ai, annotations, case_data, cases, system
 from forai.api.deps import AppState
 from forai.cases import CaseStore
 from forai.config import AppConfig, load_config
@@ -97,7 +97,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return error(exc.status_code, "http_error", str(exc.detail))
 
-    for module in (system, cases, case_data, ai):
+    for module in (system, cases, case_data, ai, annotations):
         app.include_router(module.router)
 
     dist = config.frontend_dist

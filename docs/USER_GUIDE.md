@@ -135,6 +135,9 @@ responsive in large cases. Selecting a row (there, or in any search result) open
 
 Evidence text is always shown as plain text. `j`/`k` or the arrow keys move between rows.
 
+The record view also has **Bookmark**, and a section *Your notes and findings on this
+record* with **Add note** and **Draft finding** (section 9).
+
 ## 7. Search
 
 **Search** (`g s`, or `/` from anywhere).
@@ -208,7 +211,33 @@ evidence as data, flags known patterns and gives the model no tools, no file acc
 no network access - but a model can still be misled into a wrong or incomplete answer.
 The protection that matters is you reading the sources.
 
-## 9. Audit log
+## 9. Notes, bookmarks and findings
+
+These are your own records. Nothing in them is written by the model unless you copy it
+in, and then the item says so.
+
+* **Bookmark** a record from its record view. Bookmarks are listed under **Notes**
+  (`g n`), and *Bookmarked only* is a filter in Search and AI Analysis.
+* **Add note** attaches a note to the record on show. Select text in the record first and
+  it becomes the note's quotation. A quotation is checked when you save: it must occur in
+  the record exactly (apart from the amount of white space), otherwise the note is
+  refused. A note can refer to several records, or to none.
+* **Draft finding** starts a finding: a title, your statement, and the records it rests
+  on. **Draft a finding from this answer** under an AI answer does the same, linked to
+  that AI run and to the records the answer cited. The statement is left empty for you to
+  write; the model's answer is shown beside it and can be copied in. Such a finding is
+  marked *drafted from AI answer* permanently.
+* A finding is a **draft** until you press **Confirm**. That is refused unless the finding
+  has a statement and refers to at least one stored record - a model's answer alone is
+  never enough. While it is confirmed its wording and records are fixed; **Return to
+  draft** to change it. **Withdraw** needs a reason.
+
+Nothing is overwritten. Each edit, removal, confirmation or withdrawal is a new version;
+the earlier versions stay under *History* with who wrote them and when, and each version
+is in the audit log with a hash that **Verify log and records** rechecks. There is no way
+to erase a note; *Remove* takes it out of the lists.
+
+## 10. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -220,19 +249,20 @@ passage list to see it as imported.
 
 * Entries are chained by hash; they cannot be edited or removed through the application.
 * **Verify log and records** rechecks the chain, every AI run record, every stored
-  record against the hash logged when its import finished, and the database structure.
+  record against the hash logged when its import finished, every version of your notes,
+  bookmarks and findings, and the database structure.
   The result lists what was covered and what was not.
 * **Export (JSONL)** downloads the log as JSON Lines with the verification result.
 * The head hash is shown at the top. **Record it in your case notes** (or keep the
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 10. Keyboard shortcuts
+## 11. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `a` `l` `t` | Dashboard, Cases, Evidence, Search, AI Analysis, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, AI Analysis, Notes, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -240,7 +270,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 11. If something goes wrong
+## 12. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |
