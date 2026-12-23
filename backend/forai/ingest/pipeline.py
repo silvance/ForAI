@@ -25,7 +25,7 @@ from forai.ingest.timestamps import parse_timestamp
 from forai.integrity import dataset_digest
 from forai.jobs import JobContext
 from forai.rag import guard
-from forai.util import dumps_preserving, sha256_hex, utc_now
+from forai.util import dumps_preserving, replace_surrogates, sha256_hex, utc_now
 
 BATCH_SIZE = 1000
 CHUNK_CHARS = 1200
@@ -43,12 +43,22 @@ _UNSAFE_NAME_CHARS = re.compile(
     r'[<>:"|?*\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]')
 
 
+_MAX_NAME = 96  # characters kept of a stored file name; the full name stays in the database
+
+
 def safe_filename(name: str) -> str:
     base = re.split(r"[\\/]", name or "")[-1]
     base = _UNSAFE_NAME_CHARS.sub("_", base).strip(" .")
     if not base or _WINDOWS_RESERVED.match(base):
         base = f"_{base or 'source'}"
-    return base[:150]
+    if len(base) > _MAX_NAME:
+        # Keep the extension (format detection uses it) and stay well inside the 260
+        # character path limit of Windows: the copy lives under
+        # <data_dir>/cases/<uuid>/sources/<sha256>/, which is already 120 characters.
+        dot = base.rfind(".")
+        suffix = base[dot:] if 0 < dot and len(base) - dot <= 16 else ""
+        base = base[:_MAX_NAME - len(suffix)].rstrip(" .") + suffix
+    return base
 
 
 def resolve_import_path(path_text: str, import_roots: tuple[Path, ...]) -> Path:
@@ -266,7 +276,10 @@ def finalize_upload(conn: sqlite3.Connection, case: CaseRef, actor: Actor, incom
         os.chmod(target, stat.S_IREAD)
     finally:
         incoming.unlink(missing_ok=True)
-    return _register(conn, case, actor, filename=name, original_path=original_path,
+    # The name as it was given is recorded (without any directory part, and without
+    # characters that cannot be stored or shown); only the copy on disk gets the safe name.
+    given = replace_surrogates(re.split(r"[\\/]", filename or "")[-1]).replace("\x00", "")[:1000]
+    return _register(conn, case, actor, filename=given or name, original_path=original_path,
                      stored_path=f"sources/{sha256}/{name}", size=size, sha256=sha256,
                      evidence_item_id=evidence_item_id,
                      how="copied from path" if original_path else "upload")

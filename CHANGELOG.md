@@ -49,8 +49,10 @@ only; see `docs/KNOWN_LIMITATIONS.md`.
   examiner review states for AI runs.
 * **Request protections**: Host allow-list, Origin / Fetch-Metadata checks, strict
   Content-Security-Policy, no CORS.
+* **User guide** (`docs/USER_GUIDE.md`).
 * **User interface**: application shell with case switcher and status bar, Dashboard,
-  Cases, Evidence (import wizard, datasets, artifact table, source viewer), Search, AI
+  Cases, Evidence (import wizard, datasets, jobs, semantic index), Search (record browser,
+  five search modes, source record viewer), AI
   Analysis, Audit Log, Settings; light and dark themes; keyboard shortcuts.
 * **Synthetic datasets** and generator covering conflicting records, missing and
   malformed timestamps, several scripts, duplicates, damaged input and prompt-injection
@@ -58,6 +60,56 @@ only; see `docs/KNOWN_LIMITATIONS.md`.
 * **Tooling**: Windows launch scripts, offline bundle builder with hash-checked wheels,
   bundle verifier, offline installer script, real-endpoint smoke test, demo launcher,
   Python and npm lockfiles.
+
+#### Hardened after independent review
+
+Three independent reviews (security, correctness, conformance to the requirements) were
+run against the first complete build. What changed as a result:
+
+* **Importers (version 2).** CSV: no cell, row or header is dropped or renamed silently;
+  empty rows are kept; unterminated quotes, over-long lines and NUL bytes are reported;
+  UTF-16 without a byte-order mark is recognised. JSON: rewritten on its own streaming
+  scanner (the `ijson` dependency is gone); number spellings, repeated keys and escaped
+  characters are stored exactly; locators are RFC 6901 pointers; `.jsonl`/`.ndjson` are
+  always read as JSON Lines. Records read before a source becomes unreadable are kept and
+  the dataset is marked failed. The source is hashed again after it has been read.
+* **Timestamps.** Local times that occur twice or not at all at a daylight-saving change
+  are *ambiguous* with no UTC value; years before 1000 sort correctly; time ranges are not
+  read as offsets; only real offsets and real month names are accepted; minute precision
+  and inferred epoch units are labelled.
+* **Search coverage.** Every result names withdrawn datasets, unfinished imports,
+  records without a usable timestamp and unknown-zone timestamps under a date filter.
+  "Exclude duplicates" can no longer hide the only visible copy. Hybrid search no longer
+  drops content words. A refused passage no longer fails embedding for good; a damaged
+  vector file is detected and rebuilt.
+* **Chat (prompt template version 2).** Source-derived header values cannot forge fields
+  or fences; earlier turns are fenced context instead of replayed assistant messages;
+  pinned records respect withdrawal and are named in the coverage statement; a run record
+  is written whatever happens; cancel is bound to the case; simultaneous answers are
+  limited by a setting.
+* **Citations.** CJK and unspaced sentence boundaries, a reference before a semicolon,
+  abbreviations, more quotation styles and quotations of any length are handled; labels
+  are ASCII only.
+* **Integrity.** Verification covers the stored records (content hash per dataset in the
+  audit chain), source identity, withdrawals, review decisions and the database structure;
+  normalised timestamps and passage boundaries are append-only (migration 0002);
+  out-of-date case databases are migrated on open, newer ones refused.
+* **Case archives.** Import validates structure, schema, entry names, stored paths and
+  expansion ratio before anything is created, and runs full verification; export contains
+  only files the case refers to, with unique names.
+* **Sources by path** are re-resolved against the import roots on every use; network and
+  device paths are refused before the file system is touched.
+* **Inference policy.** Endpoints must be IP literals or `localhost`; remote models are
+  refused by every provider; changing the endpoint discards the stored API key.
+* **Requests.** Exact Host and Origin matching, a required application header on
+  state-changing requests, safe JSON errors that keep the security headers, validation
+  errors instead of crashes for malformed input.
+* **Operation.** One server per data directory; uploads handled off the event loop.
+* **Scripts.** Bundle builder resolves the lock for the target platform and checks the
+  wheel set is complete; verifier, installer and launch scripts tightened; smoke test
+  checks cancellation.
+* **Tests.** More than 250 backend tests, including a server killed mid-import and resumed, a full
+  export/delete/import round trip, and tampering with every protected table.
 
 #### Deviations from the requested stack (justified in `docs/DECISIONS.md`)
 

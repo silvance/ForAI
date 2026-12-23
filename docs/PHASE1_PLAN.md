@@ -8,19 +8,19 @@ validated citations beside the source records, and export a verifiable audit log
 
 | # | Package | Main modules | Done when |
 |---|---------|--------------|-----------|
-| 1 | Foundations | `config`, `db/`, `audit`, `security` | migrations apply; audit chain appends and verifies; host/origin checks tested |
-| 2 | Cases | `cases`, `api/routes_cases` | create/list/open/archive/reopen/export/import/delete; isolation tests |
+| 1 | Foundations | `config`, `settings`, `db/`, `audit`, `integrity`, `security`, `instance` | migrations apply; audit chain appends and verifies; whole-case verification; host/origin/request-header checks tested; one application per data directory |
+| 2 | Cases | `cases`, `api/cases` | create/list/open/archive/reopen/export/import/delete; isolation tests |
 | 3 | Importer framework | `ingest/base`, `ingest/registry`, `ingest/mapping`, `ingest/timestamps` | plug-in interface; mapping validation; timestamp parser with documented behaviour |
 | 4 | CSV and JSON importers | `ingest/importers/` | streaming; encodings; malformed rows; nested JSON; JSON Lines |
 | 5 | Ingestion pipeline and jobs | `ingest/pipeline`, `jobs` | progress, cancel, resume from checkpoint, duplicate flags, warnings |
-| 6 | Artifact browsing | `search/filters`, `api/routes_artifacts` | keyset pagination, sorting, facets, source record view |
+| 6 | Artifact browsing | `search/filters`, `api/case_data` | keyset pagination, sorting, facets, source record view |
 | 7 | Inference providers | `inference/` | Ollama + OpenAI-compatible; policy; discovery; streaming; structured output; timeouts |
-| 8 | Embeddings and vector store | `search/vector_store`, `search/embedding_job` | batched, resumable embedding; exact search; filter support |
+| 8 | Embeddings and vector store | `search/vector_store`, `search/embedding` | batched, resumable embedding; exact search; filter support |
 | 9 | Search | `search/service` | five modes with shared filters and coverage statements |
-| 10 | Evidence-grounded chat | `rag/` | prompt template v1; injection guard; streaming; cancel; citation and quotation validation; immutable run records; review |
+| 10 | Evidence-grounded chat | `rag/`, `api/ai` | versioned prompt template (`evidence_qa`, now version 2); injection guard; streaming; cancel; citation and quotation validation; immutable run records; review |
 | 11 | UI | `frontend/` | shell, cases, evidence/import, search, AI analysis, audit, settings |
-| 12 | Synthetic data and tests | `samples/synthetic`, `backend/tests`, `frontend/src/**/*.test.tsx` | datasets cover conflicts, missing metadata, Unicode, malformed input, injection attempts |
-| 13 | Documentation and scripts | `docs/`, `scripts/` | install, user, importer, deployment guides; Windows launch scripts; limitations |
+| 12 | Synthetic data and tests | `samples/synthetic`, `backend/tests`, `frontend/src/test/` | datasets cover conflicts, missing metadata, Unicode, malformed input, injection attempts |
+| 13 | Documentation and scripts | `docs/`, `scripts/` | install, user, importer, deployment guides; launch scripts (the Windows ones written but never run on Windows); offline bundle builder and verifier; limitations |
 
 ## Explicitly not in Phase 1
 
@@ -32,17 +32,22 @@ None of these has placeholder screens or stub endpoints.
 
 * **Unit** – timestamp parsing, mapping, importers, filters, vector store, citation
   validation, injection heuristics, endpoint policy, audit chain.
-* **Integration** – API tests with an in-process fake inference server that implements the
-  documented Ollama and OpenAI-compatible request/response shapes, including streaming,
-  mid-stream errors and slow responses for cancellation.
+* **Integration** – API tests with a scripted fake inference server (`tests/fake_inference.py`,
+  a real HTTP server started by the test process) that implements the request/response
+  shapes of the Ollama and OpenAI-compatible APIs as documented, including streaming,
+  mid-stream errors and slow responses for cancellation. One test starts the application
+  as a separate process, kills it during an import and checks the restart.
 * **Synthetic end-to-end** – generate the demonstration datasets, ingest them through the
   API, search, ask questions, verify the audit chain.
-* **Frontend** – component tests for the citation renderer, tables, import mapping and
-  API client stream parsing.
+* **Frontend** – tests in `frontend/src/test/` for the citation renderer and other
+  components, the library helpers, the API client and its stream parsing.
 
 What the automated tests cannot show: behaviour against a real Ollama server and real
-models. `scripts/smoke_ollama.py` is provided for that and must be run on the target
-workstation; until it has been, live-model behaviour is unverified.
+models, and behaviour on Windows. `scripts/smoke_ollama.py` is provided for the first and
+must be run on the target workstation; until it has been, live-model behaviour is
+unverified. No Windows machine and no real Ollama server were available during Phase 1:
+the tests were run on Linux only, and the Windows launch and install scripts have never
+been executed.
 
 ## Acceptance checks for the phase gate
 

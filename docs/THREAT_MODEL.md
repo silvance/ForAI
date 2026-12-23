@@ -2,7 +2,9 @@
 
 Scope: ForAI Workbench as designed for Phase 1 (single Windows workstation, loopback
 only), with notes on what changes for the planned LAN deployment. This is a design-level
-model, not the result of a penetration test.
+model, not the result of a penetration test. The controls below are exercised by the
+automated tests on Linux with synthetic data and a scripted fake inference server; none
+has been exercised on Windows or against a real model server.
 
 ## Assets
 
@@ -40,8 +42,18 @@ Controls
 * Evidence is fenced in the prompt with a per-request random marker. Marker look-alikes in
   evidence are neutralised before the prompt is built. The system prompt states that
   fenced content is data and that embedded instructions are to be reported, not followed.
+* The one header line the server writes above each record contains values that can come
+  from evidence (a type or a timestamp read from a column). They are stripped of line
+  breaks and the field separator, shortened, and neutralised like the body, so a value
+  cannot pose as another header field or as a fence.
+* Earlier turns of a conversation are not replayed as assistant messages. They are placed
+  in the user message inside their own nonce fence and described to the model as
+  unverified drafts that are neither records nor instructions, so an earlier steered
+  answer does not return with the authority of the model's own voice.
 * Citation labels are server-assigned and validated; invented references are marked.
-  Quotations are checked verbatim against the cited passage.
+  Labels are ASCII only, so look-alike characters from other scripts do not form a label.
+  Quotations of eight or more characters are checked verbatim against the cited passage;
+  shorter ones are counted as not checked.
 * A deterministic heuristic flags records containing instruction-like text at ingestion.
   Flagged records are **kept** and shown with a warning wherever they are retrieved.
 * Output is rendered as plain text. No HTML, Markdown links or images are interpreted, so
@@ -58,12 +70,24 @@ Oversized fields, decompression bombs, deeply nested JSON, wrong encodings, embe
 formula-style cells, path-like file names.
 
 Controls
-* Streaming parsers; no whole-file loads. Field and nesting limits; rows that violate them
-  are recorded with warnings rather than crashing the job.
-* Upload file names are reduced to a safe base name; storage paths are derived from the
-  content hash. Path imports are limited to configured import roots.
-* No importer executes content. Values are stored as text. Formula-like cells are inert
-  here; CSV export (later phase) must neutralise them.
+* Streaming parsers; no whole-file loads. Limits: about 64 million characters per physical
+  line, 32 million per cell and 16 384 cells per row for delimited text; about 256 million
+  characters per JSON record. A file that exceeds one of these stops the import: the records read
+  before that point are kept and the dataset is marked failed, never complete. A JSON
+  record nested more than 200 levels deep, and a JSON Lines line that is not valid JSON,
+  are kept as unparsed text with a warning and the import continues. Search text is
+  limited to 1 000 000 characters per record (the stored original is not cut).
+* Importer options sent by the client are validated before a file is read.
+* The copy of an uploaded file is stored under a safe base name of limited length, in a
+  folder named after the content hash; the name as it was given is kept only as text in
+  the database. Uploads are bounded by `max_upload_bytes`.
+* Path imports are limited to configured import roots (none by default, which disables
+  them). The path is resolved and checked at registration and again at every use, so a
+  stored path cannot later lead outside the roots; UNC and device paths are refused
+  before the file system is touched; the size is compared on every use and the SHA-256
+  before and after every import.
+* No importer executes content or decompresses anything. Values are stored as text.
+  Formula-like cells are inert here; CSV export (later phase) must neutralise them.
 * Phase 3 formats (PDF, DOCX, XLSX, HTML, EML, SQLite, images) each need their own review:
   XML entity expansion, zip bombs, macro content, SQLite files opened read-only with
   defensive settings.
@@ -85,10 +109,23 @@ rebinding could make a hostile name resolve to loopback.
 
 Controls
 * The server binds to `127.0.0.1` by default.
-* `Host` must be an expected loopback name; state-changing requests with a foreign
-  `Origin` are rejected; no CORS headers are sent; JSON bodies are required.
-* Strict Content-Security-Policy (`default-src 'self'`), `frame-ancestors 'none'`,
-  `nosniff`, `no-referrer`.
+* `Host` must be exactly `host` or `host:port` with the host in the configured allow-list
+  (`127.0.0.1`, `localhost`, `[::1]` by default); a repeated `Host` or `Origin` header is
+  refused.
+* State-changing requests (anything but GET, HEAD, OPTIONS): an `Origin` header, when
+  present, must be exactly `scheme://` followed by the request's own `Host`; a
+  `Sec-Fetch-Site` header, when present, must be `same-origin` or `none`; and the custom
+  header `X-ForAI-Request` must be present. A page from another origin cannot add a
+  custom header without a CORS preflight, and no CORS headers are ever sent. Request
+  bodies are not required to be JSON (uploads are raw bodies); the custom header is the
+  control.
+* Content-Security-Policy on every response: `default-src 'self'`, `script-src 'self'`
+  (no inline script), `connect-src 'self'`, `object-src 'none'`, `base-uri 'none'`,
+  `frame-ancestors 'none'`. Inline styles are permitted (`style-src 'self'
+  'unsafe-inline'`). Also `nosniff`, `no-referrer`, `X-Frame-Options: DENY` and
+  same-origin opener and resource policies.
+* An unhandled error is answered with a JSON 500 (`code: internal`) carrying the same
+  headers and no details; the details go to the application log.
 
 Residual risk: another local user or process on the same machine can reach the port.
 Phase 1 assumes a single-user forensic workstation. Authentication arrives with LAN
@@ -99,9 +136,18 @@ support.
 Controls
 * Endpoint policy: loopback only by default; private-network and public addresses need
   explicit, separate settings in the configuration file (not changeable from the UI).
-* HTTP clients ignore proxy environment variables.
-* Ollama models reported as remote (`remote_host`/`remote_model`, `:cloud` names) are
-  refused at selection and again at request time.
+  The endpoint must be an IP address. Host names are refused because a name checked now
+  could resolve elsewhere when the connection is made; the single exception is
+  `localhost`, accepted only while it resolves to loopback. URLs carrying credentials, a
+  query or a fragment are refused.
+* HTTP clients ignore proxy environment variables and do not follow redirects.
+* Models reported as served from a remote host (`remote_host`/`remote_model`, or a
+  `cloud` / `-cloud` tag) are refused by every provider, when the settings are saved (if
+  the endpoint is reachable) and again before each run. The OpenAI-compatible provider
+  also queries the endpoint's `/api/tags`, so selecting that provider for an Ollama
+  server does not get round the refusal.
+* A stored API key is kept only while provider and endpoint address stay the same, so it
+  is not sent to a different endpoint after a settings change.
 * Recommended host settings: `OLLAMA_NO_CLOUD=1`, default `OLLAMA_HOST` (loopback),
   no `OLLAMA_ORIGINS` widening.
 
@@ -111,14 +157,28 @@ LAN, the inference server must be on an isolated segment and access-controlled.
 ### T6 Audit tampering
 
 Controls
-* Hash chain plus append-only triggers; verification detects edits, removals and
-  reordering inside the chain and mismatches between stored AI runs and their logged hash.
+* Hash chain plus append-only triggers (on the audit log, artifacts, their normalised
+  timestamps and passage boundaries, AI runs and their sources, review decisions; source
+  file identity columns). `recursive_triggers` is on, so `INSERT OR REPLACE` cannot
+  remove a protected row unnoticed.
+* Verification detects edits, removals and reordering inside the chain, and recomputes
+  what the chain vouches for: stored AI runs against their logged hash; every stored
+  record of a dataset (with timestamps and passage boundaries) against the content hash
+  logged when its import finished, failed or was cancelled; source file identity,
+  withdrawn state and review decisions against their log entries; and the database
+  structure, triggers included, against the one this software creates.
+* The result states what it covers, what it does not cover and what could not be
+  checked (for example a dataset whose import is unfinished).
 * The head hash is shown and exported so it can be recorded outside the system.
 
+Not covered by verification: the source files on disk (hashed when registered and before
+and after each import, not at verification time), the derived full-text and vector
+indexes, case details, evidence item descriptions, conversations and job history.
+
 Residual risk: anyone with write access to the case files can rebuild a self-consistent
-chain. Tamper evidence against such an actor requires anchoring the head hash externally
-(written case notes, a signed export, WORM storage). Truncating the newest entries is only
-detectable against an externally recorded head.
+database and chain. Tamper evidence against such an actor requires anchoring the head
+hash externally (written case notes, a signed export, WORM storage). Truncating the newest
+entries is only detectable against an externally recorded head.
 
 ### T7 Over-trust in AI output
 
@@ -132,18 +192,41 @@ Controls
 ### T8 Imported case archives
 
 Controls
-* Archive entries are checked for traversal, absolute paths, links and unexpected files;
-  sizes are bounded; every file is verified against the manifest; the audit chain is
-  verified and the result shown.
-* Case databases are opened with `trusted_schema = OFF`.
+* Only entries with exactly the names this software writes are accepted (`case.db`,
+  `manifest.json`, `sources/<sha256>/<safe file name>`, `vectors/index_<n>.f32`);
+  directories, links, duplicates and anything else are refused. The archive must not
+  expand to more than 200 times its size (checked above 64 MiB) or to more than the free
+  disk space; every file is verified against the manifest's size and SHA-256 while it is
+  unpacked into a temporary directory.
+* Before anything is written to the imported database it is opened read-only and must
+  have exactly the schema this software creates for its version (tables, indexes and
+  triggers; so missing protective triggers or added ones are refused), pass SQLite's
+  `integrity_check` and `foreign_key_check`, and not be newer than this software.
+* Row values that name files must have the form this software writes: stored source
+  paths `sources/<sha256>/<name>` matching the row's hash, vector file names
+  `index_<id>.f32`. A source recorded as registered by path is resolved against this
+  installation's `import_roots` at every use, so an archive cannot make the workbench
+  read an arbitrary file.
+* Case details and the case identifier are type-checked and must match the manifest; a
+  clash with an existing case is refused.
+* The full verification of T6 runs on the imported case and its result, with whether
+  the head hash matches the manifest, is shown and written to the audit log. A case that
+  fails verification is **still imported**, with the problems shown; the examiner
+  decides what that means.
+* Case databases are opened with `trusted_schema = OFF`. Imported source copies are
+  marked read-only.
 
-Residual risk: manifest hashes show integrity in transit, not authorship. Import archives
-only from trusted sources.
+Residual risk: manifest hashes show integrity in transit, not authorship; a party who
+builds an archive can make it self-consistent. Import archives only from trusted
+sources.
 
 ### T9 Resource exhaustion
 
-Controls: bounded job concurrency, batch sizes, search time budgets, regular-expression
-match timeouts, prompt size budgeting, inference timeouts and cancellation.
+Controls: bounded job concurrency, a limit on answers generated at once
+(`max_concurrent_generations`), batch sizes, an upload size limit, parser limits (T2),
+search time budgets, regular-expression match timeouts, prompt size budgeting, inference
+timeouts and cancellation. One application per data directory (a lock file), so two
+servers cannot mistake each other's running jobs for leftovers of a crash.
 
 ## LAN deployment (Phase 3) – additional requirements
 

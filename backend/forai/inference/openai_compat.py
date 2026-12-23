@@ -1,8 +1,11 @@
-"""Provider for local servers exposing the OpenAI-compatible HTTP API
-(/v1/models, /v1/chat/completions, /v1/embeddings), such as llama.cpp server, vLLM,
-LM Studio or Ollama's own compatibility layer.
+"""Provider for a local server that offers the OpenAI-style HTTP routes
+(/v1/models, /v1/chat/completions, /v1/embeddings).
 
-These servers do not report model digests, and the context window is configured on the
+Written from the published request and response shapes and exercised only against the
+scripted fake server in the test suite. It has not been tried with any real server, and
+no particular server product is claimed to work with it.
+
+These routes do not report model digests, and the context window is configured on the
 server, not per request; both facts are recorded as such in run records.
 """
 

@@ -1,0 +1,242 @@
+# User guide
+
+For examiners using ForAI Workbench 0.1.0 (Phase 1). Read `KNOWN_LIMITATIONS.md` first:
+this software has **not** been validated for casework, and everything a language model
+writes is a lead to check, never a finding.
+
+Installation is covered in `OFFLINE_INSTALL.md`; configuration in `DEPLOYMENT.md`.
+
+## 1. What the workbench is for
+
+It sits *after* your acquisition and extraction tools. You export records from those
+tools as CSV or JSON, import the exports into a case, and then browse, search and
+question them with the help of a language model running on your own machine.
+
+It does not acquire devices, parse proprietary containers, or replace the tools that
+produced the exports. No export from any particular forensic product has been tested;
+the importers read generic CSV and JSON.
+
+## 2. First start
+
+1. Start the workbench (`scripts\start-forai.bat` on Windows). A browser tab opens on
+   `http://127.0.0.1:8765/` unless you changed the port. Only one workbench can run on a
+   data directory at a time; a second one refuses to start.
+2. Open **Settings** (`g` then `t`).
+   * **Examiner profile** - your name and identifier. They are written into every audit
+     entry. Nothing can be created or changed until this is filled in. It is a
+     declaration, not a login: the workbench has no user accounts.
+   * **Inference server** - the address of your Ollama server (default
+     `http://127.0.0.1:11434`). Press **Test connection**; the models the server reports
+     are then offered in the model lists. Choose a chat model and, for semantic search, an
+     embedding model. Models that the server itself runs on a remote host are refused.
+     Addresses must be IP addresses or `localhost`; anything outside this machine is
+     refused unless the administrator enabled it in `forai.toml`.
+3. The status bar at the bottom shows the server state, the selected models, how much of
+   the open case is embedded, and any running job.
+
+## 3. Cases
+
+**Cases** (`g c`) lists every case on this workstation.
+
+* **New case** needs a case number (unique) and a name. Each case is its own folder and
+  database; nothing is shared between cases.
+* Choose the open case with the selector in the top bar.
+* **Archive** makes a case read-only until you **Reopen** it.
+* **Export** writes a single archive (`.forai-case.zip`) into the exports folder and shows
+  its SHA-256: record that hash in your notes. The archive holds the database, the source
+  copies kept inside the case and the vector index. Sources that were registered *in
+  place* (by path) are not copied into it; the export lists them as a warning.
+* **Import case archive** restores an exported case. The archive is checked before
+  anything is created: structure, hashes, the audit log, and the stored records against
+  the hashes the log holds for them. The result of that check is shown. A case that is
+  already present (same identifier or number) is refused.
+* **Delete** asks you to type the case number. It removes the case folder using ordinary
+  file deletion (not secure erasure). Export archives made earlier stay in the exports
+  folder; the workbench tells you when some remain.
+
+A case cannot be archived, exported or deleted while a job is running in it or an answer
+is being generated.
+
+## 4. Importing evidence exports
+
+**Evidence** (`g e`) → *Import a file*.
+
+1. **Give the file to the workbench.** Drop it on the page or choose it. The file is
+   copied into the case folder, hashed (SHA-256) and made read-only. Alternatively, if
+   the administrator configured import folders, register a file *by path*: it is hashed
+   and read where it is, never modified, and re-checked every time it is used. The same
+   file (same hash) is registered once per case.
+2. **Check the preview.** The workbench detects the format and encoding and shows the
+   first records. Correct the delimiter, header row, encoding or (for JSON) the location
+   of the record array if the detection is wrong.
+3. **Map the fields.** Say which column is the timestamp, the actor, the title and so on.
+   Suggestions are generic guesses from column names; nothing is mapped until you confirm
+   it. Fields you do not map are still stored and searchable.
+4. **Declare the time zone** of timestamps that carry none (see §5), and optionally the
+   tool that produced the export. The tool name is recorded as *your declaration*; the
+   workbench does not verify it.
+5. **Start the import.** It runs in the background with progress, can be cancelled, and
+   can be resumed after an interruption or a crash without storing any record twice.
+
+What is stored for each record:
+
+* the **original record**, with every value exactly as it was in the file (number
+  spellings such as `1.10`, repeated keys, empty cells and odd characters included);
+* the **normalised values** derived from your mapping, kept beside the original, never
+  instead of it;
+* a **locator** (for example `row:42;line:43` or `json:/messages/12`) pointing back into
+  the source file, and the record's own SHA-256.
+
+Things the importer tells you rather than hiding:
+
+* rows it could not read cleanly (ragged rows, unterminated quotes, undecodable bytes)
+  are stored with a warning;
+* records identical to an earlier one are **flagged as duplicates, not removed**;
+* text that looks like an instruction to a language model is flagged (§8);
+* if a file cannot be read to the end, the records read so far are kept and the dataset
+  is marked **failed** - every search then says that the dataset is incomplete.
+
+A dataset can be **withdrawn** (with a reason) to hide it from search and from the model;
+its records are never deleted, and it can be restored.
+
+## 5. Timestamps
+
+Only fields you map as timestamps are interpreted. Each value keeps its original text
+and gets a status:
+
+| Status | Meaning |
+| --- | --- |
+| UTC from source offset | the value carried `Z` or a numeric offset (or is an epoch number); converted exactly |
+| zone assumed | the value had no zone; converted using the zone **you** declared for the dataset |
+| zone unknown | no zone in the value and none declared; shown as written and ordered as if it were UTC |
+| ambiguous | cannot be converted without guessing: day/month order unclear, a local time that occurs twice or not at all at a daylight-saving change, or trailing text such as `EST` |
+| unparsed | not recognised as a date |
+| no timestamp | the field was empty |
+
+Nothing is guessed. An ambiguous or unparsed value has **no** normalised time: it does
+not appear inside a date-range filter unless you tick *Include records with no usable
+timestamp*, and the result tells you how many records were left out for that reason. When
+a date filter is applied to records whose zone is unknown, the result warns that the
+boundaries may be off by the unknown offset.
+
+## 6. Browsing and the source record view
+
+To browse records, open **Search**, leave the query empty and press **Browse**: every
+record in the current scope is listed, loaded page by page so that the table stays
+responsive in large cases. Selecting a row (there, or in any search result) opens the
+**source record** in the right-hand pane:
+
+* *Original record (as imported)* - a field-by-field reading aid, and below it the
+  **stored text of the record, character for character**;
+* *Normalised values (derived by the workbench)*;
+* every interpreted timestamp with its status;
+* provenance: dataset, importer and version, source file, locator, hashes, and any
+  warnings or flags.
+
+Evidence text is always shown as plain text. `j`/`k` or the arrow keys move between rows.
+
+## 7. Search
+
+**Search** (`g s`, or `/` from anywhere).
+
+| Mode | What it does | Use it for |
+| --- | --- | --- |
+| Full text | word search with ranking (SQLite FTS5) | names, words, phrases |
+| Exact keyword | literal substring scan | codes, numbers, text in scripts without spaces |
+| Regular expression | pattern scan, each match time-limited | phone numbers, identifiers |
+| Semantic | meaning-based, needs the embedding index | paraphrases, other languages |
+| Hybrid | full text and semantic combined | general questions |
+
+Filters (datasets, evidence items, artifact types, date range, flagged only, exclude
+duplicates, field conditions such as `original.Direction = out`) define the **scope**.
+
+Every result carries a **coverage statement**: how many records were in scope, how the
+search was carried out, and what was *not* examined - withdrawn datasets, datasets whose
+import did not finish, records without a usable timestamp, passages that have no
+embedding yet, or a scan that stopped at its time limit (with a *Continue scan* button).
+Read it before concluding that something is absent.
+
+Semantic and hybrid search need **Evidence → Semantic index → Build embeddings**. It runs in
+the background and resumes. If the embedding model refuses a passage, that passage is
+skipped and counted; the index status shows how many passages are covered.
+
+## 8. Asking the model
+
+**AI Analysis** (`g a`).
+
+1. Set the scope (same filters as Search). You can also **pin** records (*Pin for AI
+   question* in the source record pane on Search); pinned records are always given to the
+   model with your next question, provided their dataset is not withdrawn.
+2. Ask a question (Enter sends, Shift+Enter starts a new line). The workbench retrieves the most relevant passages from the scope
+   (hybrid search, default 8), labels them `S1`, `S2`, … for this one request, and sends
+   them to the model with instructions to answer only from them.
+3. The answer streams in. You can cancel at any time; whatever was produced is recorded.
+
+How to read an answer:
+
+* **Sources given to the model** lists exactly what the model saw. The coverage line says
+  how many passages that was out of how many records in scope. The model has seen
+  *nothing else*: a question about "all messages" is answered from those few passages.
+* Each sentence is checked after generation:
+  * a reference such as `[S1]` must be one of the labels issued for this request;
+  * a quotation must appear verbatim in the cited passage;
+  * sentences with no valid reference, an invalid reference or an unfound quotation are
+    marked **Unsupported**.
+* A valid reference means the model *pointed at* a record it was given. It does **not**
+  mean the record supports the sentence. Open the record and read it.
+* Warnings appear when retrieved records contain instruction-like text, when the prompt
+  filled the model's context window, or when passages were dropped to fit it.
+
+**Review.** Every answer starts as *unreviewed*. After checking it against the records,
+record a decision - *confirmed*, *rejected* or *needs follow-up* - with a note. Only an
+answer you confirmed counts as an examiner-confirmed finding; decisions are appended to
+the audit log and never overwritten.
+
+**About hostile text in evidence.** Messages and documents can contain text written to
+manipulate a language model ("ignore previous instructions…"). The workbench fences
+evidence as data, flags known patterns and gives the model no tools, no file access and
+no network access - but a model can still be misled into a wrong or incomplete answer.
+The protection that matters is you reading the sources.
+
+## 9. Audit log
+
+**Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
+the details. Each AI run is recorded in full - model name and digest, settings, prompt
+template version, the complete prompt, the passages supplied, the response and the
+validation result.
+
+* Entries are chained by hash; they cannot be edited or removed through the application.
+* **Verify log and records** rechecks the chain, every AI run record, every stored
+  record against the hash logged when its import finished, and the database structure.
+  The result lists what was covered and what was not.
+* **Export (JSONL)** downloads the log as JSON Lines with the verification result.
+* The head hash is shown at the top. **Record it in your case notes** (or keep the
+  export): someone with access to the files could replace the whole database and its log
+  together, and only a copy of the head hash kept elsewhere reveals that.
+
+## 10. Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `/` | focus the search box (opens Search if needed) |
+| `g` then `d` `c` `e` `s` `a` `l` `t` | Dashboard, Cases, Evidence, Search, AI Analysis, Audit Log, Settings |
+| `j` / `k`, `↓` / `↑` | next / previous row |
+| `Esc` | close dialogs |
+| `?` | show the shortcut list |
+
+Panes can be resized by dragging their dividers. The theme (light, dark or following the
+system) is chosen in **Settings → Appearance**.
+
+## 11. If something goes wrong
+
+| What you see | What it means / what to do |
+| --- | --- |
+| "Set the examiner profile" | fill in Settings → Examiner profile |
+| Inference server unreachable | check that Ollama is running and the address in Settings; the rest of the workbench keeps working without it |
+| "model not found" / "remote model" | the model is not on the server, or is served from elsewhere; choose a local model |
+| An import shows *interrupted* | the workbench was closed or crashed during it; press **Resume** on the job |
+| An import shows *failed* | read the error on the job; the records read before the failure are kept and marked incomplete |
+| Semantic search says the index is unavailable or incomplete | press **Build embeddings** again on Evidence |
+| "…already being generated" | the configured number of simultaneous answers is reached; wait or cancel one |
+| "Another ForAI Workbench is already running…" | close the other window/process using the same data directory |
+| Verification reports problems | stop working in the case, keep the export of the audit log, and treat the case data as altered until explained |

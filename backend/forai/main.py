@@ -33,7 +33,6 @@ log = logging.getLogger("forai")
 def create_app(config: AppConfig | None = None) -> FastAPI:
     config = config or load_config()
     store = CaseStore(config)
-    store.init()
     registry.load_builtin(config.extra_importer_modules)
     jobs = JobManager(store, max_workers=config.max_concurrent_jobs)
     jobs.register("ingest", run_ingest)
@@ -42,10 +41,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        # Before anything is touched: a second server on this data directory would take
-        # the first one's running jobs for leftovers of a crash.
+        # Before anything in the data directory is created, migrated or read: a second
+        # server would otherwise upgrade the registry under the first one, and take its
+        # running jobs for leftovers of a crash.
         lock.acquire()
         try:
+            store.init()
             recovered = jobs.recover()
             if recovered:
                 log.warning("%d job(s) were interrupted by the previous shutdown and can be resumed",

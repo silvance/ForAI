@@ -40,8 +40,11 @@ the tests pass.
    identities are never merged automatically.
 9. **Everything that matters is audited.** State changes and every AI run go through
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
-   `ai_runs`, `ai_run_sources` are append-only (triggers enforce it); never add an
-   UPDATE/DELETE path for them.
+   `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources` and `ai_run_reviews` are
+   append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   log vouches for must stay verifiable: if you store something new that matters, put a
+   hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
+   list it under `covers` / `does_not_cover` there.
 10. **Strict case isolation.** Every query runs on one case's database. No cross-case
     joins, caches or global indexes.
 11. **No unproven claims.** Do not describe anything as forensically sound, validated, or
@@ -59,6 +62,8 @@ backend/forai/
   config.py settings.py     start-up configuration (file/env) vs UI-editable settings
   db/                       connection helper, numbered SQL migrations (case/, registry/)
   audit.py                  hash-chained append-only log
+  integrity.py              whole-case verification: the log plus the records it vouches for
+  instance.py               one running server per data directory (OS file lock)
   cases.py                  case lifecycle, export/import archives
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
@@ -67,7 +72,7 @@ backend/forai/
   inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
   rag/                      prompt templates, injection guard, citation validation, run records
   api/                      FastAPI routers
-  security.py               Host/Origin checks and response headers
+  security.py               Host/Origin/application-header checks, response headers, safe 500s
 backend/tests/              pytest suite; fake_inference.py is a scripted fake endpoint
 frontend/src/               React UI (pages/, components/, api/, lib/, state/)
 samples/synthetic/          generator + generated fictional data
@@ -90,6 +95,9 @@ npm run build                   # output: frontend/dist (not committed)
 
 # whole application with synthetic data and a fake model
 backend/.venv/bin/python scripts/demo.py
+
+# offline bundle (needs a Python that has pip - not the uv-created .venv - and a built UI)
+python3 scripts/build_offline_bundle.py --target windows --python-version 3.12
 ```
 
 After changing dependencies: `uv lock`, then regenerate both exports
@@ -110,18 +118,28 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   fixed allow-lists.
 * Database changes are new numbered files in `forai/db/migrations/{case,registry}/`.
   Never edit a migration that has shipped. Update `docs/DATABASE_SCHEMA.md` with it.
+  The schema is fingerprinted: case import and verification compare a database with what
+  the migrations produce at its version, so anything created outside a migration (even an
+  index) makes cases fail verification. An older case database is migrated when opened.
 * All writes go through `forai.db.tx(conn)` (`BEGIN IMMEDIATE`).
 * Prompt wording is versioned: any change to `forai/rag/prompts.py` text needs a new
   `TEMPLATE_VERSION`, because the version is recorded with each run.
 * Importer output must be deterministic; bump the importer's `version` when output for
   the same input would change. See `docs/IMPORTER_DEVELOPMENT.md`.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.
+  Malformed input is a 4xx, never a 500; add a case to
+  `tests/test_hardening.py::test_malformed_input_is_a_client_error` for new endpoints.
+* Every state-changing request must carry the `X-ForAI-Request` header
+  (`forai/security.py`). The UI adds it in `frontend/src/api/client.ts`; anything else that
+  calls the API (tests, scripts) must add it too. Do not exempt an endpoint.
 * Frontend: function components, no UI framework, no runtime dependency beyond React and
   `@tanstack/react-virtual`; all styling in `src/styles.css` with CSS variables for the
   light and dark themes; no inline scripts (the CSP forbids them); large lists are
   virtualised and paged from the server.
 * Tests accompany behaviour. Use the fake inference server for anything involving a
-  model; never make tests depend on a real model or on the network.
+  model; never make tests depend on a real model or on the network. An assertion that
+  cannot fail is not a test. The full backend suite takes a few minutes
+  (`tests/test_restart.py` starts and kills real server processes).
 * Keep `CHANGELOG.md` and `docs/KNOWN_LIMITATIONS.md` current in the same change.
 
 ## Verifying inference behaviour
@@ -130,6 +148,13 @@ The test suite cannot show how a real server behaves. When touching
 `forai/inference/` check the current official Ollama API documentation rather than
 relying on memory, and run `scripts/smoke_ollama.py` against a real server if one is
 available. If it is not, say so in the change description.
+
+## What has never been run
+
+No real Ollama server, no real model and no Windows machine were available while this
+was built. `scripts/*.bat`, `scripts/*.ps1` and the Windows branch of `forai/instance.py`
+are unexecuted. Do not describe any of it as working until someone has run it; record the
+result in `docs/KNOWN_LIMITATIONS.md` when they do.
 
 ## Before finishing a change
 

@@ -14,14 +14,21 @@ need the validation work in Phase 4 and representative sanitised samples.
 |------|-----------|
 | Application shell | FastAPI service, React UI, light/dark themes, status bar |
 | Case management | create, open, archive, reopen, export, import, delete with confirmation; evidence items |
-| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers; mapping; preview; progress, cancel, resume; duplicate flagging |
+| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers; mapping; preview; progress, cancel, resume; duplicate flagging; source hash checked before and after each import |
 | Source record viewer | original record, normalised values, provenance, warnings |
 | Inference | provider abstraction; Ollama and OpenAI-compatible providers; endpoint policy; model discovery; settings |
 | Search | full-text, exact keyword, regular expression, semantic, hybrid; shared filters |
 | Evidence-grounded chat | scoped retrieval, streaming, cancellation, validated citations, review status |
-| Audit | hash-chained log, verification, export |
+| Audit | hash-chained log; verification of the chain and of the stored records, AI runs and reviews it vouches for; export |
+| Packaging | offline bundle builder and verifier; install and launch scripts |
 
 Details: `PHASE1_PLAN.md`.
+
+What Phase 1 has not been through: it was built and tested on Linux with synthetic data
+and a scripted fake inference server. It has not been run against a real Ollama server or
+any real model, and nothing has been run on Windows (the `.bat` and `.ps1` scripts have
+never been executed). Those checks are the first work of any deployment, and the
+installation procedure on Windows is only signed off in Phase 4.
 
 ## Phase 2 – Specialised workflows
 

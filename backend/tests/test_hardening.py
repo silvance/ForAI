@@ -277,7 +277,25 @@ def test_interrupted_deletion_can_be_completed(env) -> None:
 ])
 def test_safe_filename(name: str, expected: str) -> None:
     assert safe_filename(name) == expected
-    assert safe_filename(safe_filename(name)) == safe_filename(name)
+    assert safe_filename(expected) == expected  # stored names are checked by re-applying it
+
+
+def test_long_file_names_are_shortened_keeping_the_extension(env, tmp_path: Path) -> None:
+    long_name = "export of everything " * 10 + ".jsonl"  # 216 characters
+    stored = safe_filename(long_name)
+    assert len(stored) == 96 and stored.endswith(".jsonl") and safe_filename(stored) == stored
+    assert safe_filename("x" * 300) == "x" * 96
+    assert safe_filename("a" * 200 + ". .csv") == "a" * 92 + ".csv"
+    # End to end: the copy is stored under the short name, the full name is kept beside it.
+    case = env.make_case()
+    source = tmp_path / long_name
+    source.write_text('{"id":1,"msg":"one"}\n{"id":2,"msg":"two"}\n', encoding="utf-8")
+    dataset = env.ingest(case, source)
+    assert dataset["record_count"] == 2 and dataset["importer"] == "json_generic"
+    registered = env.ok(env.client.get(f"/api/cases/{case}/sources"))["sources"][0]
+    assert registered["original_filename"] == long_name
+    assert registered["stored_path"].endswith("/" + stored)
+
 
 
 def test_network_and_device_paths_are_refused_before_touching_the_file_system(tmp_path: Path,

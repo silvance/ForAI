@@ -85,31 +85,37 @@ def embed_texts(provider: InferenceProvider, model: str, texts: list[str],
     raise last
 
 
+_NOT_ABOUT_ONE_PASSAGE = ("connection", "timeout", "model_not_found", "remote_model")
+# This many passages refused one after another is taken to mean the endpoint is not
+# working, rather than that each passage is unacceptable; the job then fails.
+_REFUSED_IN_A_ROW = 8
+
+
 def embed_tolerant(provider: InferenceProvider, model: str, texts: list[str],
                    check: Any = None) -> tuple[list[list[float] | None], str]:
     """Embed a batch, isolating any single passage the model will not accept.
 
     Returns one vector per text, ``None`` for a passage that failed on its own, and the
-    first such error. Failures that are not about one passage (endpoint unreachable, model
-    missing, every passage of the batch refused) are raised."""
+    first such error. Failures that are plainly not about one passage (endpoint
+    unreachable, model missing) are raised; the caller decides when too many refusals in
+    a row mean the endpoint is not working (see ``run_embedding``)."""
     try:
         return list(embed_texts(provider, model, texts, check)), ""
     except InferenceError as exc:
-        if exc.kind in ("connection", "timeout", "model_not_found", "remote_model") or len(texts) == 1:
+        if exc.kind in _NOT_ABOUT_ONE_PASSAGE:
             raise
+        if len(texts) == 1:
+            return [None], exc.message
     out: list[list[float] | None] = []
     first_error = ""
     for text in texts:
         try:
             out.append(embed_texts(provider, model, [text], check, retry=False)[0])
         except InferenceError as exc:
-            if exc.kind in ("connection", "timeout", "model_not_found", "remote_model"):
+            if exc.kind in _NOT_ABOUT_ONE_PASSAGE:
                 raise
             out.append(None)
             first_error = first_error or exc.message
-    if all(vector is None for vector in out):
-        raise InferenceError("server", f"the embedding model refused every passage of a batch: "
-                                       f"{first_error}")
     return out, first_error
 
 
@@ -175,6 +181,7 @@ def run_embedding(ctx: JobContext) -> None:
         embedded_now = 0
         skipped: list[int] = []
         skip_error = ""
+        refused_in_a_row = 0
         ctx.set_progress(done, total, "embedding")
         after = 0
         while True:
@@ -195,6 +202,12 @@ def run_embedding(ctx: JobContext) -> None:
             kept = [(r, v) for r, v in zip(rows, results, strict=True) if v is not None]
             skipped.extend(r["id"] for r, v in zip(rows, results, strict=True) if v is None)
             skip_error = skip_error or error
+            for vector in results:
+                refused_in_a_row = refused_in_a_row + 1 if vector is None else 0
+                if refused_in_a_row >= _REFUSED_IN_A_ROW:
+                    raise InferenceError(
+                        "server", f"the embedding model refused every passage it was given "
+                                  f"({refused_in_a_row} in a row): {skip_error[:300]}")
             if not kept:
                 continue
             vectors = np.asarray([v for _, v in kept], dtype=np.float32)

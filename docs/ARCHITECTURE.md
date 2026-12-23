@@ -11,7 +11,8 @@ and `DECISIONS.md` cover their own subjects.
 
 ```
  Browser (React + TypeScript UI, served from the same origin)
-        |  HTTP on 127.0.0.1 only (JSON, NDJSON upload, SSE for streaming answers)
+        |  HTTP on 127.0.0.1 only (JSON; raw request bodies for file uploads;
+        |  SSE for streaming answers; JSON Lines for the audit export)
         v
  FastAPI application (one Python process)
    |- api/         request validation, case scoping, examiner identity
@@ -22,13 +23,18 @@ and `DECISIONS.md` cover their own subjects.
    |- inference/   provider abstraction (Ollama, OpenAI-compatible), endpoint policy
    |- jobs         in-process background jobs with checkpoints in the case database
    |- audit        hash-chained append-only log
+   |- integrity    whole-case verification (the chain and what it vouches for)
+   |- security     Host/Origin/request-header checks and response headers
+   |- instance     one running application per data directory (lock file)
         |
         +--> data directory
         |      registry.db                     cases index, settings, workbench audit log
+        |      forai.lock                      held while the application runs
         |      cases/<case-uuid>/case.db       everything about one case
         |      cases/<case-uuid>/sources/      copies of uploaded export files (read-only)
         |      cases/<case-uuid>/vectors/      embedding matrices (float32, append-only)
         |      exports/                        case archives produced on request
+        |      tmp/                            uploads and archives while they are checked
         |
         +--> inference endpoint (default http://127.0.0.1:11434, Ollama REST API)
 ```
@@ -43,11 +49,16 @@ changing the data model; none is needed to meet the Phase 1 goals.
    database. A request is bound to exactly one case and receives a connection to that
    database only. There is no query that spans cases and no `ATTACH`.
 2. **Evidence is read, never written.** Source files are opened read-only. Uploaded copies
-   are stored under their SHA-256 and marked read-only. Artifact rows are immutable
-   (database triggers reject `UPDATE` and `DELETE`).
+   are stored under their SHA-256 and marked read-only. Artifact rows, their normalised
+   timestamps and their passage boundaries are immutable (database triggers reject
+   `UPDATE` and `DELETE`).
 3. **Original beside normalised.** Each artifact keeps the complete original record
-   verbatim (`original_json`) next to any normalised value. Normalisation never replaces a
-   source value, and a value that cannot be normalised stays unnormalised and is flagged.
+   (`original_json`) next to any normalised value: for JSON sources with the key order,
+   number spellings and repeated keys of the file, for delimited text every cell as
+   decoded text. It is the parsed record re-serialised, not a byte copy of the file; the
+   bytes stay in the source file, which the locator points into. Normalisation never
+   replaces a source value, and a value that cannot be normalised stays unnormalised and
+   is flagged.
 4. **Deterministic first.** Parsing, timestamp handling, hashing, search, citation checking
    and entity-style pattern work use conventional code. The model is used only where
    language understanding is the point.
@@ -63,8 +74,12 @@ changing the data model; none is needed to meet the Phase 1 goals.
    who, when, which model and digest, which settings, the complete prompt, the exact
    passages retrieved, the response, and later review decisions.
 9. **Honest coverage.** Every search and every answer states what was examined (for
-   example "8 passages selected from 41,203 artifacts in scope; 62% of the scope has
-   embeddings"). The UI never presents a retrieval as a full review.
+   example "8 passage(s) were given to the model: 0 pinned by the examiner and 8 selected
+   by hybrid search from 41203 artifact(s) in the examiner's scope. The other artifacts
+   were not shown to the model."). The statement also says when withdrawn datasets are
+   left out, and warnings name datasets whose import did not finish, records a date
+   filter excludes for want of a timestamp, and timestamps of unknown zone inside a date
+   filter. The UI never presents a retrieval as a full review.
 10. **Offline by default.** No CDN, telemetry, cloud API or external font. Inference
     endpoints are restricted by an address policy; cloud-backed models are refused.
 
@@ -78,11 +93,17 @@ changing the data model; none is needed to meet the Phase 1 goals.
 * `case.db` holds case information, evidence items, source files, datasets, artifacts,
   the FTS5 index, chunk and vector bookkeeping, jobs, conversations, AI runs, reviews and
   the case audit log. A case directory can be copied, backed up or exported as a unit.
-* SQLite runs in WAL mode with foreign keys on. Connections are short-lived (one per
-  request or job), which keeps Windows file locking simple and makes case deletion safe.
+* SQLite runs in WAL mode with foreign keys and recursive triggers on. Connections are
+  short-lived (one per request or job), which keeps Windows file locking simple. A case
+  cannot be archived, exported or deleted while a job or an answer is running in it
+  (409 `case_busy`).
 * Schema changes are numbered SQL files applied by a small migration runner
-  (`PRAGMA user_version`). There is no ORM: the application depends on FTS5, row-value
-  keyset pagination and triggers, and plain SQL keeps the schema reviewable.
+  (`PRAGMA user_version`). A case database written by an older version is migrated when
+  it is opened; one written by a newer version is refused. There is no ORM: the
+  application depends on FTS5, row-value keyset pagination and triggers, and plain SQL
+  keeps the schema reviewable.
+* One application per data directory: `forai.lock` is locked at start-up, and a second
+  server pointed at the same directory refuses to start.
 
 ### 3.2 Ingestion
 
@@ -94,47 +115,75 @@ register source  ->  sniff format  ->  preview + suggested mapping  ->  examiner
 * **Importers** are plug-ins implementing a small interface (`sniff`, `preview`,
   `iter_records`). The core never inspects a file format itself. Phase 1 ships generic
   CSV/TSV and JSON/JSON Lines importers. See `IMPORTER_DEVELOPMENT.md`.
-* **Mapping** is data, not code: which source field is the timestamp, the text body, the
-  actor and so on, plus time-zone and date-order assumptions. The mapping used is stored
+* **Mapping** is data, not code: which source field is the primary timestamp, the title,
+  the actor, the recipients, the original identifier and path, which further fields are
+  timestamps, which fields to leave out of the search text, plus time-zone, date-order
+  and epoch-unit assumptions. The mapping used is stored
   with the dataset and written to the audit log. Suggested mappings come from generic
   column-name heuristics and are always shown to the examiner before use.
 * **No tool compatibility is claimed.** `source_tool` is a label the examiner supplies.
   Tool-specific profiles will be added only from representative sanitised samples.
 * **Streaming and resumable.** Records are read one at a time and inserted in batches;
-  each batch commits together with its checkpoint. An interrupted job resumes from the
-  last committed record after the source file's hash is re-verified.
+  each batch commits together with its checkpoint. An interrupted job can be resumed by
+  the examiner; it continues from the last committed record after the source file's hash
+  is re-verified. The source file is hashed before the first record is read and again
+  after the last, and the dataset fails if either hash differs from the registered one.
+* **Sources registered by path** must lie inside a directory listed in `import_roots`.
+  The path is resolved and checked at registration and again at every later use, network
+  (UNC) and device paths are refused, and the file's size is compared on every use.
 * **Duplicates are flagged, not dropped.** A source file whose hash is already registered
-  needs explicit confirmation. A record whose canonical hash matches an earlier artifact
-  is stored with `duplicate_of` set.
+  in the case is not registered a second time; the existing registration is returned.
+  Ingesting a source that already has a dataset (one that is neither withdrawn nor
+  failed) needs explicit confirmation (409 `duplicate_source` otherwise) and creates a
+  further dataset. A record whose stored original has the same hash as an earlier
+  artifact is stored with `duplicate_of` set.
 * **Timestamps.** Explicit offsets are converted to UTC. Naive values are converted using
-  the time zone the examiner declared for the dataset and marked `assumed_tz`; if the
-  examiner declared it unknown they are marked `unknown_tz`. Ambiguous or unparseable
-  values keep only their original text. Nothing is guessed silently.
+  the time zone the examiner declared for the dataset and marked `assumed_tz`; if no zone
+  is declared (the default is "unknown") they are marked `unknown_tz` and compared as
+  written. A local time that falls in a daylight-saving gap or overlap, a value that can
+  be read in more than one way, and an unparseable value keep only their original text,
+  with status `ambiguous` or `unparsed`. Nothing is guessed silently.
+* **What an import stored is hashed into the audit log.** When an import finishes, fails
+  or is cancelled, a digest of every record the dataset holds is written to the audit
+  entry; verification recomputes it (§3.7).
 
 ### 3.3 Search and retrieval
 
-One filter model (datasets, evidence items, artifact types, date range, metadata
+One filter model (datasets, evidence items, artifact types, date range with or without
+undated records, flagged-only, exclude-duplicates, include-withdrawn, metadata
 conditions) is shared by the artifact browser, every search mode and AI scope.
 
 | Mode | Mechanism | Coverage |
 |------|-----------|----------|
-| Full-text | SQLite FTS5 (`unicode61`), BM25 ranking | all artifacts in scope |
-| Exact keyword | substring scan, optional Unicode case folding | scope, within a time budget (reported) |
-| Regular expression | `regex` module with per-match timeout | scope, within a time budget (reported) |
+| Full-text | SQLite FTS5 (`unicode61`), BM25 ranking | all artifacts in scope (whole words only) |
+| Exact keyword | substring scan, case-insensitive by Unicode case folding unless case-sensitive is chosen | scope, within a time budget of 8 s per request; where the scan stopped is reported and it can be continued |
+| Regular expression | `regex` module with a 0.25 s per-record match timeout | as for keyword; records that timed out are counted |
 | Semantic | exact cosine search over stored embeddings | embedded portion of scope (reported) |
-| Hybrid | reciprocal rank fusion of full-text and semantic | as above |
+| Hybrid | reciprocal rank fusion (k = 60) of full-text (any of the query's words) and semantic | full-text over the scope, semantic over its embedded portion; falls back to full-text only, with a warning, when no embeddings are usable |
 
-**Vector index.** Embeddings are stored as an append-only `float32` matrix per embedding
-model, with row bookkeeping in SQLite. Search is an exact, blocked matrix product over a
-memory-mapped file. This deliberately replaces FAISS for now; the justification is in
-`DECISIONS.md` (D-03). The `VectorStore` interface allows an approximate index to be
-added when measurements justify it.
+**Vector index.** Embeddings are stored as an append-only `float32` matrix per vector
+index (provider, embedding model, model digest, dimensions and prefixes), with row
+bookkeeping in SQLite. Search is an exact, blocked matrix product over a memory-mapped
+file (`FlatVectorStore` in `search/vector_store.py`, NumPy only). This deliberately
+replaces FAISS for now; the justification is in `DECISIONS.md` (D-03). There is no
+abstract vector-store interface and no approximate index; one would be added only when
+measurements justify it.
+
+The embedding job is resumable. A passage the embedding model refuses is skipped and
+counted (in the job message and the `index.embedded` audit entry) rather than failing the
+whole run; skipped passages are not covered by semantic search and the coverage
+statement's "embedded of total" figures show the gap. If eight passages in a row are
+refused, the endpoint is taken to be not working and the job fails with the model's
+error. If a vector file is missing or
+shorter than the database expects, semantic search is unavailable for that index until
+the next embedding run, which discards the bookkeeping for the lost rows and recomputes
+them (audited as `index.repaired`).
 
 ### 3.4 Evidence-grounded AI
 
 ```
-question + scope
-   -> retrieve passages (hybrid, inside scope)
+question + scope (+ records pinned by the examiner)
+   -> retrieve passages (hybrid by default; full-text or semantic on request), inside scope
    -> assign labels S1..Sn, fit to the context budget
    -> build prompt from a versioned template (evidence fenced with a per-request nonce)
    -> stream the answer (SSE to the browser)
@@ -142,6 +191,25 @@ question + scope
    -> store the run (immutable) and append it to the audit log
    -> examiner reviews: confirmed / rejected / needs follow-up
 ```
+
+* The prompt is two messages, system and user (template `evidence_qa`, version 2). Each
+  record is fenced with `<<EVIDENCE nonce Sn>>` lines; earlier turns of the conversation
+  are placed inside the user message, fenced with `<<EARLIER nonce n>>`, and described
+  to the model as unverified context that must not be cited. Look-alike fence markers in
+  evidence text and header values are broken up before they reach the prompt, and header
+  values (which can come from evidence) are stripped of line breaks and separators.
+* A pinned record may lie outside the search scope (this is stated in a warning), but a
+  record from a withdrawn dataset is refused (422 `pinned_withdrawn`) unless the scope
+  includes withdrawn datasets.
+* An `ai.run.started` audit entry is written before the model is contacted. A run record
+  is written however the run ends: completed, failed, cancelled by the examiner, or
+  abandoned because the browser went away.
+* Cancellation is addressed by case and run. The number of answers generated at once is
+  limited by the setting `max_concurrent_generations` (default 2); a further request is
+  refused with 409 `generation_limit`.
+* Labels are ASCII only (`S` and digits). Quotations of eight or more characters are
+  checked verbatim (ignoring case and spacing) against the cited passages; shorter ones
+  are counted (`quotes_too_short_to_check`) but not checked.
 
 The answer is displayed sentence by sentence with one of four statuses:
 
@@ -157,29 +225,52 @@ mean the statement is true; that judgement belongs to the examiner, and the UI s
 ### 3.5 Inference providers
 
 `InferenceProvider` defines health, model listing, model details, streaming chat,
-structured (JSON-schema) chat and batch embeddings. Implementations:
+non-streaming chat, both with an optional JSON schema for the response, and batch
+embeddings. Implementations:
 
 * **Ollama** – `/api/version`, `/api/tags`, `/api/show`, `/api/ps`, `/api/chat`,
-  `/api/embed`, checked against the official API reference (see `DEPLOYMENT.md`).
-* **OpenAI-compatible** – `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`.
+  `/api/embed`, written from the official API reference. It has **not** been run against
+  a real Ollama server (see `DEPLOYMENT.md`).
+* **OpenAI-compatible** – `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`. Not
+  tested against any real server; no particular server product is claimed to work.
 
-The endpoint policy allows loopback addresses only. Private-network addresses need an
-explicit setting in the configuration file, and public addresses need a second one.
-Models that Ollama reports as remote (`remote_host`, `:cloud`) are refused.
+Both are exercised only against the scripted fake server in `backend/tests/`.
+
+The endpoint policy allows loopback addresses only. The endpoint must be given as an IP
+address; the only host name accepted is `localhost`, and only while it resolves to
+loopback. Private-network addresses need an explicit setting in the configuration file,
+and public addresses need a second one. HTTP clients ignore proxy settings from the
+environment and do not follow redirects. Models an endpoint reports as served from a
+remote host (`remote_host`, `remote_model`, or a `cloud` / `-cloud` tag) are refused by
+both providers; the OpenAI-compatible provider also asks the endpoint's `/api/tags`, so
+that choosing it for an Ollama server is not a way around the refusal.
 
 ### 3.6 Jobs
 
 Long operations (ingestion, embedding) run on a bounded thread pool. Job state, progress
-and checkpoints live in the case database, so a restart can show and resume them. A job
-checks its cancellation flag between batches.
+and checkpoints live in the case database. At start-up, jobs left queued or running by a
+previous process are marked `interrupted`; the examiner resumes them from the UI and they
+continue from their checkpoint. A job checks its cancellation flag between batches.
 
 ### 3.7 Audit
 
 Each case has a hash-chained log: every entry stores the hash of the previous entry and
 its own SHA-256 over a canonical serialisation. Triggers reject updates and deletes.
-Verification walks the chain and cross-checks stored AI runs against the hashes recorded
-at the time. The log can be exported as JSON Lines with its head hash. Limits of this
-mechanism are stated in `THREAT_MODEL.md`.
+
+Verification (`forai/integrity.py`) walks the chain and then recomputes what the chain
+vouches for: each stored AI run against the hash logged when it was written; every
+stored record of each dataset, with its normalised timestamps and passage boundaries,
+against the content hash logged when its import ended; source file identity, dataset
+withdrawals and review decisions against their log entries; and the database structure,
+triggers included, against the one this software creates. The result says what it
+covers, what it does not cover (source files on disk, the derived full-text and vector
+indexes, case details, conversations, job history) and what could not be checked. The
+same verification runs when a case archive is imported, and its result is the trailer of
+an audit export (JSON Lines: a header with the genesis hash, every entry, the trailer).
+
+Verification cannot show that the database and its log were not replaced together, or
+that the newest entries were not removed; for that the head hash must be compared with a
+copy kept outside the system. Limits of this mechanism are stated in `THREAT_MODEL.md`.
 
 ### 3.8 User interface
 
@@ -208,6 +299,7 @@ backend/forai/        application package
 backend/tests/        pytest suite
 frontend/             React + TypeScript UI (Vite)
 samples/synthetic/    generator and synthetic demonstration data
-scripts/              Windows launch, offline bundle and smoke-test scripts
+scripts/              launch scripts (Windows .bat/.ps1, POSIX .sh), offline bundle
+                      builder and verifier, Ollama smoke test, demo
 docs/                 this documentation
 ```

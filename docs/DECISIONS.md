@@ -16,8 +16,9 @@ No ORM, no Alembic. *Why:* isolation and portability by construction; the schema
 FTS5, triggers and row-value pagination, which are clearer in SQL.
 
 ### D-03 Exact memory-mapped vector search instead of FAISS (deviation)
-Embeddings are stored as an append-only `float32` matrix per embedding model and searched
-exactly with blocked matrix products (NumPy/BLAS).
+Embeddings are stored as an append-only `float32` matrix per vector index (provider,
+embedding model, model digest, dimensions, prefixes) and searched exactly with blocked
+matrix products over a memory map (NumPy/BLAS). FAISS is not a dependency.
 
 *Why this instead of FAISS now*
 * **Reproducibility.** Exact search returns the same neighbours for the same data and
@@ -30,17 +31,21 @@ exactly with blocked matrix products (NumPy/BLAS).
 * **Fewer native dependencies** to stage and validate on an air-gapped Windows machine.
 * **Adequate speed for the target.** One million 1024-dimension vectors is about 4 GB on
   disk; a full scan is expected to take around a second on the target hardware. This is
-  an estimate and must be measured in Phase 4.
+  an estimate, not a measurement, and must be measured in Phase 4.
 
-*When to revisit:* if measured latency on real case sizes is unacceptable. The
-`VectorStore` interface lets a FAISS (or similar) index be added as a derived, rebuildable
-accelerator while the flat file stays the canonical store.
+*When to revisit:* if measured latency on real case sizes is unacceptable. The store is
+one small class (`FlatVectorStore`: `count`, `append`, `truncate`, `search`); there is no
+abstract interface yet. A FAISS (or similar) index could be added behind it as a derived,
+rebuildable accelerator while the flat file stays the canonical store.
 
 ### D-04 In-process job runner
 A bounded thread pool with job state and checkpoints in the case database. No broker.
+Because jobs live in one process, only one application may run on a data directory; a
+lock file enforces it (`forai/instance.py`).
 
 ### D-05 No authentication in Phase 1
-Loopback binding, host/origin checks and an examiner profile recorded on every action.
+Loopback binding, Host/Origin checks, a required custom header on state-changing
+requests, and an examiner profile recorded on every action.
 Real authentication is part of LAN support (see Q-04).
 
 ### D-06 The model gets no tools
@@ -55,13 +60,34 @@ Answers stream as text carrying server-assigned labels and are validated afterwa
 Structured (JSON-schema) output is implemented in the provider layer and reserved for
 workflows where it fits better (triage, entity extraction).
 
-### D-09 `regex` and `ijson` libraries
-`regex` provides match timeouts (protection against catastrophic backtracking); `ijson`
-provides streaming JSON parsing. Both have Windows wheels.
+### D-09 `regex` library; own streaming JSON scanner instead of `ijson`
+`regex` provides match timeouts (protection against catastrophic backtracking) and has
+Windows wheels.
+
+`ijson` was used at first for streaming JSON and has been removed. The JSON importer now
+has its own small scanner (`_Scanner` in `ingest/importers/json_generic.py`) that walks
+the document, cuts out the exact text of each record, and parses only that text with the
+standard library. *Why:* an event-based parser hands over values already converted, so
+the spelling of numbers (`1.0E5`, `-0`, long integers), the values of a repeated key and
+unpaired surrogate escapes could not be stored as they were written; cutting the record's
+own text keeps them. It also removes one dependency from the offline bundle. *Cost:* the
+scanner is this project's code and has only this project's tests behind it.
 
 ### D-10 Frontend dependencies kept minimal
 React, React DOM, a virtualisation helper, Vite and the test tooling. System fonts,
 hand-written CSS, inline SVG icons.
+
+### D-11 Whole-case verification recomputes what the audit log vouches for
+A hash chain alone shows that the log was not edited; it says nothing about the tables.
+Audit entries written when records, runs and reviews are stored therefore carry a hash of
+what was stored, and verification recomputes those hashes and compares the schema
+(triggers included) with the one this software creates (`forai/integrity.py`). The result
+lists what it covers and what it does not. See `THREAT_MODEL.md` T6 for the limits.
+
+### D-12 Inference endpoints are IP addresses
+The endpoint policy accepts IP literals and `localhost` only. *Why:* a host name is
+checked at one moment and resolved again when the connection is made, so the address
+checked would not necessarily be the address used.
 
 ## Part B – Questions needing an answer
 
@@ -73,12 +99,12 @@ hand-written CSS, inline SVG icons.
 | Q-04 | For the LAN phase: which authentication method (local accounts, Windows/AD, client certificates)? Will several examiners work on the same case at once? | Deferred to Phase 3; nothing in Phase 1 blocks either answer. |
 | Q-05 | Should source export files be copied into the case directory? Copying makes the case self-contained but doubles disk use for large exports. | Uploads are copied; path imports are referenced in place, with a per-import option to copy. |
 | Q-06 | Is encryption at rest required inside the application, or is full-disk encryption (BitLocker) the control? | Full-disk encryption assumed. |
-| Q-07 | Default time zone to propose for timestamps that carry none? | No default: the examiner must choose a zone or "unknown" per dataset. |
+| Q-07 | Default time zone to propose for timestamps that carry none? | The mapping's time zone defaults to "unknown" and an import can proceed with it without a further prompt: such timestamps get status `unknown_tz`, are ordered as written and are flagged in date-filtered searches. The examiner can set a zone per dataset in the mapping. |
 | Q-08 | Can sanitised sample exports be provided for AXIOM, Cellebrite, ALEAPP, iLEAPP, KAPE, X-Ways and Autopsy? Tool profiles cannot be written or claimed without them. | Generic importers with manual mapping only. |
-| Q-09 | How will the software be installed on the air-gapped workstation: Python installed by IT plus a wheel bundle, or a fully self-contained bundle with an embedded Python? | Wheel bundle + existing Python 3.11–3.13. |
+| Q-09 | How will the software be installed on the air-gapped workstation: Python installed by IT plus a wheel bundle, or a fully self-contained bundle with an embedded Python? | Wheel bundle built for one Python version (3.12 by default; the application needs 3.11 or newer) + that Python installed on the workstation. Not yet tried on Windows. |
 | Q-10 | Retention: is withdrawing datasets (D-07) acceptable, or is hard deletion of an ingestion required by policy? | Withdraw only. |
 | Q-11 | Should model "thinking" text (from reasoning models) be stored in the run record and shown to the examiner? | Stored in the run record; shown collapsed. |
-| Q-12 | Where should the audit head hash be anchored so that wholesale rewriting is detectable (case notes, signed export, WORM share)? | Displayed and exported; anchoring is a manual procedure. |
+| Q-12 | Where should the audit head hash be anchored so that wholesale rewriting is detectable (case notes, signed export, WORM share)? | Displayed after verification and written to audit exports and case archive manifests; anchoring is a manual procedure. |
 | Q-13 | What interface does LITMUS expose (HTTP API, command line, file exchange)? | A translation-provider interface will be defined in Phase 2. |
 | Q-14 | Report layout: is there an agency template the Phase 3 reports must follow? | Generic structure from the requirements. |
 | Q-15 | Under which licence, if any, is the code to be released? Some dependency choices depend on it. | No licence file added. |

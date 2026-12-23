@@ -167,6 +167,14 @@ def test_a_passage_the_model_rejects_does_not_block_the_rest(env, tmp_path: Path
     fake.embed_reject = None
     assert "40 of 40 passages embedded" in env.embed(case)["message"]
 
+    # A refused passage that is alone in its batch is skipped too (batch size 1).
+    single = env.make_case("CASE-003", "one at a time")
+    env.ingest(single, write(tmp_path, "s.csv", rows))
+    env.use_models(fake, embed_batch_size=1)
+    fake.embed_reject = "POISON"
+    assert "39 of 40 passages embedded" in env.embed(single)["message"]
+    env.use_models(fake)
+
     # An endpoint that refuses everything is a failure, not forty skipped passages.
     other = env.make_case("CASE-002", "all refused")
     env.ingest(other, write(tmp_path, "q.csv", rows.replace("ordinary", "POISON")))

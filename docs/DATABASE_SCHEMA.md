@@ -5,19 +5,39 @@ The SQL migration files are the source of truth:
 * `backend/forai/db/migrations/registry/` – the workbench registry (`registry.db`)
 * `backend/forai/db/migrations/case/` – one database per case (`case.db`)
 
-Migrations are numbered (`0001_initial.sql`, `0002_…`). The runner applies, in one
-transaction each, every file whose number is greater than `PRAGMA user_version`, then sets
-`user_version`. A database with a higher version than the software knows is refused
-rather than opened. Released migration files are never edited; changes are new files.
+Migrations are numbered consecutively. The runner applies, in one transaction each, every
+file whose number is greater than `PRAGMA user_version`, then sets `user_version`; it is
+serialised by a lock so two requests cannot migrate the same database at once. Released
+migration files are never edited; changes are new files.
+
+| Database | Migrations | Current version |
+|----------|------------|-----------------|
+| registry | `0001_initial.sql` | 1 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`) | 2 |
+
+The registry is migrated at start-up. A case database is checked every time it is opened:
+an older one is migrated forward before use (also when it arrives in an imported archive),
+and one with a higher version than the software knows is refused (the API answers 500
+with code `schema_error`).
+
+Every connection sets `foreign_keys = ON`, `trusted_schema = OFF`,
+`recursive_triggers = ON` (so that `INSERT OR REPLACE` cannot remove a row behind the
+append-only triggers), a 30-second busy timeout and, for writable connections, WAL
+journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 
 ## Conventions
 
 * Timestamps written by the application are ISO 8601 UTC text with a `Z` suffix.
 * Columns named `original…` hold values exactly as read from the source.
-* JSON columns (`…_json`) hold canonical JSON (sorted keys, compact separators, UTF-8).
+* JSON columns written by the application (`payload_json`, `mapping_json`, the `…_json`
+  columns of `ai_runs`, job parameters and checkpoints, settings) hold JSON with sorted
+  keys. `artifacts.original_json` is the exception: it is **not** re-ordered or
+  canonicalised (see below).
 * Append-only tables are protected by `BEFORE UPDATE` / `BEFORE DELETE` triggers that
   raise an error. This stops application bugs and casual edits; it does not stop someone
-  with file access (see `THREAT_MODEL.md`).
+  with file access, who can drop a trigger (see `THREAT_MODEL.md`). Case verification
+  compares the schema, triggers included, with the one this software creates, so a
+  dropped or added trigger is reported.
 
 ## Registry database
 
@@ -33,20 +53,20 @@ rather than opened. Released migration files are never edited; changes are new f
 |-------|---------|------------|
 | `case_info` | single row describing the case; duplicated from the registry so the case is self-describing when moved | updatable |
 | `evidence_items` | evidence identifiers and descriptions | updatable |
-| `source_files` | each registered export file: name, original path, size, SHA-256, detected format | identity columns immutable, no delete |
-| `datasets` | one ingestion of one source file with one mapping; status and counters; `withdrawn` flag | status/counters updatable |
-| `artifacts` | one row per imported record | immutable |
-| `artifact_timestamps` | every mapped timestamp field, original and normalised | insert only |
-| `artifacts_fts` | FTS5 index over `artifacts.search_text` | maintained by trigger |
-| `chunks` | character ranges of `search_text` used as passages | insert only |
-| `vector_indexes` | one per embedding model/digest/dimension/prefix combination | counters updatable |
-| `chunk_vectors` | which row of a vector file holds which chunk | insert only |
+| `source_files` | each registered export file: name, original path, stored path, size, SHA-256, detected format | identity columns immutable and no delete (triggers) |
+| `datasets` | one ingestion of one source file with one mapping; status and counters; `withdrawn` flag and reason | status, counters and withdrawn state updatable; no trigger |
+| `artifacts` | one row per imported record | immutable (triggers) |
+| `artifact_timestamps` | every mapped timestamp field, original and normalised | append-only (triggers, migration 0002) |
+| `artifacts_fts` | FTS5 index over `artifacts.search_text` | filled by an insert trigger on `artifacts`; derived |
+| `chunks` | character ranges of `search_text` used as passages | append-only (triggers, migration 0002) |
+| `vector_indexes` | one per provider/embedding model/digest/dimension/prefix combination | `row_count` updatable; no trigger |
+| `chunk_vectors` | which row of a vector file holds which chunk | derived, **not** protected: rows are inserted by the embedding job and deleted again when a vector file is found missing or cut short, so those embeddings are recomputed (audited as `index.repaired`) |
 | `jobs` | background job state, progress, checkpoint | updatable |
-| `conversations` | grouping of AI questions | insert only |
-| `ai_runs` | one AI-assisted operation, written once at the end | immutable |
-| `ai_run_sources` | the exact passages supplied to the model, with labels | immutable |
-| `ai_run_reviews` | examiner review decisions; latest per run is current | append-only |
-| `audit_log` | hash-chained case audit log | append-only |
+| `conversations` | grouping of AI questions | the application only inserts; no trigger |
+| `ai_runs` | one AI-assisted operation, written once at the end | immutable (triggers) |
+| `ai_run_sources` | the exact passages supplied to the model, with labels | immutable (triggers) |
+| `ai_run_reviews` | examiner review decisions; latest per run is current | append-only (triggers) |
+| `audit_log` | hash-chained case audit log | append-only (triggers) |
 
 ### `artifacts`
 
@@ -54,17 +74,17 @@ rather than opened. Released migration files are never edited; changes are new f
 |--------|---------|
 | `id` | stable in-case reference, shown as `ART-<id>`; never reused |
 | `dataset_id`, `source_file_id`, `evidence_item_id` | provenance |
-| `source_seq`, `source_locator` | ordinal within the dataset and a human-readable locator (`row:42`, `line:17`, `json:/messages/12`) |
+| `source_seq`, `source_locator` | 0-based ordinal within the dataset and a human-readable locator: `row:42;line:43` or `row:42;line:43-45` (delimited text; data row and the physical line or lines of the file), `json:/messages/12` (RFC 6901 pointer; `json:(whole document)` when the document is the record), `line:17` (JSON Lines) |
 | `artifact_type` | mapped or examiner-assigned type label |
 | `original_id`, `original_path` | identifiers and paths carried by the source record |
 | `title`, `actor`, `recipients` | mapped convenience fields (copies; the originals remain in `original_json`) |
 | `ts_original` | the primary timestamp exactly as it appeared |
 | `ts_utc` | normalised UTC value, or NULL when it cannot be derived |
 | `ts_status` | `explicit_offset`, `assumed_tz`, `unknown_tz`, `ambiguous`, `unparsed`, `absent` |
-| `ts_tz`, `ts_precision` | zone/offset applied and precision of the source value |
-| `original_json` | the complete original record |
-| `search_text` | deterministic `Field: value` rendering used for search and as model context |
-| `record_sha256` | hash of the canonical original record, used for duplicate detection |
+| `ts_tz`, `ts_precision` | zone/offset applied, and precision of the source value (`date`, `minute`, `second`, `subsecond`) |
+| `original_json` | the complete original record, serialised by `forai.util.dumps_preserving`: keys in source order, JSON numbers with the spelling they had in the file, every value of a repeated key, unpaired surrogate escapes as written. It is not sorted-key JSON, and an object with a repeated key is valid JSON text that a standard parser will read with only the last value |
+| `search_text` | deterministic `Field: value` rendering used for search and as model context; at most 1 000 000 characters (a warning is stored when it is cut), NUL characters replaced by spaces |
+| `record_sha256` | SHA-256 of `original_json` as stored, used for duplicate flagging |
 | `duplicate_of` | earlier artifact with the same record hash, if any |
 | `parse_warnings`, `injection_flags` | JSON arrays of warnings and prompt-injection heuristics that matched |
 
@@ -77,8 +97,34 @@ Indexes: `(COALESCE(ts_utc,''), id)`, `(artifact_type, id)`, `(evidence_item_id,
 digest, options, prompt template and version, question, scope, retrieval statistics, the
 full message list as submitted, the response (and any model "thinking" text), validation
 results, software version, and `record_sha256` – the hash of the canonical run record.
-The same hash and the full record are written to `audit_log` in the same transaction, so
-audit verification can detect a run row that was altered afterwards.
+The same hash and the full record are written to `audit_log` (action `ai.run.recorded`)
+in the same transaction, so verification can detect a run row that was altered
+afterwards. A row is written for every run that got as far as starting, whether it
+completed, failed or was cancelled.
+
+### What verification recomputes
+
+`forai/integrity.py` (`GET /api/cases/{id}/audit/verify`, the trailer of an audit export,
+and case import) checks more than the chain. Audit entries written when something is
+stored carry a hash of what was stored, and verification recomputes it from the tables:
+
+* each `ai_runs` row and its sources against the hash in its `ai.run.recorded` entry;
+* each dataset against the `content_sha256` and `records_stored` written when its import
+  finished, failed or was cancelled: a SHA-256 over every `artifacts` row of the dataset
+  in source order, with its `artifact_timestamps` and `chunks` rows;
+* `source_files` hash, size and stored path against `source.registered`;
+* the `withdrawn` state of each dataset against the last `dataset.withdrawn` /
+  `dataset.restored` entry;
+* `ai_run_reviews` against the `ai.run.reviewed` entries;
+* the schema (tables, indexes, triggers) against the one this software creates for the
+  database's version.
+
+The result lists what was covered (`covers`), what verification does not look at
+(`does_not_cover`: source files on disk, the full-text and vector indexes, case details,
+evidence item descriptions, conversations, job history, and replacement of the whole
+database together with its log) and what could not be checked this time (`not_checked`,
+for example a dataset whose import is unfinished or was written before content hashes
+were recorded).
 
 ### `audit_log`
 
@@ -88,14 +134,15 @@ entry_hash = SHA-256( canonical_json({
     payload_json, software_version, prev_hash }) )
 ```
 
-`prev_hash` of the first entry is `SHA-256("forai-audit-genesis:" + case_uuid)`.
+`prev_hash` of the first entry is `SHA-256("forai-audit-genesis:" + case_uuid)` in a case
+database and `SHA-256("forai-audit-genesis:registry")` in the registry.
 
 ## Files beside the database
 
 | Path | Content |
 |------|---------|
-| `sources/<sha256>/<filename>` | uploaded source files, read-only |
-| `vectors/index_<id>.f32` | row-major `float32` matrix, L2-normalised, `row_count × dimensions` |
+| `sources/<sha256>/<filename>` | source files copied into the case (uploads, and path imports registered with the copy option), marked read-only in the file system. Files registered by path without copying stay where they are; only their path, size and hash are stored |
+| `vectors/index_<id>.f32` | row-major `float32` matrix, L2-normalised, `row_count × dimensions`; derived data, recomputed if lost |
 
 ## Planned additions (later phases)
 

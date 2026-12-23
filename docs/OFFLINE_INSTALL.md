@@ -3,17 +3,24 @@
 The workbench is meant to run on a workstation with no route to the internet. Everything
 it needs is prepared on a connected machine, checked, and carried across.
 
-> **Status.** The bundle builder and the hash-checked install have been exercised on Linux
-> (including downloading the Windows wheel set). The Windows scripts (`*.bat`, `*.ps1`)
-> were written for Windows 10/11 with PowerShell 5.1 but **have not yet been run on a
-> Windows machine**. Treat the first Windows installation as a test and report problems.
+> **Status – what has been tried.** On Linux: building the bundle for Windows and for
+> Linux (the Windows wheel set downloads and is complete for the target), checking it
+> with `verify_bundle.py`, and one real offline installation from the Linux bundle
+> (`pip install --no-index --require-hashes` into a new environment) followed by a run
+> of `scripts/demo.py` with the fake model.
+>
+> **What has not been tried.** Nothing has been run on Windows. `install-offline.bat`,
+> `install-offline.ps1`, `start-forai.bat` and `start-forai.ps1` were written for
+> Windows 10/11 with PowerShell 5.1 and **have never been executed**. No real Ollama
+> server was available either. Treat the first Windows installation as a test of these
+> instructions and of the scripts, and report problems.
 
 ## What you need to stage
 
 | Item | Where it comes from | Notes |
 | --- | --- | --- |
-| ForAI offline bundle | built with `scripts/build_offline_bundle.py` (below) | source, built UI, Python wheels, docs |
-| Python 3.12 (64-bit) installer | python.org, "Windows installer (64-bit)" | 3.11 – 3.13 work; build the bundle for the version you install |
+| ForAI offline bundle | built with `scripts/build_offline_bundle.py` (below) | application source, built UI, Python wheels, scripts, docs, synthetic samples. The automated test suite is not included |
+| Python 3.12 (64-bit) installer | python.org, "Windows installer (64-bit)" | the application needs Python 3.11 or newer; the bundle's wheels fit exactly one Python version, so build the bundle for the version you install (`--python-version`, default 3.12) |
 | Ollama for Windows installer | ollama.com download page | verify the publisher signature before transfer |
 | Model files | see "Models" below | several GB each |
 
@@ -21,7 +28,10 @@ Record the SHA-256 of each item on the connected side and check it again after t
 
 ## 1. Build the bundle (connected machine)
 
-Requirements: Git, Python 3.11+, Node.js 20+ with npm.
+Requirements: Git, Python 3.11+ **with pip**, Node.js 20+ with npm. The builder calls
+`python -m pip download`, so run it with an ordinary Python installation or a `venv`
+environment; an environment created by `uv` has no pip and the builder stops with a
+message saying so.
 
 ```
 git clone <repository> forai && cd forai
@@ -33,9 +43,18 @@ python scripts/build_offline_bundle.py --target windows --python-version 3.12 --
   needed only here; the offline machine never runs it.
 * Python dependencies are downloaded as wheels for the *target* platform with
   `pip download --require-hashes`: a file whose SHA-256 is not in
-  `backend/requirements.lock.txt` is rejected.
+  `backend/requirements.lock.txt` is rejected. Lock entries that apply only to another
+  operating system or Python version are decided for the target machine, not for the
+  machine running the builder, and the builder then checks that the downloaded wheels
+  need nothing that is missing; if they do it fails rather than produce a bundle that
+  would not install.
 * The result is `offline-bundle/` (and `offline-bundle.zip`) with a `SHA256SUMS.txt`
-  covering every file. The script prints the hash of the zip; write it down.
+  covering every file and a `BUNDLE_TARGET.txt` naming the platform and Python version.
+  The script prints the hash of the zip; write it down.
+* While the bundle is being built the folder contains `BUNDLE_INCOMPLETE.txt`. If that
+  file is present, the build did not finish: do not transfer the folder.
+* The built UI must exist (`frontend/dist`); the builder refuses to run without it unless
+  `--allow-missing-ui` is given.
 
 Other targets: `--target linux`, `--target linux-arm64`, `--target macos-arm64` (for a
 future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset.
@@ -54,18 +73,33 @@ unpacking it.
    that are synchronised or backed up to cloud storage.
 3. Run `scripts\install-offline.bat` (or `scripts\install-offline.ps1` from PowerShell).
    It:
-   * verifies every file against `SHA256SUMS.txt`;
-   * creates `.venv` inside the folder;
-   * installs the bundled wheels with `--no-index --require-hashes` (pip cannot reach a
-     package index even if a network were present);
-   * creates `forai.toml` from `forai.example.toml`.
+   * checks that the 64-bit Python named in `BUNDLE_TARGET.txt` is installed (through the
+     `py` launcher, or the interpreter given with `-Python <path to python.exe>`);
+   * verifies every file against `SHA256SUMS.txt` (`scripts\verify_bundle.py`; a file
+     that is not listed counts as a problem under `backend\`, `frontend\`, `scripts\`
+     and `wheels\`, and is only mentioned elsewhere);
+   * creates `.venv` inside the folder, or reuses one made with the same Python;
+   * installs the bundled wheels with `--no-index --require-hashes` and without a pip
+     cache (pip cannot reach a package index even if a network were present);
+   * runs `python -m forai --version` as a check;
+   * creates `forai.toml` from `forai.example.toml` if there is none.
+
+   The `.bat` wrapper waits for a key press when it finishes and returns the installer's
+   exit code; set `FORAI_NO_PAUSE=1` to run it unattended.
 4. Edit `forai.toml`. At minimum set `data_dir` to a folder on the evidence volume, e.g.
    `data_dir = "E:/ForAI/data"`. See `docs/DEPLOYMENT.md` for every setting.
 5. Start with `scripts\start-forai.bat`. A console window stays open while the workbench
-   runs; the UI opens at `http://127.0.0.1:8765/`.
+   runs; the UI opens at `http://127.0.0.1:8765/`. `start-forai.bat --no-browser` starts
+   it without opening a browser window. Only one workbench can run on a data directory;
+   a second one stops with "already running".
 
-Nothing is written outside the bundle folder and the data directory. To remove the
-software, delete the folder. Case data stays in the data directory until you delete it.
+The installer and the application write only inside the bundle folder (`.venv`,
+`forai.toml`, and the data directory if `data_dir` is left at its default, which is
+`forai-data` inside the folder) and in the data directory you configure. The start
+scripts set `PYTHONDONTWRITEBYTECODE`, so no compiled Python files are written into the
+hash-checked source folders. Python and Windows may write their own caches or logs
+elsewhere; that has not been examined. To remove the software, delete the folder. Case
+data stays in the data directory until you delete it.
 
 ## 4. Ollama
 
@@ -114,10 +148,16 @@ With Ollama running and models present:
 .venv\Scripts\python scripts\smoke_ollama.py --chat-model <name> --embedding-model <name>
 ```
 
-This checks model discovery, streaming, context settings, structured output, cancellation
-and embeddings against the real server and writes `smoke_ollama_report.json`. Keep the
-report with the workstation's installation record. Until this has passed on the target
-machine, behaviour with real models is unverified.
+This checks the endpoint policy, model discovery, remote-model markers, streaming, token
+counts, a cited answer, a planted instruction, structured output, cancellation (by timing
+a follow-up request after the stream is closed) and embeddings against the real server,
+and writes `smoke_ollama_report.json` into the folder it is run from. Keep the report
+with the workstation's installation record. The script has never been run against a real
+server. Until it has passed on the target machine, behaviour with real models is
+unverified.
+
+`python scripts\verify_bundle.py` can be run again at any time to confirm that the
+installed program files still match `SHA256SUMS.txt`.
 
 Then, in the UI: create a test case, import `samples\synthetic\data\messages.csv`, run a
 search, build the semantic index, ask a question, and open **Audit Log → Verify**.
@@ -125,6 +165,7 @@ search, build the semantic index, ask a question, and open **Audit Log → Verif
 ## Updating
 
 Build a new bundle, verify and unpack it to a **new** folder, copy `forai.toml` across,
-and start it. Case databases are migrated forward automatically on first open; export
-each open case (`Cases → Export`) before the first start of a new version, because
-databases are not migrated backwards.
+and start it. A case database written by an older version is migrated forward
+automatically the first time the case is opened; export each case (`Cases → Export`)
+before the first start of a new version, because databases are not migrated backwards
+and an older version refuses a database written by a newer one.

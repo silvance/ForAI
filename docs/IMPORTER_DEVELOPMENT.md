@@ -9,10 +9,31 @@ Phase 1 ships two importers, both *generic*:
 | Name | Reads | Module |
 | --- | --- | --- |
 | `csv_generic` | delimited text (comma, semicolon, tab, pipe) | `forai/ingest/importers/csv_generic.py` |
-| `json_generic` | a JSON document containing an array of records, or JSON Lines | `forai/ingest/importers/json_generic.py` |
+| `json_generic` | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `forai/ingest/importers/json_generic.py` |
 
-Neither knows the schema of any forensic product. They read columns and keys as they are
-and the examiner maps them.
+Both are at importer version `2`. Neither knows the schema of any forensic product. They
+read columns and keys as they are and the examiner maps them. Neither has been tested
+against exports of any named tool.
+
+What the two built-in importers do, as a reference for a new one:
+
+* **`csv_generic`** reads with Python's `csv` module from a decoded text stream. Encodings:
+  UTF-8 (with or without BOM), UTF-16 (with a BOM, or recognised without one by its
+  alternating zero bytes), Windows-1252 and Latin-1; nothing else. Every cell of every
+  row is kept: cells beyond the header get the names `_extra_1`, `_extra_2`, ..., a
+  repeated header name gets a suffix, and short, long, all-empty, NUL-bearing and
+  suspiciously long (unbalanced quotation mark) rows carry a warning. A completely empty
+  physical line is not a record. Locators are `row:N;line:A`, or `row:N;line:A-B` when a
+  quoted record spans several lines of the file.
+* **`json_generic`** never loads a document whole. Its own scanner (`_Scanner`) walks the
+  file, cuts out the text of each record at the chosen record path, and only that text
+  is parsed. A file named `.jsonl` or `.ndjson` is always read as JSON Lines. Locators
+  are RFC 6901 JSON Pointers (`json:/messages/11`; `json:(whole document)` when the
+  document itself is the one record) or `line:N` for JSON Lines. A JSON Lines line that
+  is not valid JSON, and a record nested more than 200 levels deep, are kept as one
+  unparsed text field with a warning.
+* Options sent by the client are validated; an unusable option (unknown encoding, a
+  delimiter that is not one character, an unknown mode) raises `ImportError_`.
 
 ## Rules for every importer
 
@@ -26,9 +47,12 @@ and the examiner maps them.
 4. **Preserve, do not interpret.** `original` is the record as it appeared. Do not trim,
    re-case, re-encode numbers, reorder keys or drop empty values. Interpretation belongs
    to the mapping and to the examiner.
-5. **Report, do not hide.** A row that cannot be read becomes a warning on the dataset
-   (with its locator); it is never silently skipped. A file that is not your format raises
-   `ImportError_`.
+5. **Report, do not hide.** A row that cannot be read properly is still yielded as a
+   record, with the text that could be read and a warning in `warnings`; it is never
+   silently skipped. Warnings are stored with the record and counted on the dataset. A
+   file that is not your format, or that stops being readable part-way, raises
+   `ImportError_`: the records read before that point are kept and the dataset is marked
+   failed, never complete.
 6. **Every record gets a locator** that lets a person find it again in the source file
    (`row:12;line:14`, `json:/messages/11`, `line:40`, later `sheet:Calls;row:9`,
    `page:3`). Locators are stored and shown in the source viewer.
@@ -54,7 +78,7 @@ class PipeLogImporter(Importer):
     extensions = (".plog",)
 
     def sniff(self, path: Path, head: bytes) -> SniffResult | None:
-        """`head` is the first 64 KiB. Return None if this is not your format."""
+        """`head` is the first 256 KiB. Return None if this is not your format."""
         if path.suffix.lower() == ".plog" and b"|" in head:
             return SniffResult(confidence=0.9, format="pipe-delimited log", encoding="utf-8")
         return None
@@ -92,11 +116,17 @@ register(PipeLogImporter())
 ```
 
 * `fields` is the flat `name -> text` view used for mapping and for search text.
-* `original` is stored verbatim as JSON (`Decimal` values keep their exact digits). For a
+* `original` is serialised to JSON by `forai.util.dumps_preserving` and stored as
+  `artifacts.original_json`: key order is the order you supply, and nothing is sorted or
+  re-spelled. To keep a number exactly as the source wrote it, pass it as
+  `forai.util.RawNumber` (a `str` subclass written without quotes); to keep an object
+  that repeats a key, pass `forai.util.Pairs` (a list of `(key, value)` pairs). A plain
+  `float` is written as Python spells it, which may differ from the source text. For a
   nested source, `original` is the nested object and `fields` its flattened view
   (`a.b[0].c`), as `json_generic` does.
-* `progress(n)` reports bytes consumed; it drives the progress bar and lets the job be
-  cancelled between records.
+* `progress(n)` reports bytes consumed; it drives the progress bar. Cancellation is
+  checked by the pipeline after each committed batch (1 000 records), not by the
+  importer.
 
 ## Making the workbench load it
 
@@ -115,18 +145,31 @@ process, so treat importer code like any other code you install on the workstati
 
 For each `RawRecord`, `forai/ingest/pipeline.py`:
 
+Before the first record is read the pipeline hashes the source file and refuses to start
+if the SHA-256 no longer matches the one recorded at registration. Then, for each
+`RawRecord`:
+
 1. applies the examiner's mapping (`artifact_type`, primary and extra timestamp fields,
    title, actor, recipients, original identifier, original path);
-2. normalises mapped timestamps with the dataset's declared time zone and date order and
-   records a status for each (`explicit_offset`, `assumed_tz`, `unknown_tz`, `ambiguous`,
-   `unparsed`, `absent`) — the original text is always kept;
-3. builds the search text, hashes the original record, and flags (never drops) records
-   whose hash already exists in the case;
-4. scans the text for prompt-injection patterns and stores the flags;
+2. normalises mapped timestamps with the dataset's declared time zone, date order and
+   epoch unit, and records a status for each (`explicit_offset`, `assumed_tz`,
+   `unknown_tz`, `ambiguous`, `unparsed`; `absent` when no value is mapped) — the
+   original text is always kept;
+3. builds the search text (limited to 1 000 000 characters, with a warning when it is
+   cut; the stored original record is not cut), hashes the serialised original record,
+   and flags (never drops) records whose hash already exists in the case;
+4. scans the search text for prompt-injection patterns and stores the flags;
 5. writes artifacts in batches of 1 000 with a checkpoint, so an interrupted import can
    resume;
-6. re-hashes the source file at the end and fails the dataset if the file changed while it
-   was being read.
+6. hashes the source file again at the end and fails the dataset if the file changed
+   while it was being read;
+7. when the import finishes, fails or is cancelled, writes a digest of everything the
+   dataset holds (`content_sha256`, `records_stored`) into the audit entry, so later
+   verification can detect a changed or missing record (`forai/integrity.py`).
+
+Because a resumed import skips the records already committed by counting them, an
+importer whose record order is not deterministic would corrupt a resumed dataset. That is
+why rule 2 is not optional.
 
 ## Testing an importer
 
@@ -147,5 +190,5 @@ documentation must state exactly which product versions the samples came from.
 
 ## Planned formats
 
-See `docs/ROADMAP.md`. XLSX, HTML, PDF, DOCX, plain text and e-mail are scheduled for
-Phase 2; SQLite and XML follow. None of them exists yet.
+See `docs/ROADMAP.md`: further formats (XLSX, XML, plain text, PDF, DOCX, HTML, e-mail,
+SQLite, images) are listed under Phase 3. None of them exists yet.
