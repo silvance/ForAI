@@ -20,9 +20,9 @@ $probe = "import struct, sys; print('%d.%d %d' % (sys.version_info[0], sys.versi
 
 function Get-PythonInfo($exe, $pre) {
     # "<major>.<minor> <bits>" of an interpreter, or "" if it cannot be run. All of its
-    # output is collected before the first line is taken: cutting the pipeline short with
-    # Select-Object -First 1 stops the interpreter before its exit code is recorded, and
-    # a working Python was then reported as missing (seen on Windows PowerShell 5.1).
+    # output is collected before the first line is taken: with the pipeline cut short by
+    # Select-Object -First 1 the exit code could not be relied on, and a working Python
+    # was reported as missing (first run on Windows Server 2025, Windows PowerShell 5.1).
     $info = ""
     try {
         $lines = @(& $exe @pre -c $probe 2>$null)

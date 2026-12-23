@@ -86,6 +86,10 @@ versioning once a first release is tagged.
   with `start-forai.ps1` and `start-forai.bat`, checks that a second copy on the same
   data directory is refused, and runs the demonstration to a verified case. See
   `docs/KNOWN_LIMITATIONS.md` for what that does and does not show.
+* `scripts/measure_import.py`: how fast the machine it runs on imports records - through
+  the application, with synthetic data - beside the time the disk takes to flush a write
+  and the speed of SQLite alone, and with `--profile` where the import job spends its
+  time. For the volume that will hold the cases (`--data-dir`).
 * Synthetic data: `sms.csv`, text messages without a thread identifier - numbers as
   participants in two spellings, a message to two recipients, one without a time, a
   draft with neither sender nor recipient, and an instruction addressed to a
@@ -99,6 +103,30 @@ versioning once a first release is tagged.
 * Synthetic data: `file_listing.csv`, a file listing with three local timestamps per
   file, an all-zero value, a year-1601 value and an evidence-marker look-alike in a file
   name.
+
+#### Fixed
+
+Found by the first runs on Windows:
+
+* `install-offline.ps1` reported an installed Python as "not found": it read the first
+  line of the interpreter's output through `Select-Object -First 1` and then tested the
+  exit code, which is not reliable for a pipeline cut short. No installation on Windows
+  could have succeeded.
+* A stopped inference server was reported as "did not respond in time" instead of
+  "cannot reach": Windows does not refuse a connection to a closed local port at once,
+  so a short connect timeout expires first. An unanswered connection attempt is now a
+  connection problem (`inference_connection`), with the question whether the server is
+  running at that address.
+* Starting a second copy on the same data directory printed a start-up traceback ending
+  in the reason. `python -m forai` now prints one sentence and ends with exit code 3.
+* Case verification imported the triage job module, which needs the case store that
+  verification belongs to: a circular import that the application's own start order hid
+  and that broke any script importing `forai.cases` or `forai.ingest.pipeline` first.
+  The check of ratings against their runs is now `forai/triage/ratings.py`; a test
+  imports every module on its own.
+* `tests/test_restart.py` read a server's output only after waiting for it to end; a
+  refused second server wrote more than a Windows pipe holds and never ended. Server
+  output in that test goes to a file.
 
 #### Changed
 

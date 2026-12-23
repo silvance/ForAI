@@ -39,6 +39,9 @@ jobs:
         run: python -m pytest -v -o faulthandler_timeout=180 --durations=20
       - name: Lint
         run: python -m ruff check . ../scripts
+      - name: Import speed on this machine, and where the time goes
+        if: always()
+        run: python ../scripts/measure_import.py --rows 30000 --profile
 
   frontend:
     name: frontend (windows-latest)

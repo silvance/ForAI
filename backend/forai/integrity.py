@@ -18,8 +18,8 @@ from forai import annotations, audit
 from forai.comms import profiles as comm_profiles
 from forai.db.core import SchemaError, reference_fingerprint, schema_fingerprint
 from forai.entities import identities
-from forai.triage import assess as triage_assess
 from forai.triage import criteria as triage_criteria
+from forai.triage import ratings as triage_ratings
 from forai.util import canonical_json
 
 _BATCH = 500
@@ -214,7 +214,7 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     # by a model against the AI run it came from (checked above against its own hash).
     triage_problems, criteria_checked, decisions_checked = triage_criteria.verify(
         conn, criteria_hashes, decision_hashes)
-    rating_problems, ratings_checked = triage_assess.verify(conn)
+    rating_problems, ratings_checked = triage_ratings.verify(conn)
     for found in (*triage_problems, *rating_problems):
         problem(**found)
 

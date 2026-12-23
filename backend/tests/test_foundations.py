@@ -224,3 +224,33 @@ def test_only_one_application_per_data_directory(tmp_path: Path) -> None:
     assert (cfg.data_dir / "forai.lock").exists()
     with TestClient(second, base_url=BASE_URL) as later:
         assert later.get("/api/health").status_code == 200
+
+
+def test_every_module_can_be_imported_on_its_own() -> None:
+    # A circular import shows only when the module that closes the circle is loaded first,
+    # and the application's own start order hid one: case verification imported the triage
+    # job module, which needs the case store. Found when a script imported
+    # forai.ingest.pipeline before forai.main.
+    import pkgutil
+    import subprocess
+    import sys
+
+    import forai
+
+    names = sorted(m.name for m in pkgutil.walk_packages(forai.__path__, "forai."))
+    assert "forai.ingest.pipeline" in names and "forai.triage.ratings" in names
+    code = (
+        "import importlib, sys\n"
+        "failed = []\n"
+        f"for name in {names!r}:\n"
+        "    for loaded in [m for m in sys.modules if m == 'forai' or m.startswith('forai.')]:\n"
+        "        del sys.modules[loaded]\n"
+        "    try:\n"
+        "        importlib.import_module(name)\n"
+        "    except Exception as exc:\n"
+        "        failed.append(f'{name}: {type(exc).__name__}: {exc}')\n"
+        "print('\\n'.join(failed))\n")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,  # noqa: S603
+                            timeout=300, cwd=Path(forai.__file__).resolve().parents[1])
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", result.stdout

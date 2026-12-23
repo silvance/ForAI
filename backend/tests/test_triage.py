@@ -455,3 +455,10 @@ def test_an_archived_case_takes_no_criterion_rating_or_decision(env, rated) -> N
     assert env.client.put(f"{base}/{uuid}/records/1/decision",
                           json={"expected_version": 0, "decision": "relevant"}).status_code in (403, 409)
     assert queue(env, case, uuid)["total"] == 7
+
+
+def test_ratings_are_looked_for_in_runs_of_the_task_that_makes_them() -> None:
+    from forai.rag import tasks
+    from forai.triage import ratings
+
+    assert ratings.KIND == tasks.TRIAGE.id
