@@ -17,7 +17,7 @@ validated citations beside the source records, and export a verifiable audit log
 | 7 | Inference providers | `inference/` | Ollama + OpenAI-compatible; policy; discovery; streaming; structured output; timeouts |
 | 8 | Embeddings and vector store | `search/vector_store`, `search/embedding` | batched, resumable embedding; exact search; filter support |
 | 9 | Search | `search/service` | five modes with shared filters and coverage statements |
-| 10 | Evidence-grounded chat | `rag/`, `api/ai` | versioned prompt template (`evidence_qa`, now version 3); injection guard; streaming; cancel; citation and quotation validation; immutable run records; review |
+| 10 | Evidence-grounded chat | `rag/`, `api/ai` | versioned prompt template (`evidence_qa`, now version 4); injection guard; streaming; cancel; citation and quotation validation; immutable run records; review |
 | 11 | UI | `frontend/` | shell, cases, evidence/import, search, AI analysis, audit, settings |
 | 12 | Synthetic data and tests | `samples/synthetic`, `backend/tests`, `frontend/src/test/` | datasets cover conflicts, missing metadata, Unicode, malformed input, injection attempts |
 | 13 | Documentation and scripts | `docs/`, `scripts/` | install, user, importer, deployment guides; launch scripts (the Windows ones written but never run on Windows); offline bundle builder and verifier; limitations |

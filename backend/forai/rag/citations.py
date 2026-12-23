@@ -33,14 +33,43 @@ _SENT_END = re.compile(
 # word starts in lower case or with a digit.
 _ABBR_ALWAYS = re.compile(r"(?:\b(?:e\.g|i\.e|vs|Dr|Mr|Mrs|Ms|Jr|Sr|St))\.$")
 _ABBR_IF_CONTINUES = re.compile(r"(?:\b(?:etc|approx|Inc|Ltd|[Nn]os?|a\.m|p\.m|U\.S|U\.K))\.$")
-# An initial before a name ("signed by M. Voss", "J. K. Okafor"): a single capital, then a
-# capitalised word that is not one of the words sentences usually start with. Seen with a
-# real model, where the split left half a cited sentence marked as unsupported.
+# An initial before a name ("signed by M. Voss", "J. K. Okafor"). Seen with a real model,
+# where the split left half a cited sentence marked as unsupported. The opposite mistake is
+# the worse one - "copied to drive E. Voss was not present [S1]" read as one cited sentence
+# would hide a statement that has no source - so a full stop after a single capital is kept
+# as the end of the sentence unless the words around it look like a name: another initial
+# beside it, or before it nothing, an opening bracket or one of the few words that
+# introduce a person, and after it a capitalised word that sentences do not usually start
+# with.
 _INITIAL = re.compile(r"(?:^|[\s(\[\"“'‘])[A-Z]\.$")
+_ANOTHER_INITIAL = re.compile(r"(?:^|[\s(\[\"“'‘])[A-Z]\.$")
+_NEXT_INITIAL = re.compile(r"[A-Z]\.(?:\s|$)")
 _NEXT_WORD = re.compile(r"[A-Z][^\W\d_]*")
+_BEFORE_A_NAME = frozenset("by from to with and or of for between named called".split())
 _SENTENCE_STARTERS = frozenset(
-    "A An And At But By For He Her His However I If In It Its No On One She So That The Their Then "
-    "There These They This Those To We When You".split())
+    "A According After All Also Although An And Another Are As At Based Because Before Both But By "
+    "During Each Every For From He Hence Her Here His How However I If In Interpretation Is It Its "
+    "Later Most My Neither No Nobody None Nor Not Nothing Now Of On Once One Only Or Other Our "
+    "Records She Since So Some Still That The Their Then There Therefore These They This Those "
+    "Three Thus To Two Was We Were What When Where While Who Why With Yet You Your".split())
+
+
+def _initial_of_a_name(head: str, content: str, after: int) -> bool:
+    """Whether the full stop ending ``head`` follows an initial of a name, not a sentence."""
+    if not _INITIAL.search(head):
+        return False
+    if _NEXT_INITIAL.match(content, after):
+        return True          # "J. K. Okafor": the first of several initials
+    word = _NEXT_WORD.match(content, after)
+    if not word or word.group(0) in _SENTENCE_STARTERS:
+        return False
+    before = head[:-2].rstrip()
+    if not before or before[-1] in "([\"“'‘" or _ANOTHER_INITIAL.search(before):
+        return True
+    words = re.findall(r"[^\W\d_]+", before[-24:])
+    return bool(words) and before[-1].isalpha() and words[-1].lower() in _BEFORE_A_NAME
+
+
 # Quotation styles: "..." “...” „...“ «...» 「...」 『...』 ‘...’ and '...' (the last only
 # where the marks are not apostrophes inside or at the end of a word).
 _QUOTE_RE = re.compile(
@@ -101,10 +130,8 @@ def _spans(text: str) -> list[tuple[int, int]]:
                     _ABBR_IF_CONTINUES.search(head)
                     and (following.islower() or following.isdigit())):
                 continue
-            elif _INITIAL.search(head) and "." in m.group(0)[:1]:
-                word = _NEXT_WORD.match(content, m.end())
-                if word and word.group(0) not in _SENTENCE_STARTERS:
-                    continue
+            elif "." in m.group(0)[:1] and _initial_of_a_name(head, content, m.end()):
+                continue
             # A full stop inside a quotation does not end the sentence that quotes it.
             if any(a < m.start() and m.end() < b for a, b in quoted):
                 continue

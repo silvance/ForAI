@@ -91,7 +91,7 @@ def test_answer_is_streamed_validated_and_recorded(env, case: str, fake) -> None
     assert record["messages"] == sent["messages"]
     assert record["response_text"] == final["response_text"]
     assert record["thinking_text"] == "working through the records"
-    assert record["prompt_template"] == "evidence_qa" and record["prompt_template_version"] == "3"
+    assert record["prompt_template"] == "evidence_qa" and record["prompt_template_version"] == "4"
     assert record["provider"] == "ollama" and record["endpoint"] == fake.url
     assert record["options"]["temperature"] == 0.1 and record["options"]["num_ctx"] == 8192
     assert record["model_details"]["quantization"] == "Q4_K_M"

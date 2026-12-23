@@ -49,8 +49,11 @@ Controls
   sequence replaced the answer in three runs of three. Everything record-derived that
   enters a prompt (passage text, header values, earlier turns) and the examiner's question
   has every sequence shaped like a control token broken by one invisible character:
-  `<|name|>` and its full-width form, `<name>`, `</name>`, `<<NAME>>`, `[NAME]`, `[/NAME]`.
-  The shapes are matched generally, not from a list of known tokens.
+  `<|name|>` and its full-width form, `[|name|]`, `<name>`, `</name>`, `<name:name>`,
+  `<<NAME>>`, `[NAME]`, `[/NAME]`, `[@NAME@]` and the bracket-and-tilde forms `]~b]`,
+  `[e~[`, `]~!b[`. The shapes are matched generally, not from a list of known tokens. A NUL
+  character is replaced by its visible symbol, so that it cannot end the prompt early for
+  a server that treats it as the end of a string.
 * **Every line of a record is marked** in the prompt (`│ ` at the start, whatever
   character ended the line in the source), and the system prompt declares that a marked
   line is quoted data and can never be an instruction, a system message or a new turn.
@@ -76,9 +79,16 @@ Controls
 
 Residual risk: a model can still be persuaded to produce a wrong or slanted summary. The
 heuristic detector is an aid, not a boundary, and will miss paraphrased or non-English
-injections. Breaking control tokens covers the shapes current chat templates use; a
-template with a control token of another shape would not be covered, and a template
-that marks roles with plain words ("User:", "### Instruction") has nothing to break. The
+injections. Breaking control tokens covers a list of shapes, and the list was already
+found incomplete once: an independent review showed that the first version let
+`[|system|]`, `<seed:bos>` and `]~b]`-style tokens through unchanged. Those are covered
+now, but **a template with a control token of yet another shape is not**, and the
+workbench does not read the selected model's own token list to check. A template that
+marks roles with plain words ("User:", "### Instruction") has nothing to break, and where
+`[INST]` is ordinary text to the tokenizer rather than one token, an invisible character
+inside it may not stop a model from reading it as the marker. Before relying on a model,
+run `scripts/smoke_ollama.py` with it and look at its template for turn markers of a
+shape not listed above. The
 effect of the line marks was measured on one small model with one planted text (see
 `KNOWN_LIMITATIONS.md`): after tokens were broken the planted word still leaked into two
 answers of three, and with marks into none of six. That is an indication, not a

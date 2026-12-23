@@ -21,7 +21,7 @@ from forai.cases import CaseRef
 from forai.db import tx
 from forai.errors import Conflict, Invalid, NotFound
 from forai.inference.base import InferenceError, ModelInfo
-from forai.inference.factory import build_provider
+from forai.inference.factory import build_provider, refuses_oversized_input
 from forai.ingest import pipeline
 from forai.ingest.mapping import Mapping
 from forai.rag.service import make_embedder
@@ -498,7 +498,11 @@ def index_status(case: CaseRef = Depends(get_case),
             # beginning only. Known only where the endpoint can be told to refuse
             # over-long input instead of shortening it.
             "shortened_chunks": shortened,
-            "shortening_reported": active is not None and active["provider"] == "ollama"}
+            "shortening_reported": active is not None and bool(active["shortening_tracked"]),
+            # Why it is not known, when it is not: the endpoint cannot say, or the index is
+            # older than the record of shortened passages.
+            "shortening_unknown": "" if active is None or active["shortening_tracked"]
+            else embedding.shortening_unknown(refuses_oversized_input(active["provider"]))}
 
 
 @router.post("/index/embed", status_code=202)

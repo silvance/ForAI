@@ -37,6 +37,8 @@ from forai.util import canonical_json, replace_surrogates, sha256_hex, utc_now
 
 PING_SECONDS = 10.0
 _ESTIMATE_NONCE = "0a" * 6
+# Below this much room for records the question is refused rather than asked without them.
+_MIN_EVIDENCE_TOKENS = 200
 _CONTEXT_MARGIN = 256
 
 
@@ -75,20 +77,30 @@ def make_embedder(conn: sqlite3.Connection, provider: InferenceProvider,
     if not settings.embedding_model:
         return None
 
-    def embed(text: str) -> tuple[np.ndarray, sqlite3.Row] | str:
+    def embed(text: str) -> search.EmbeddedQuery | str:
+        shortened: bool | None = False if provider.refuses_oversized_input else None
         try:
             info = provider.model_info(settings.embedding_model)
             index = embedding.find_index(conn, provider.kind, info, settings)
             if index is None or index["row_count"] == 0:
                 return ("no embeddings exist yet for the selected embedding model "
                         f"({info.name}); run indexing first")
-            vectors = provider.embed(info.name, [settings.embed_query_prefix + text])
+            query = settings.embed_query_prefix + text
+            try:
+                # Ask for a refusal rather than a silently shortened query; if the query is
+                # too long, search with its beginning and say so.
+                vectors = provider.embed(info.name, [query], truncate=False)
+            except InferenceError as exc:
+                if exc.kind != "context_length":
+                    raise
+                vectors = provider.embed(info.name, [query], truncate=True)
+                shortened = True
         except InferenceError as exc:
             return f"embedding model unavailable: {exc.message}"
         vector = np.asarray(vectors[0], dtype=np.float32)
         if vector.shape[0] != index["dimensions"]:
             return "embedding model output size no longer matches the index; re-run indexing"
-        return vector, index
+        return search.EmbeddedQuery(vector, index, shortened)
 
     return embed
 
@@ -239,17 +251,32 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             if request.conversation_id else []
         # Estimates use a fixed stand-in for the nonce (the costliest shape one can have), so
         # the same question over the same records always gets the same budget.
-        fixed_tokens = (prompts.estimate_tokens(prompts.system_prompt(_ESTIMATE_NONCE, 99))
-                        + prompts.estimate_tokens(guard.neutralise(request.question))
-                        + sum(prompts.estimate_tokens(guard.fence_earlier(i, _ESTIMATE_NONCE, q, a)) + 4
-                              for i, (q, a) in enumerate(history, start=1)) + 200)
-        budget = options.num_ctx - settings.max_output_tokens - fixed_tokens - _CONTEXT_MARGIN
-        if budget < 200:
-            limited = (f" (this model's own context window, {options.num_ctx} tokens, is smaller "
-                       "than the configured one)" if options.num_ctx != settings.num_ctx else "")
+        base_tokens = (prompts.estimate_tokens(prompts.system_prompt(_ESTIMATE_NONCE, 99), english=True)
+                       + prompts.estimate_tokens(guard.neutralise(request.question)) + 200)
+        available = options.num_ctx - settings.max_output_tokens - base_tokens - _CONTEXT_MARGIN
+        limited = (f" (this model's own context window, {options.num_ctx} tokens, is smaller "
+                   "than the configured one)" if options.num_ctx != settings.num_ctx else "")
+        if available < _MIN_EVIDENCE_TOKENS:
             raise Invalid("the context window is too small for the configured output length"
                           f"{limited}; increase the context window or reduce the maximum output "
                           "tokens", code="context_too_small")
+        # Earlier turns are a convenience; the records are the point. When both do not fit,
+        # the oldest turns go first, and the examiner is told.
+        history_cost = [prompts.estimate_tokens(guard.fence_earlier(i, _ESTIMATE_NONCE, q, a)) + 4
+                        for i, (q, a) in enumerate(history, start=1)]
+        turns_before = len(history)
+        while history and available - sum(history_cost) < max(_MIN_EVIDENCE_TOKENS, available // 2):
+            history.pop(0)
+            history_cost.pop(0)
+        if len(history) < turns_before:
+            left_out = turns_before - len(history)
+            warnings.append(
+                f"{left_out} earlier question(s) and answer(s) of this conversation were left out "
+                "of the prompt to leave room for records"
+                + ("; none was given to the model." if not history else
+                   f"; the {len(history)} most recent {'was' if len(history) == 1 else 'were'} given.")
+                + " Ask in a new conversation, or increase the context window, if the model needs them.")
+        budget = available - sum(history_cost)
 
         passages: list[Passage] = []
         dropped = 0
@@ -330,7 +357,9 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
         retrieval = {"mode": request.retrieval, "top_k": top_k, "scope_artifacts": scope_total,
                      "passages_supplied": len(passages), "passages_dropped_for_context": dropped,
                      "pinned_artifact_ids": request.pinned_artifact_ids, "details": details,
-                     "estimated_prompt_tokens": fixed_tokens + used_tokens,
+                     "earlier_turns_supplied": len(history),
+                     "earlier_turns_left_out": turns_before - len(history),
+                     "estimated_prompt_tokens": base_tokens + sum(history_cost) + used_tokens,
                      "coverage_statement": coverage, "nonce": nonce}
 
         run_uuid = str(uuid.uuid4())
@@ -492,8 +521,11 @@ async def stream(store: CaseStore, prepared: PreparedRun,
                 # the alternative is a prompt shortened without notice.
                 error = ("The endpoint refused the prompt because it does not fit the model's "
                          f"context window ({exc.message}). No answer was generated and no record "
-                         "was left out silently. Ask again with fewer passages, or increase the "
-                         "context window in Settings.")
+                         "was left out silently. Ask again with fewer passages"
+                         + (", or increase the context window in Settings."
+                            if prepared.options.num_ctx >= prepared.settings.num_ctx else
+                            "; the window in use is this model's own, which is smaller than the "
+                            "configured one, so a larger setting will not help."))
             failure = exc.as_dict()
         except Exception as exc:  # noqa: BLE001 - whatever went wrong, the run is recorded
             status = "failed"

@@ -142,6 +142,7 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
                  "artifact_timestamps_no_delete"):
         conn.execute(f"DROP TRIGGER {name}")
     conn.execute("DROP TABLE vector_truncations")  # added by migration 3
+    conn.execute("ALTER TABLE vector_indexes DROP COLUMN shortening_tracked")  # added by migration 5
     for statement in ("DROP VIEW annotations_current", "DROP TABLE annotation_links",
                       "DROP TABLE annotations"):  # added by migration 4
         conn.execute(statement)

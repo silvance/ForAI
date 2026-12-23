@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from forai.rag import guard
 
 TEMPLATE_ID = "evidence_qa"
-TEMPLATE_VERSION = "3"
+# 4: wording as in 3. How record text is prepared changed (forai/rag/guard.py breaks more
+# control-token shapes), and that is part of what a run's template version stands for.
+TEMPLATE_VERSION = "4"
 
 SYSTEM_TEMPLATE = """You are an analysis assistant inside a digital forensics workbench. \
 You help a human forensic examiner review records. You do not make findings; the examiner does.
@@ -92,29 +94,72 @@ def _splits_words(ch: str) -> bool:
     return bool(ch) and (ch.isdigit() or (not ch.isascii() and ch.isalpha()))
 
 
-def _letter_tokens(run: str, fragment: bool) -> int:
-    """Letters of one unbroken run. An ordinary word costs about a token per three
-    letters; anything that does not look like a word (identifiers, hexadecimal, encoded
-    data, abbreviations without vowels, mixed case, pieces of accented words) is counted
-    letter by letter."""
+def _letter_tokens(run: str, fragment: bool, letters_per_token: int) -> int:
+    """Letters of one unbroken run. An ordinary word costs about a token per
+    ``_LETTERS_PER_TOKEN`` letters; anything that does not look like a word (identifiers,
+    hexadecimal, encoded data, abbreviations without vowels, mixed case, pieces of
+    accented words) is counted letter by letter."""
     n = len(run)
     wordlike = (run.islower() or run.istitle() or run.isupper()) and (n <= 2 or not _VOWELS.isdisjoint(run))
     if fragment or not wordlike:
         return n
-    return -(-n // 2) if run.isupper() and n > 1 else -(-n // 3)
+    return -(-n // (2 if run.isupper() and n > 1 else letters_per_token))
 
 
-def estimate_tokens(text: str) -> int:
+# English words average about four letters to a token with the tokenizer measured, but
+# words of languages its vocabulary knows less well (Somali, Swahili, romanised Chinese,
+# personal names) come to barely two, and the figure has to hold for those. The
+# workbench's own instructions are English, so they are costed at the English rate.
+_LETTERS_PER_TOKEN = 2
+_LETTERS_PER_TOKEN_ENGLISH = 3
+
+# Cost of one character outside ASCII: (first, last, tokens). These are the scripts measured
+# with a real tokenizer on ordinary sentences (docs/KNOWN_LIMITATIONS.md). Any other
+# character costs its length in UTF-8 bytes, which is what a tokenizer that does not know
+# a character falls back to and so the most it can cost.
+_SCRIPT_COST: tuple[tuple[int, int, float], ...] = (
+    (0x0080, 0x00FF, 1.0),    # Latin-1
+    (0x0100, 0x024F, 1.5),    # Latin Extended-A and -B
+    (0x0370, 0x03FF, 1.25),   # Greek
+    (0x0400, 0x04FF, 1.0),    # Cyrillic
+    (0x0590, 0x06FF, 1.5),    # Hebrew, Arabic
+    (0x0900, 0x09FF, 2.0),    # Devanagari, Bengali
+    (0x0B80, 0x0BFF, 2.0),    # Tamil
+    (0x0E00, 0x0E7F, 2.0),    # Thai
+    (0x10A0, 0x10FF, 2.0),    # Georgian
+    (0x2000, 0x206F, 1.5),    # general punctuation: dashes, quotation marks, ellipsis
+    (0x2500, 0x257F, 1.5),    # box drawing (the line mark of guard.fence)
+    (0x3000, 0x30FF, 2.0),    # Chinese and Japanese punctuation, kana
+    (0x4E00, 0x9FFF, 2.0),    # Chinese characters
+    (0xAC00, 0xD7A3, 2.5),    # Korean syllables
+)
+_SPACES_PER_TOKEN = 16
+
+
+def _char_tokens(ch: str) -> float:
+    code = ord(ch)
+    for first, last, cost in _SCRIPT_COST:
+        if first <= code <= last:
+            return cost
+    return 2 if code < 0x0800 else 3 if code <= 0xFFFF else 4
+
+
+def estimate_tokens(text: str, *, english: bool = False) -> int:
     """Upper estimate of the token count, made without the model's tokenizer.
+
+    ``english`` is for text this software wrote itself (the system prompt): its words are
+    costed at three letters a token instead of two. Never for evidence, questions or
+    model output, whose language is not known.
 
     It is meant to err high: a prompt that turns out larger than the context window is
     refused by the endpoint or - worse - shortened by it. Records are full of what
     tokenizers split finely, so that is counted singly: every digit, every punctuation
     mark or symbol, every line break, every letter of a run that does not look like a
-    word. Outside ASCII a character counts one (Latin, Greek, Cyrillic), one and a half
-    (other alphabets and symbols), two (Chinese, Japanese), two and a half (Korean) or four (beyond the
-    basic plane, such as emoji) - close to what a tokenizer that falls back to bytes
-    produces. A space costs nothing before an ordinary word and one token elsewhere.
+    word. A word costs a token per two letters. Outside ASCII a character costs what was
+    measured for its script (``_SCRIPT_COST``) and otherwise its length in UTF-8 bytes,
+    the most a tokenizer that falls back to bytes can make of it. A single space costs
+    nothing before a word; other white space costs a token per line break, tab and
+    sixteen spaces.
 
     The figures were set against one real tokenizer (see docs/KNOWN_LIMITATIONS.md); no
     estimate of this kind is a guarantee, which is why the endpoint is also asked to
@@ -128,21 +173,18 @@ def estimate_tokens(text: str) -> int:
         following = pieces[i + 1][0] if i + 1 < len(pieces) else ""
         if first.isascii() and first.isalpha():
             before = pieces[i - 1][-1] if i else ""
-            total += _letter_tokens(piece, _splits_words(before) or _splits_words(following))
+            total += _letter_tokens(piece, _splits_words(before) or _splits_words(following),
+                                    _LETTERS_PER_TOKEN_ENGLISH if english else _LETTERS_PER_TOKEN)
         elif first.isascii() and first.isdigit():
             total += len(piece)
         elif first.isspace():
-            total += piece.count("\n") + piece.count("\t")
-            if not (following.isascii() and following.isalpha()):
-                total += 1
-        elif ord(first) > 0xFFFF:
-            total += 4
-        elif ord(first) < 0x0590:      # ASCII symbols; Latin, Greek, Cyrillic, Armenian
+            breaks = piece.count("\n") + piece.count("\t")
+            spaces = len(piece) - breaks
+            total += breaks
+            if not (spaces == 1 and following.isascii() and following.isalpha()):
+                total += -(-spaces // _SPACES_PER_TOKEN) if spaces else 0
+        elif first.isascii():
             total += 1
-        elif ord(first) < 0x2E80:      # Hebrew, Arabic, Indic, Thai ...; symbols
-            total += 1.5
-        elif 0xAC00 <= ord(first) <= 0xD7A3:   # Korean syllables
-            total += 2.5
-        else:                          # Chinese, Japanese
-            total += 2
+        else:
+            total += _char_tokens(first)
     return math.ceil(total)

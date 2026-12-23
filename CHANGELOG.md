@@ -10,7 +10,8 @@ versioning once a first release is tagged.
 
 #### Added
 
-* **Notes, bookmarks and findings** (case schema 4). The examiner's own records, stored
+* **Notes, bookmarks and findings** (case schema 4; schema 5 belongs to the review fixes
+  listed under 0.1.0). The examiner's own records, stored
   as append-only versions: an edit, a removal, a confirmation or a withdrawal is a new
   version, earlier versions stay readable, each version's content hash is in the audit
   log and case verification recomputes it. Items link to records and AI runs; a quotation
@@ -180,6 +181,40 @@ test in `docs/KNOWN_LIMITATIONS.md`. Changes that followed:
 * Smoke test: new check "planted control tokens in evidence" (fails when the model
   answers with the planted word alone). The script is now run by the test suite against
   the fake server, including with the defence switched off.
+
+#### Second independent review (of the two changes above)
+
+Nine findings, none of which the test suite had caught. All are fixed or documented; each
+fix has a test that fails without it.
+
+* **Control tokens of further shapes passed unchanged** (`[|system|]`, `<seed:bos>`,
+  `]~b]`, `[e~[`, `[@BOS@]`, `<2mass>`): now broken and flagged. Whether models with such
+  templates can be taken over the way the ChatML model was has not been tried; the shapes
+  are from the reviewer's knowledge of those templates. A NUL in a record is replaced by
+  its visible symbol in the prompt. Breaking fence look-alikes no longer drops white
+  space. Importers are at version 4 (stored flags change), the prompt template at 4.
+* **The token estimate was far below the real count for whole scripts and for
+  Latin-script languages other than the Western European ones** (Amharic 0.54, Somali
+  0.78 of the real count). Words now cost a token per two letters, unmeasured scripts
+  their UTF-8 byte length, runs of spaces a token per sixteen. The workbench's own
+  English instructions are costed at the English rate. English prose is now counted
+  about twice too high.
+* **An index built before shortened passages were recorded was reported as having none.**
+  Case schema 5 records per index whether that was tracked from its first vector; where
+  it was not, the index status, the embedding job and every semantic coverage statement
+  say that it is not known.
+* **A sentence ending in a single capital letter was joined to the cited sentence after
+  it** ("copied to drive E. Voss was not present [S1]" counted as one cited sentence).
+  The rule for initials is now narrow; what it still gets wrong is in the limitations.
+* **A conversation with long answers dead-ended**: earlier turns were counted against the
+  context window but never dropped, and every further question was refused with a
+  message about output length. The oldest turns are now left out, with a warning.
+* **An over-long search query was shortened by the embedding model without notice.** The
+  query is now sent with a request to refuse; if it is refused, its beginning is used
+  and the coverage statement says so. Endpoint types that cannot be asked say that.
+* Two tests that could not fail were rewritten; `vector_truncations` is named under what
+  verification does not cover; the advice in a context-length refusal no longer suggests
+  raising a setting when the limit is the model's own.
 
 #### Deviations from the requested stack (justified in `docs/DECISIONS.md`)
 

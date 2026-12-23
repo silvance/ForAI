@@ -10,6 +10,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
@@ -51,7 +52,15 @@ class SearchRequest(BaseModel):
 
 
 # Returns the query vector and its index row, or a string saying why that is not possible.
-Embedder = Callable[[str], tuple[np.ndarray, sqlite3.Row] | str]
+@dataclass(frozen=True)
+class EmbeddedQuery:
+    vector: np.ndarray
+    index: sqlite3.Row
+    # None: the endpoint cannot say whether it shortened the query.
+    shortened: bool | None = False
+
+
+Embedder = Callable[[str], EmbeddedQuery | str]
 
 
 def summary(row: sqlite3.Row) -> dict[str, Any]:
@@ -326,7 +335,8 @@ def semantic_candidates(conn: sqlite3.Connection, case: CaseRef, query: str, sco
     if isinstance(embedded, str):
         info["reason"] = embedded
         return [], info
-    vector, index = embedded
+    vector, index = embedded.vector, embedded.index
+    info["query_shortened"] = embedded.shortened
     store = embedding.store_for(case, index)
     on_disk = store.count()
     if on_disk < index["row_count"]:
@@ -340,7 +350,9 @@ def semantic_candidates(conn: sqlite3.Connection, case: CaseRef, query: str, sco
         f"SELECT COUNT(*) FROM vector_truncations t JOIN chunks c ON c.id = t.chunk_id"
         f" JOIN artifacts a ON a.id = c.artifact_id WHERE t.index_id = ? AND {cond}",
         [index["id"], *params]).fetchone()[0]
-    info["shortening_reported"] = index["provider"] == "ollama"
+    info["shortening_reported"] = bool(index["shortening_tracked"])
+    info["shortening_unknown"] = "" if index["shortening_tracked"] else embedding.shortening_unknown(
+        embedded.shortened is not None)
     info["available"] = True
     info["index_id"] = index["id"]
     found = store.search(vector, k * 4, rows=rows, limit_rows=index["row_count"])
@@ -370,14 +382,21 @@ def _semantic_statement(info: dict[str, Any]) -> str:
 
 
 def shortening_note(info: dict[str, Any]) -> str:
-    """What is known about passages the embedding model could not take whole."""
+    """What is known about a query or passages the embedding model could not take whole."""
+    note = ""
+    if info.get("query_shortened"):
+        note += ("The query is longer than the embedding model accepts: only its beginning was "
+                 "compared with the passages. ")
+    elif info.get("available") and info.get("query_shortened") is None:
+        note += ("This type of endpoint does not say whether it shortened a query that is too long "
+                 "for the embedding model. ")
     if info.get("shortened_chunks_in_scope"):
-        return (f"{info['shortened_chunks_in_scope']} of them are longer than the embedding model "
-                "accepts and are represented by their beginning only. ")
+        note += (f"{info['shortened_chunks_in_scope']} of them are longer than the embedding model "
+                 "accepts and are represented by their beginning only. ")
     if info.get("available") and not info.get("shortening_reported"):
-        return ("This type of endpoint does not say whether it shortened passages that were too "
-                "long for the embedding model. ")
-    return ""
+        unknown = info.get("shortening_unknown") or embedding.shortening_unknown(False)
+        note += unknown[0].upper() + unknown[1:] + ". "
+    return note
 
 
 def _chunk_text(conn: sqlite3.Connection, artifact_id: int, start: int, end: int) -> str:

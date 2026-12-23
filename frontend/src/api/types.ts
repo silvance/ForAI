@@ -414,6 +414,8 @@ export interface IndexStatus {
   shortened_chunks: number;
   /** False when the endpoint type cannot say whether it shortened a passage. */
   shortening_reported: boolean;
+  /** Why it is not known whether passages were shortened; empty when it is known. */
+  shortening_unknown?: string;
   active_index: { id: number; model: string; model_digest: string; dimensions: number; row_count: number } | null;
 }
 

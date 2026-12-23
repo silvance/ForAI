@@ -23,6 +23,12 @@ def build_provider(settings: InferenceSettings, config: AppConfig) -> tuple[Infe
     return provider, endpoint
 
 
+def refuses_oversized_input(provider_kind: str) -> bool:
+    """Whether endpoints of this type can be asked to refuse input that does not fit."""
+    provider = _PROVIDERS.get(provider_kind)
+    return bool(provider and provider.refuses_oversized_input)
+
+
 def chat_options(settings: InferenceSettings) -> ChatOptions:
     return ChatOptions(temperature=settings.temperature, num_ctx=settings.num_ctx,
                        max_output_tokens=settings.max_output_tokens, seed=settings.seed,

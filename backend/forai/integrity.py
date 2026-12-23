@@ -200,7 +200,9 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         ],
         "does_not_cover": [
             "the source files on disk (their hash is checked when they are read for an import)",
-            "the full-text and vector indexes, which are derived and can be rebuilt",
+            "the full-text and vector indexes, which are derived and can be rebuilt, and the list "
+            "of passages embedded from their beginning only (vector_truncations), which decides "
+            "what a coverage statement says about them",
             "case details, evidence item descriptions, conversations and job history",
             "replacement of the whole database together with its log, or removal of the newest "
             "entries: compare the head hash with a copy recorded outside this system",

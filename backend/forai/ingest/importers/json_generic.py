@@ -347,7 +347,7 @@ def _unparsed(text: str, locator: str, why: str) -> RawRecord:
 
 class JsonImporter(Importer):
     name = "json_generic"
-    version = "3"
+    version = "4"
     label = "JSON / JSON Lines"
     extensions = (".json", ".jsonl", ".ndjson")
 

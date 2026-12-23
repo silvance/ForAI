@@ -197,10 +197,12 @@ question + scope (+ records pinned by the examiner)
    -> examiner reviews: confirmed / rejected / needs follow-up
 ```
 
-* The prompt is two messages, system and user (template `evidence_qa`, version 3). Each
+* The prompt is two messages, system and user (template `evidence_qa`, version 4). Each
   record is fenced with `<<EVIDENCE nonce Sn>>` lines; earlier turns of the conversation
   are placed inside the user message, fenced with `<<EARLIER nonce n>>`, and described
-  to the model as unverified context that must not be cited. Inside a fence every line
+  to the model as unverified context that must not be cited (the oldest are left out,
+  with a warning, when they would take more than half the room left for records). Inside
+  a fence every line
   starts with the mark `│ `, which the system prompt declares to mean quoted data.
   Look-alike fence markers and anything shaped like a chat template's control token
   (`<|name|>`, `<name>`, `[NAME]`, `<<NAME>>`) are broken with an invisible character in

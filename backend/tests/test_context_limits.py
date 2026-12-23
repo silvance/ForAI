@@ -223,16 +223,93 @@ def test_passages_too_long_for_the_embedding_model_are_embedded_and_counted(env,
     assert payload["shortened_chunks"] == 3 and len(payload["shortened_chunk_ids"]) == 3
     assert payload["shortening_reported"] is True
 
-    # Losing the vector file loses the marks with it; rebuilding sets them again, once.
+    # Losing the vector file loses the marks with it: the vectors are made again, this time
+    # by a model that takes every passage whole, so no mark may be left over from before.
     (env.config.cases_dir / case / "vectors" / "index_1.f32").write_bytes(b"")
+    fake.embed_max_chars = 100_000
     again = env.embed(case)
-    assert again["status"] == "complete" and "3 passage(s) are longer" in again["message"]
-    assert env.ok(env.client.get(f"/api/cases/{case}/index"))["shortened_chunks"] == 3
+    assert again["status"] == "complete" and again["message"] == "15 of 15 passages embedded"
+    assert env.ok(env.client.get(f"/api/cases/{case}/index"))["shortened_chunks"] == 0
+    rebuilt = env.ok(env.client.post(f"/api/cases/{case}/search",
+                                     json={"query": "ledger entry", "mode": "semantic"}))
+    assert "longer than the embedding model" not in rebuilt["coverage"]["statement"]
     assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"]
 
 
-def test_what_cannot_be_known_about_shortening_is_said(env, fake, tmp_path) -> None:
-    # A server that ignores the setting shortens without a trace: nothing can be counted.
+def test_an_index_older_than_the_record_of_shortened_passages_says_it_does_not_know(env, fake,
+                                                                                    tmp_path) -> None:
+    # Found by review: an index built by a version that let the server shorten passages was
+    # reported as holding none. Such an index has shortening_tracked = 0 after migration.
+    from test_integrity import raw
+
+    case = env.make_case()
+    env.ingest(case, write(tmp_path, "r.csv", rows(6, 2)))
+    env.use_models(fake)
+    fake.embed_max_chars = 300
+    env.embed(case)
+    fresh = env.ok(env.client.get(f"/api/cases/{case}/index"))
+    assert fresh["shortening_reported"] is True and fresh["shortening_unknown"] == ""
+    conn = raw(env, case)
+    conn.execute("UPDATE vector_indexes SET shortening_tracked = 0")   # as the migration leaves it
+    conn.execute("DELETE FROM vector_truncations")
+    conn.close()
+
+    status = env.ok(env.client.get(f"/api/cases/{case}/index"))
+    assert status["shortening_reported"] is False and status["shortened_chunks"] == 0
+    assert "built before shortened passages were recorded" in status["shortening_unknown"]
+    found = env.ok(env.client.post(f"/api/cases/{case}/search", json={"query": "ledger", "mode": "semantic"}))
+    assert "built before shortened passages were recorded" in found["coverage"]["statement"]
+    answer = env.chat(case, "What does the ledger say?")
+    assert "built before shortened passages were recorded" in answer["run"]["coverage_statement"]
+    # Embedding more into it does not make the old part known...
+    env.ingest(case, write(tmp_path, "more.csv", rows(3, 2)))
+    job = env.embed(case)
+    assert "built before shortened passages were recorded" in job["message"]
+    assert env.ok(env.client.get(f"/api/cases/{case}/index"))["shortening_reported"] is False
+    # ...but an index rebuilt from nothing is tracked from its first vector.
+    (env.config.cases_dir / case / "vectors" / "index_1.f32").write_bytes(b"")
+    rebuilt = env.embed(case)
+    assert "built before" not in rebuilt["message"] and "passage(s) are longer" in rebuilt["message"]
+    status = env.ok(env.client.get(f"/api/cases/{case}/index"))
+    assert status["shortening_reported"] is True and status["shortened_chunks"] > 0
+
+
+def test_a_query_too_long_for_the_embedding_model_is_reported(env, fake, tmp_path) -> None:
+    # Found by review: the query was sent with "truncate": true and shortened without a word.
+    case = env.make_case()
+    env.ingest(case, write(tmp_path, "r.csv", rows(6, 2)))
+    env.use_models(fake)
+    env.embed(case)
+    fake.embed_max_chars = 300
+    note = "The query is longer than the embedding model accepts: only its beginning was compared"
+    short = env.ok(env.client.post(f"/api/cases/{case}/search", json={"query": "ledger", "mode": "semantic"}))
+    assert note not in short["coverage"]["statement"]
+    assert requests(fake, "/api/embed")[-1]["truncate"] is False
+
+    long_query = "which ledger entry mentions the harbour warehouse " * 12   # ~600 characters
+    search = f"/api/cases/{case}/search"
+    found = env.ok(env.client.post(search, json={"query": long_query, "mode": "semantic"}))
+    assert note in found["coverage"]["statement"] and found["hits"]
+    assert [body["truncate"] for body in requests(fake, "/api/embed")[-2:]] == [False, True]
+    hybrid = env.ok(env.client.post(search, json={"query": long_query, "mode": "hybrid"}))
+    assert note in hybrid["coverage"]["statement"]
+    answer = env.chat(case, long_query)
+    assert note in answer["run"]["coverage_statement"]
+
+    # An endpoint type that cannot be asked says that instead.
+    other = env.make_case("CASE-002", "other endpoint type")
+    env.ingest(other, write(tmp_path, "s.csv", rows(6, 2)))
+    env.use_models(fake, provider="openai_compatible", base_url=fake.url)
+    env.embed(other)
+    unknown = env.ok(env.client.post(f"/api/cases/{other}/search",
+                                     json={"query": long_query, "mode": "semantic"}))
+    assert "does not say whether it shortened a query" in unknown["coverage"]["statement"]
+
+
+def test_a_server_that_ignores_the_refusal_setting_goes_unnoticed(env, fake, tmp_path) -> None:
+    # A known limit, pinned so that it is not mistaken for a guarantee (KNOWN_LIMITATIONS,
+    # "Search and retrieval"): a server that accepts "truncate": false and shortens anyway
+    # leaves no trace, and the workbench reports no shortened passage.
     case = env.make_case()
     env.ingest(case, write(tmp_path, "r.csv", rows(6, 2)))
     env.use_models(fake)
@@ -240,6 +317,8 @@ def test_what_cannot_be_known_about_shortening_is_said(env, fake, tmp_path) -> N
     assert env.embed(case)["message"] == "6 of 6 passages embedded"
     assert env.ok(env.client.get(f"/api/cases/{case}/index"))["shortened_chunks"] == 0
 
+
+def test_what_cannot_be_known_about_shortening_is_said(env, fake, tmp_path) -> None:
     # The OpenAI-style routes cannot even be asked; the job and every search say so.
     other = env.make_case("CASE-002", "other endpoint type")
     env.ingest(other, write(tmp_path, "s.csv", rows(6, 2)))
@@ -299,3 +378,38 @@ def test_a_model_is_not_accepted_for_something_it_cannot_do(env, fake) -> None:
     fake.chat_capabilities = None
     fake.list_describes_models = False
     assert save(think=True).status_code == 200
+
+
+# ---- a long conversation -----------------------------------------------------------------
+
+
+def test_a_long_conversation_drops_its_oldest_turns_instead_of_ending(env, fake, tmp_path: Path) -> None:
+    # Found by review: earlier turns were counted against the window but never dropped, so
+    # after two long answers every further question in the conversation was refused with a
+    # message about output length.
+    case = env.make_case()
+    env.ingest(case, write(tmp_path, "notes.csv", rows()))
+    env.use_models(fake, embedding_model="", num_ctx=4096, max_output_tokens=512, history_turns=6)
+    fake.reply = lambda _: ("監査の資料は金曜日までに送ります。" * 110) + " [S1]."   # ~1900 characters
+    conversation = None
+    left_out: list[int] = []
+    supplied: list[int] = []
+    for n in range(5):
+        result = env.chat(case, f"harbour note {n}?", retrieval="fulltext", conversation_id=conversation)
+        assert result["final"]["status"] == "completed"
+        conversation = result["final"]["conversation_id"]
+        run = env.ok(env.client.get(f"/api/cases/{case}/ai-runs/{result['final']['run_id']}"))
+        left_out.append(run["retrieval"]["earlier_turns_left_out"])
+        supplied.append(run["retrieval"]["earlier_turns_supplied"])
+        assert run["retrieval"]["passages_supplied"] > 0
+        assert run["retrieval"]["estimated_prompt_tokens"] + 512 + 256 <= 4096
+        warned = [w for w in result["final"]["warnings"] if "left out of the prompt" in w]
+        assert bool(warned) == (left_out[-1] > 0), result["final"]["warnings"]
+        # What the model is given is what the record says it was given.
+        prompt = requests(fake, "/api/chat")[-1]["messages"][-1]["content"]
+        assert prompt.count("<<EARLIER ") == supplied[-1]
+    assert left_out[0] == 0 and supplied[0] == 0
+    assert left_out[-1] > 0, (left_out, supplied)
+    assert all(a + b == n for n, (a, b) in enumerate(zip(left_out, supplied, strict=True)))
+    # The most recent turn is the one kept.
+    assert supplied[-1] >= 1 or "none was given" in " ".join(result["final"]["warnings"])

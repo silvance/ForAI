@@ -13,7 +13,7 @@ migration files are never edited; changes are new files.
 | Database | Migrations | Current version |
 |----------|------------|-----------------|
 | registry | `0001_initial.sql` | 1 |
-| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings) | 4 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened) | 5 |
 
 The registry is migrated at start-up. A case database is checked every time it is opened:
 an older one is migrated forward before use (also when it arrives in an imported archive),
@@ -59,7 +59,7 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `artifact_timestamps` | every mapped timestamp field, original and normalised | append-only (triggers, migration 0002) |
 | `artifacts_fts` | FTS5 index over `artifacts.search_text` | filled by an insert trigger on `artifacts`; derived |
 | `chunks` | character ranges of `search_text` used as passages | append-only (triggers, migration 0002) |
-| `vector_indexes` | one per provider/embedding model/digest/dimension/prefix combination | `row_count` updatable; no trigger |
+| `vector_indexes` | one per provider/embedding model/digest/dimension/prefix combination. `shortening_tracked` is 1 when every vector was made with the endpoint asked to refuse over-long input, so that `vector_truncations` is complete for the index; 0 (not known) for endpoint types that cannot be asked and for indexes older than schema 5 | `row_count` and `shortening_tracked` updatable; no trigger |
 | `chunk_vectors` | which row of a vector file holds which chunk | derived, **not** protected: rows are inserted by the embedding job and deleted again when a vector file is found missing or cut short, so those embeddings are recomputed (audited as `index.repaired`) |
 | `vector_truncations` | `(index_id, chunk_id)`: passages that were longer than the embedding model accepts and were embedded from their beginning only | derived, **not** protected, like `chunk_vectors`: rows are written with the vector and removed with it on repair. The count and the chunk ids are in the `index.embedded` audit payload. Only filled where the endpoint can be asked to refuse over-long input (Ollama provider) |
 | `jobs` | background job state, progress, checkpoint | updatable |

@@ -88,6 +88,10 @@ far smaller than anything intended for casework, and it is one model of each kin
 * `scripts/smoke_ollama.py` passed every check, including the ones a random model cannot
   pass: an answer with a valid citation, schema-constrained JSON with sensible content,
   and the token estimate (lowest ratio to the model's own count 1.07, on hexadecimal).
+  It was run again, with the same two models, after the second review's changes to the
+  estimate and to the handling of control tokens: every required check passed (lowest
+  ratio 1.04). The control-token shapes added then were **not** tried against models
+  that use them; none was available.
 * The application was driven through its API: embedding of 455 passages (none shortened),
   semantic search that ranked the relevant synthetic message first, streamed answers with
   per-sentence checking, run records with digests and token counts, audit verification.
@@ -120,8 +124,8 @@ far smaller than anything intended for casework, and it is one model of each kin
   wrong while citing the right record. The last two are **not** detected: a valid
   reference only shows that the model pointed at a record it was given.
 * A sentence was wrongly split after the initial in "signed by M. Voss", leaving half of
-  a cited sentence marked unsupported; initials before a name no longer split. The other
-  way round, "... in bay B. Voss left." is now read as one sentence.
+  a cited sentence marked unsupported. The first fix for that joined too much (see "AI
+  answers" below for the rule as it is now).
 
 Not shown by any of this: anything listed in the table above.
 
@@ -273,21 +277,39 @@ Not shown by any of this: anything listed in the table above.
 * One question-answering workflow only. No summarisation of whole datasets, timelines,
   entity extraction, translation, triage or image analysis.
 * **The context budget rests on an estimate, not on the model's tokenizer.** The estimate
-  counts digits, punctuation, line breaks and non-word letter runs singly and weights
-  other scripts by what a byte-fallback tokenizer produces. It was set against one real
-  tokenizer (the 32 000-piece "llama-spm" vocabulary) on prose, timestamps, hashes, encoded
-  data, structured text, paths, emoji and seventeen languages, where it came out between
-  1.0 and 2.4 times the real count; random lower-case strings with vowels are still
-  under-counted (about 0.65), and Vietnamese by about one per cent. It costs context: ordinary English
-  is counted about 1.5 times too high. Other tokenizers will differ. Three things stand
-  behind it: the server is asked to refuse a prompt that does not fit (Ollama provider
-  only, see above); every run compares the server's own count with the estimate and
-  warns when the estimate was the lower one; and the smoke test measures the ratio for the
-  chosen model. Chat templates add tokens the estimate knows nothing about; 200 are
-  allowed for them.
+  counts digits, punctuation, line breaks and non-word letter runs singly, a word at a
+  token per two letters, and a character outside ASCII at what was measured for its
+  script or, for scripts not measured, at its length in UTF-8 bytes (the most a tokenizer
+  that falls back to bytes can make of it). It was set against one real tokenizer (the
+  32 000-piece "llama-spm" vocabulary) on prose, timestamps, hashes, encoded data,
+  structured text, paths, emoji and forty language samples, where it came out between 1.0
+  and 2.9 times the real count. An independent review found the first version of it well
+  below the real count for whole scripts (Amharic, Telugu, Khmer and others at about
+  half) and for Latin-script languages the vocabulary knows poorly (Somali, Swahili,
+  romanised Chinese, personal names at 0.7-0.8); those samples are now part of the test.
+  **It costs context:** ordinary English is counted about twice too high, Russian more, so
+  fewer passages are given to the model than would fit; the answer says how many were
+  left out. The measurements are one sentence or a few per language, not a corpus.
+  Other tokenizers will differ. Three things stand behind the estimate: the server is
+  asked to refuse a prompt that does not fit (Ollama provider only, see above); every run
+  compares the server's own count with the estimate and warns when the estimate was the
+  lower one; and the smoke test measures the ratio for the chosen model. Chat templates
+  add tokens the estimate knows nothing about; 200 are allowed for them.
+* **Earlier turns of a conversation are dropped, oldest first, when they would take more
+  than half of the room left for records.** The answer carries a warning saying how many
+  were left out; the model then does not know what was said in them.
 * If none of the retrieved passages fits, or a pinned record does not fit, the question is
   refused with an explanation rather than answered without them. Passages that do not fit
   after others have been taken are left out, and the answer says how many.
+* **A full stop after a single capital letter** ends the sentence unless the words around
+  it look like a name: another initial beside it ("J. K. Okafor"), or one of *by, from,
+  to, with, and, or, of, for, between, named, called* before it and a capitalised word
+  that sentences do not usually start with after it ("signed by M. Voss"). Two mistakes
+  remain. "A message from Mara K. Voss mentions ... [S1]" is split, and its first half is
+  marked as having no source: a false alarm. "It went to B. Voss agreed [S1]" is read as
+  one cited sentence, which hides that the first statement has no reference: rare, but
+  the unsafe direction. The review found the earlier, wider rule doing the second with
+  everyday wording ("copied to drive E. Voss was not present [S1]").
 * Sentence splitting for citation checks is rule-based (Western and CJK sentence
   punctuation, a small list of English abbreviations). It errs towards splitting, which
   marks a statement "uncited" rather than "cited" - but it cannot tell whether a

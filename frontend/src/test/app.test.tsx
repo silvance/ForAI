@@ -168,8 +168,17 @@ describe("application shell", () => {
     first.unmount();
 
     installFetch(routes({ ...index, shortened_chunks: 0, shortening_reported: false }));
-    renderApp("#/evidence");
+    const second = renderApp("#/evidence");
     expect(await screen.findByText(/does not say whether it shortened passages/)).toBeInTheDocument();
     expect(screen.queryByText(/are longer than the embedding model accepts/)).not.toBeInTheDocument();
+    second.unmount();
+
+    // An index older than the record of shortened passages: the server's reason is shown.
+    const older = { ...index, shortened_chunks: 0, shortening_reported: false,
+      shortening_unknown: "part of this index was built before shortened passages were recorded" };
+    installFetch(routes(older));
+    renderApp("#/evidence");
+    expect(await screen.findByText(/Not known: part of this index was built before/)).toBeInTheDocument();
+    expect(screen.queryByText(/This type of endpoint does not say/)).not.toBeInTheDocument();
   });
 });

@@ -575,8 +575,9 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                   ) : null}
                   {index.active_index && !index.shortening_reported ? (
                     <p className="muted">
-                      This type of endpoint does not say whether it shortened passages that were too long for
-                      the embedding model.
+                      {index.shortening_unknown
+                        ? `Not known: ${index.shortening_unknown}.`
+                        : "This type of endpoint does not say whether it shortened passages that were too long for the embedding model."}
                     </p>
                   ) : null}
                   {index.total_chunks > 0 && index.embedded_chunks < index.total_chunks ? (

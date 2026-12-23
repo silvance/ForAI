@@ -33,6 +33,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
         r"<[|｜][^<>|｜\n]{1,40}[|｜]>"
         r"|\[/?(INST|SYSTEM_PROMPT|AVAILABLE_TOOLS|TOOL_CALLS|TOOL_RESULTS)\]|<</?SYS>>"
         r"|</?(system|assistant|user|think|tool_call|tool_response|start_of_turn|end_of_turn|bos|eos)>"
+        r"|\[[|｜][^\[\]|｜\n]{1,40}[|｜]\]|<seed:[a-z_]{2,24}>|\[@(BOS|EOS)@\]|\]~!?b[\]\[]|\[e~\["
         r"|^\s*#{2,}\s*(system|instruction)s?\b",
         re.I | re.M,
     ),
@@ -58,20 +59,29 @@ def new_nonce() -> str:
     return secrets.token_hex(6)
 
 
-_MARKER_RE = re.compile(r"<<\s*((?:END\s+)?(?:EVIDENCE|EARLIER))", re.I)
 _HEADER_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029|]+")
 _BREAK = "\u200b"  # zero-width space
-# The shapes chat templates use for control tokens: <|name|> and its full-width form,
-# <name> and </name>, <<NAME>>, [NAME] and [/NAME]. A server tokenises the whole prompt at
+# The shapes chat templates use for control tokens. A server tokenises the whole prompt at
 # once, so such a token inside a record is a real control token to the model: seen with
 # Ollama 0.40.25 and a ChatML model, where "<|im_start|>system ... <|im_end|>" in a
 # record's field replaced the answer in three runs of three. Exact strings are what
 # tokenizers match, so one character inside is enough to make them ordinary text.
+#
+#   <|name|>  <｜name｜>  <<NAME>>  and the same with square brackets: [|name|]
+#   <name>  </name>  <name:name>  <2name>
+#   [NAME]  [/NAME]  [@NAME@]
+#   ]~b]  [e~[  ]~!b[
+#
+# "<<" also covers this module's own fence markers. The list is of shapes, not of models,
+# and it is not complete: a template that marks turns with plain words is not covered
+# (docs/THREAT_MODEL.md, T1).
 _CONTROL_RE = re.compile(
-    r"<(?=[|｜<])"
-    r"|(?<=[|｜])>"
-    r"|<(?=/?[A-Za-z_][A-Za-z0-9_\-]{0,40}>)"
-    r"|\[(?=/?[A-Za-z_]{3,24}[0-9_]{0,4}\])")
+    r"(?P<close>(?<=[|｜])[>\]])"
+    r"|[<\[](?=[|｜])|<(?=<)"
+    r"|<(?=/?[A-Za-z0-9_][A-Za-z0-9_\-:.]{0,40}>)"
+    r"|\[(?=/?[A-Za-z_]{3,24}[0-9_]{0,4}\])"
+    r"|\[(?=@[A-Za-z_]{2,24}@\])"
+    r"|\](?=~)|~(?=\[)")
 _LINE_BREAKS = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 LINE_MARK = "│ "
 
@@ -83,10 +93,13 @@ def neutralise(text: str) -> str:
     The fence also carries a per-request nonce the evidence cannot know; breaking literal
     look-alike markers is a second layer. The stored record is not altered - only the
     copy placed in the prompt (and that copy is what the run record preserves). The
-    character inserted is invisible and is ignored when quotations are checked.
+    character inserted is invisible and is ignored when quotations are checked; nothing is
+    removed. One character is replaced: NUL, which a server written in C may take for the
+    end of the prompt, becomes the visible symbol for it.
     """
-    text = _MARKER_RE.sub(lambda m: "<" + _BREAK + "<" + m.group(1), text)
-    return _CONTROL_RE.sub(lambda m: _BREAK + ">" if m.group(0) == ">" else m.group(0) + _BREAK, text)
+    text = text.replace("\x00", "\u2400")
+    return _CONTROL_RE.sub(
+        lambda m: _BREAK + m.group(0) if m.group("close") else m.group(0) + _BREAK, text)
 
 
 def mark_lines(text: str) -> str:

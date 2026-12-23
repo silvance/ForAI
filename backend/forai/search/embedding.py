@@ -34,6 +34,15 @@ def find_index(conn: sqlite3.Connection, provider_kind: str, info: ModelInfo,
     ).fetchone()
 
 
+def shortening_unknown(endpoint_can_refuse: bool) -> str:
+    """Why it is not known whether an index holds passages that were shortened."""
+    if endpoint_can_refuse:
+        return ("part of this index was built before shortened passages were recorded, so it is "
+                "not known whether any of its passages were embedded from their beginning only")
+    return ("this type of endpoint does not say whether it shortened passages that were too long "
+            "for the model")
+
+
 def store_for(case: CaseRef, index: sqlite3.Row) -> FlatVectorStore:
     """The vector file of an index. The name is derived from the index id; the value
     stored in the database is only checked against it, because a case database can come
@@ -161,10 +170,10 @@ def run_embedding(ctx: JobContext) -> None:
             with tx(conn):
                 cur = conn.execute(
                     "INSERT INTO vector_indexes (provider, model, model_digest, dimensions,"
-                    " document_prefix, query_prefix, file_name, created_at)"
-                    " VALUES (?,?,?,?,?,?, '', ?)",
+                    " document_prefix, query_prefix, file_name, created_at, shortening_tracked)"
+                    " VALUES (?,?,?,?,?,?, '', ?, ?)",
                     (provider.kind, info.name, info.digest, dimensions, doc_prefix,
-                     settings.embed_query_prefix, utc_now()))
+                     settings.embed_query_prefix, utc_now(), int(provider.refuses_oversized_input)))
                 index_id = int(cur.lastrowid)
                 conn.execute("UPDATE vector_indexes SET file_name = ? WHERE id = ?",
                              (f"index_{index_id}.f32", index_id))
@@ -196,6 +205,12 @@ def run_embedding(ctx: JobContext) -> None:
                                       "embeddings_to_recompute": lost})
             index = conn.execute("SELECT * FROM vector_indexes WHERE id = ?", (index_id,)).fetchone()
         store.truncate(index["row_count"])  # discard rows written but never committed
+        if (index["row_count"] == 0 and provider.refuses_oversized_input
+                and not index["shortening_tracked"]):
+            # An index with nothing in it is about to be built from the start with refusals
+            # requested, so from here on the list of shortened passages is complete.
+            with tx(conn):
+                conn.execute("UPDATE vector_indexes SET shortening_tracked = 1 WHERE id = ?", (index_id,))
 
         total = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         done = index["row_count"]
@@ -255,9 +270,10 @@ def run_embedding(ctx: JobContext) -> None:
         if shortened_total:
             message += (f"; {shortened_total} passage(s) are longer than the embedding model "
                         "accepts and were embedded from their beginning only")
-        if not provider.refuses_oversized_input:
-            message += ("; this type of endpoint does not say whether it shortened passages "
-                        "that were too long for the model")
+        tracked = bool(conn.execute("SELECT shortening_tracked FROM vector_indexes WHERE id = ?",
+                                    (index_id,)).fetchone()[0])
+        if not tracked:
+            message += "; " + shortening_unknown(provider.refuses_oversized_input)
         if skipped:
             message += (f"; {len(skipped)} passage(s) were refused by the embedding model and are "
                         f"NOT covered by semantic search (first error: {skip_error[:200]})")
@@ -271,4 +287,4 @@ def run_embedding(ctx: JobContext) -> None:
                                   "skipped_chunk_ids": skipped[:200], "skip_error": skip_error[:500],
                                   "shortened_chunks": len(shortened),
                                   "shortened_chunk_ids": shortened[:200],
-                                  "shortening_reported": provider.refuses_oversized_input})
+                                  "shortening_reported": tracked})
