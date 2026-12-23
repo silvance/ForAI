@@ -519,6 +519,8 @@ export interface RunSource {
 }
 
 export interface RunDetail {
+  /** Cautions recorded with the run (present for runs recorded by 0.1.0 and later). */
+  warnings?: string[];
   id: number;
   run_uuid: string;
   conversation_id: number | null;

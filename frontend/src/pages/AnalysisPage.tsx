@@ -92,6 +92,7 @@ function sourcesOfLive(run: RunEvent): SourceView[] {
  */
 export function runWarnings(run: RunDetail, fromStream?: string[]): string[] {
   if (fromStream) return fromStream;
+  if (Array.isArray(run.warnings)) return run.warnings;
   const out: string[] = [];
   const dropped = Number(run.retrieval?.passages_dropped_for_context ?? 0);
   if (dropped > 0) {

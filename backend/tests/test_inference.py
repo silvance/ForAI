@@ -239,6 +239,10 @@ def test_connection_test_models_and_status(env, fake) -> None:
     result = env.ok(client.post("/api/inference/test", json={"base_url": fake.url}))
     assert result["ok"] and result["network"] == "loopback"
     assert result["models"] == 3 and result["remote_models"] == 1
+    # The model list comes back with the test, before anything is saved.
+    listed = {m["name"]: m["selectable"] for m in result["model_list"]}
+    assert listed == {"fake-chat:latest": True, "fake-embed:latest": True, "big-remote:cloud": False}
+    assert env.ok(client.get("/api/settings"))["inference"]["base_url"] == "http://127.0.0.1:11434"
 
     env.use_models(fake)
     models = {m["name"]: m for m in env.ok(client.get("/api/inference/models"))["models"]}

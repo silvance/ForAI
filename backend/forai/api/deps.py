@@ -22,6 +22,8 @@ class AppState:
     jobs: JobManager
     active_runs: dict[str, asyncio.Event] = field(default_factory=dict)
     health_cache: tuple[float, str, dict[str, Any]] = (0.0, "", {})
+    # (provider, endpoint, model) -> (time, ModelInfo or error text); for status polling only.
+    model_cache: dict[tuple[str, str, str], tuple[float, Any]] = field(default_factory=dict)
 
     def cached_health(self, key: str) -> dict[str, Any] | None:
         stamp, cached_key, value = self.health_cache

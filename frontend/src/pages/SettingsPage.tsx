@@ -21,6 +21,7 @@ interface TestResult {
   base_url: string;
   models: number;
   remote_models: number;
+  model_list?: ModelInfo[];
 }
 
 function ExaminerForm({ initial, onSaved }: { initial: ExaminerProfile; onSaved: () => void }) {
@@ -109,6 +110,7 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
   const [modelsNote, setModelsNote] = useState("");
   const [modelsError, setModelsError] = useState<unknown>(null);
   const [test, setTest] = useState<TestResult | null>(null);
+  const [modelsListedFor, setModelsListedFor] = useState<{ provider: string; base_url: string } | null>(null);
   const [testError, setTestError] = useState<unknown>(null);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
@@ -123,6 +125,10 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
     return Number.isFinite(parsed) ? parsed : fallback;
   };
   const endpointDirty = form.provider !== savedEndpoint.provider || form.base_url.trim() !== savedEndpoint.base_url;
+  const listedForForm =
+    modelsListedFor !== null &&
+    modelsListedFor.provider === form.provider &&
+    modelsListedFor.base_url === form.base_url.trim();
 
   const loadModels = async () => {
     setBusy("models");
@@ -147,8 +153,19 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
     setBusy("test");
     setTest(null);
     try {
-      setTest(await post<TestResult>("/api/inference/test", { provider: form.provider, base_url: form.base_url.trim() }));
+      const result = await post<TestResult>("/api/inference/test", {
+        provider: form.provider,
+        base_url: form.base_url.trim(),
+      });
+      setTest(result);
       setTestError(null);
+      // A successful test of a not-yet-saved endpoint lists its models, so that endpoint
+      // and models can be chosen and saved together.
+      if (result.ok && result.model_list) {
+        setModels(result.model_list);
+        setModelsListedFor({ provider: form.provider, base_url: form.base_url.trim() });
+        setModelsError(null);
+      }
     } catch (err) {
       setTestError(err);
     } finally {
@@ -254,8 +271,10 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
         <button type="button" className="btn small" disabled={busy !== null || endpointDirty} onClick={() => void loadModels()}>
           <Icon name="refresh" /> {busy === "models" ? "Loading…" : "Refresh model list"}
         </button>
-        {endpointDirty ? (
-          <span className="faint">Save the endpoint change to list its models.</span>
+        {endpointDirty && listedForForm && models ? (
+          <span className="faint">{models.length} model(s) found on the tested endpoint (not saved yet).</span>
+        ) : endpointDirty ? (
+          <span className="faint">Test the connection to list the models on this endpoint.</span>
         ) : models ? (
           <span className="faint">{models.length} model(s) found on the saved endpoint.</span>
         ) : null}

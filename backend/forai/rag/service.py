@@ -353,6 +353,8 @@ async def stream(store: CaseStore, prepared: PreparedRun,
         if status == "completed" and validation["summary"]["unsupported"]:
             warnings.append(f"{validation['summary']['unsupported']} statement(s) have no valid "
                             "source reference.")
+        # Stored with the run so that a reloaded conversation shows the same cautions.
+        validation["run_warnings"] = warnings
         run_id, seq = _record(store, prepared, status=status, response=text,
                               thinking="".join(thinking), stats=stats, error=error,
                               validation=validation)

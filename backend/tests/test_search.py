@@ -244,3 +244,19 @@ def test_remote_embedding_model_is_refused(env, case: str, fake) -> None:
     job = env.embed(case)
     assert job["status"] == "failed" and "remote host" in job["error"]
     assert not [r for r in fake.requests if r[0] == "/api/embed"]
+
+
+def test_index_status_polling_does_not_hammer_the_inference_endpoint(env, case: str, fake) -> None:
+    env.use_models(fake)
+    env.embed(case)
+    before = len(fake.requests)
+    seen = [env.ok(env.client.get(f"/api/cases/{case}/index")) for _ in range(5)]
+    assert all(s["embedded_chunks"] == s["total_chunks"] > 0 for s in seen)
+    assert seen[0]["active_index"]["model"] == "fake-embed:latest"
+    assert len(fake.requests) == before  # embedding/chat calls: none
+    # Changing the settings discards the remembered model identity.
+    env.use_models(fake, embedding_model="")
+    assert env.ok(env.client.get(f"/api/cases/{case}/index"))["detail"] == "no embedding model is selected"
+    env.use_models(fake, embedding_model="missing-embed:latest")
+    status = env.ok(env.client.get(f"/api/cases/{case}/index"))
+    assert status["active_index"] is None and "not installed" in status["detail"]

@@ -3,7 +3,7 @@
 
 Run this on a CONNECTED machine, then carry the resulting folder (or zip) across.
 
-    python scripts/build_offline_bundle.py --platform win_amd64 --python-version 3.12
+    python scripts/build_offline_bundle.py --target windows --python-version 3.12
 
 What goes into the bundle:
 
@@ -36,6 +36,15 @@ ROOT = Path(__file__).resolve().parents[1]
 COPY_DIRS = ("backend/forai", "docs", "scripts", "samples/synthetic")
 COPY_FILES = ("backend/pyproject.toml", "backend/requirements.lock.txt", "README.md", "CHANGELOG.md",
               "AGENTS.md", "forai.example.toml")
+# pip matches platform tags literally, so a Linux or macOS target needs every tag a wheel
+# for that system might carry.
+TARGETS = {
+    "windows": ["win_amd64"],
+    "linux": ["manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64"],
+    "linux-arm64": ["manylinux_2_28_aarch64", "manylinux_2_17_aarch64", "manylinux2014_aarch64"],
+    "macos-arm64": ["macosx_14_0_arm64", "macosx_13_0_arm64", "macosx_12_0_arm64",
+                    "macosx_11_0_arm64"],
+}
 SKIP = {"__pycache__", ".pytest_cache", ".ruff_cache", "node_modules", ".venv"}
 
 
@@ -53,8 +62,10 @@ def sha256(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--platform", default="win_amd64",
-                        help="pip platform tag of the offline machine (default: win_amd64)")
+    parser.add_argument("--target", choices=sorted(TARGETS), default="windows",
+                        help="the offline machine (default: windows)")
+    parser.add_argument("--platform", action="append", default=[],
+                        help="explicit pip platform tag(s) instead of --target; repeatable")
     parser.add_argument("--python-version", default="3.12",
                         help="Python version installed on the offline machine (default: 3.12)")
     parser.add_argument("--output", type=Path, default=ROOT / "offline-bundle")
@@ -63,6 +74,8 @@ def main() -> int:
                         help="build even if frontend/dist does not exist (API only)")
     args = parser.parse_args()
 
+    platforms = args.platform or TARGETS[args.target]
+    label = ", ".join(platforms)
     dist = ROOT / "frontend" / "dist"
     if not (dist / "index.html").is_file() and not args.allow_missing_ui:
         print("frontend/dist is missing. Build the UI first:\n"
@@ -91,21 +104,23 @@ def main() -> int:
     wheels.mkdir()
     command = [sys.executable, "-m", "pip", "download", "--dest", str(wheels),
                "--require-hashes", "--only-binary=:all:", "--no-deps",
-               "--platform", args.platform, "--python-version", args.python_version,
-               "--implementation", "cp", "-r", str(ROOT / "backend" / "requirements.lock.txt")]
+               "--python-version", args.python_version, "--implementation", "cp",
+               "-r", str(ROOT / "backend" / "requirements.lock.txt")]
+    for tag in platforms:
+        command += ["--platform", tag]
     print("downloading wheels:", " ".join(command[3:]))
     if subprocess.run(command, check=False).returncode != 0:  # noqa: S603
         print("pip download failed; the bundle is incomplete.", file=sys.stderr)
         return 1
 
     (out / "BUNDLE_TARGET.txt").write_text(
-        f"platform={args.platform}\npython={args.python_version}\n", encoding="utf-8")
+        f"platform={label}\npython={args.python_version}\n", encoding="utf-8")
     files = sorted(p for p in out.rglob("*") if p.is_file())
     with open(out / "SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as fh:
         for path in files:
             fh.write(f"{sha256(path)}  {path.relative_to(out).as_posix()}\n")
     print(f"bundle written to {out} ({len(files)} files, "
-          f"{len(list(wheels.iterdir()))} wheels for {args.platform} / Python {args.python_version})")
+          f"{len(list(wheels.iterdir()))} wheels for {label} / Python {args.python_version})")
 
     if args.zip:
         archive = out.with_suffix(".zip")

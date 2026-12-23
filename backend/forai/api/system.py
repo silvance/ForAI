@@ -119,6 +119,7 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state))
             audit.append(reg, REGISTRY_SCOPE, _actor_or_system(state), "settings.inference_changed",
                          payload=_public_inference(settings))
     state.health_cache = (0.0, "", {})
+    state.model_cache.clear()
     return _public_inference(settings)
 
 
@@ -143,7 +144,8 @@ def test_endpoint(body: EndpointTest, state: AppState = Depends(get_state)) -> d
         except InferenceError as exc:
             result = {"ok": False, "version": result["version"], "detail": exc.message}
     return {**result, "network": endpoint.network, "base_url": endpoint.url,
-            "models": len(models), "remote_models": sum(1 for m in models if m["remote"])}
+            "models": len(models), "remote_models": sum(1 for m in models if m["remote"]),
+            "model_list": [{**m, "selectable": not m["remote"]} for m in models]}
 
 
 @router.get("/inference/models")

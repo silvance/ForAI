@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import sqlite3
+import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -19,7 +20,7 @@ from forai.audit import Actor
 from forai.cases import CaseRef
 from forai.db import tx
 from forai.errors import Conflict, Invalid, NotFound
-from forai.inference.base import InferenceError
+from forai.inference.base import InferenceError, ModelInfo
 from forai.inference.factory import build_provider
 from forai.ingest import pipeline
 from forai.ingest.mapping import Mapping
@@ -27,7 +28,7 @@ from forai.rag.service import make_embedder
 from forai.search import embedding
 from forai.search import service as search
 from forai.search.filters import Scope, where
-from forai.settings import load_inference
+from forai.settings import InferenceSettings, load_inference
 from forai.util import utc_now
 
 router = APIRouter(prefix="/api/cases/{case_uuid}")
@@ -414,6 +415,26 @@ def run_search(body: search.SearchRequest, case: CaseRef = Depends(get_case),
         return search.search(conn, case, body, embedder)
 
 
+def _polled_model_info(state: AppState, settings: InferenceSettings) -> ModelInfo | str:
+    """Embedding model identity for status polling. The UI asks every few seconds, so the
+    answer is reused briefly instead of contacting the inference endpoint each time.
+    Search, indexing and chat always ask the endpoint directly."""
+    key = (settings.provider, settings.base_url, settings.embedding_model)
+    cached = state.model_cache.get(key)
+    if cached and time.monotonic() - cached[0] < (30.0 if isinstance(cached[1], ModelInfo) else 10.0):
+        return cached[1]
+    try:
+        provider, _ = build_provider(settings.model_copy(update={"connect_timeout_s": 2.0}),
+                                     state.config)
+        value: ModelInfo | str = provider.model_info(settings.embedding_model)
+    except InferenceError as exc:
+        value = exc.message
+    if len(state.model_cache) > 32:
+        state.model_cache.clear()
+    state.model_cache[key] = (time.monotonic(), value)
+    return value
+
+
 @router.get("/index")
 def index_status(case: CaseRef = Depends(get_case),
                  state: AppState = Depends(get_state)) -> dict[str, Any]:
@@ -425,14 +446,12 @@ def index_status(case: CaseRef = Depends(get_case),
         active = None
         detail = ""
         if settings.embedding_model:
-            try:
-                provider, _ = build_provider(settings.model_copy(update={"connect_timeout_s": 2.0}),
-                                             state.config)
-                info = provider.model_info(settings.embedding_model)
-                row = embedding.find_index(conn, provider.kind, info, settings)
+            info = _polled_model_info(state, settings)
+            if isinstance(info, str):
+                detail = info
+            else:
+                row = embedding.find_index(conn, settings.provider, info, settings)
                 active = dict(row) if row else None
-            except InferenceError as exc:
-                detail = exc.message
         else:
             detail = "no embedding model is selected"
     return {"total_chunks": total, "embedding_model": settings.embedding_model,

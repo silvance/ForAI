@@ -26,7 +26,7 @@ Requirements: Git, Python 3.11+, Node.js 20+ with npm.
 ```
 git clone <repository> forai && cd forai
 cd frontend && npm ci && npm run build && cd ..
-python scripts/build_offline_bundle.py --platform win_amd64 --python-version 3.12 --zip
+python scripts/build_offline_bundle.py --target windows --python-version 3.12 --zip
 ```
 
 * `npm ci` installs exactly the versions in `frontend/package-lock.json`. Node.js is
@@ -37,8 +37,8 @@ python scripts/build_offline_bundle.py --platform win_amd64 --python-version 3.1
 * The result is `offline-bundle/` (and `offline-bundle.zip`) with a `SHA256SUMS.txt`
   covering every file. The script prints the hash of the zip; write it down.
 
-For a Linux or macOS target, pass the matching pip platform tag, for example
-`--platform manylinux_2_28_x86_64` or `--platform macosx_14_0_arm64`.
+Other targets: `--target linux`, `--target linux-arm64`, `--target macos-arm64` (for a
+future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset.
 
 ## 2. Transfer
 

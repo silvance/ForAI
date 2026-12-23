@@ -106,6 +106,7 @@ def get_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
         item["ref"] = f"ART-{item['artifact_id']}"
         sources.append(item)
     run["sources"] = sources
+    run["warnings"] = run["validation"].get("run_warnings", [])
     run["review"] = _review(conn, run_id)
     run["review_history"] = [dict(r) for r in conn.execute(
         "SELECT * FROM ai_run_reviews WHERE run_id = ? ORDER BY id", (run_id,))]

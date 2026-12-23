@@ -196,6 +196,10 @@ def test_truncation_and_length_warnings(env, case: str, fake) -> None:
     fake.prompt_eval_count = 8192
     result = env.chat(case, "gate code")
     assert any("filled the model's context window" in w for w in result["final"]["warnings"])
+    # Cautions are part of the stored record, so a reloaded conversation shows them too.
+    record = run_record(env, case, result["final"]["run_id"])
+    assert record["warnings"] == result["final"]["warnings"] and len(record["warnings"]) >= 2
+    assert verify(env, case)["ok"]
 
 
 # ---- hostile evidence -------------------------------------------------------------------
