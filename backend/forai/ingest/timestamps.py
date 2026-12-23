@@ -6,7 +6,9 @@ Rules (see docs/USER_GUIDE.md, "Timestamps"):
   (status ``assumed_tz``) or, if declared unknown, kept as written and treated as UTC for
   ordering only (status ``unknown_tz``).
 * Numeric epochs are interpreted only for fields mapped as timestamps.
-* Anything ambiguous or unrecognised is left unnormalised. Nothing is guessed.
+* Anything ambiguous or unrecognised is left unnormalised. Nothing is guessed: a local
+  time that occurs twice or not at all because of a daylight-saving change gets status
+  ``ambiguous`` and no UTC value, with the candidates named in a warning.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, field_validator
+
+from forai.util import format_utc
 
 EpochMode = Literal["auto", "seconds", "milliseconds", "microseconds", "nanoseconds",
                     "webkit", "cocoa", "filetime", "none"]
@@ -55,8 +59,12 @@ class ParsedTimestamp:
 
 _MONTHS = {m: i + 1 for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
-_MON = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
-_WEEKDAY = re.compile(r"^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+", re.I)
+# Whole month and weekday names or their usual abbreviations only: "Marble 1, 2024" is
+# not a date in March.
+_MON = (r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+        r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])\.?")
+_WEEKDAY = re.compile(r"^(?:mon|tue(?:s)?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
+                      r"(?![a-z])\.?,?\s+", re.I)
 _DATE_YMD = re.compile(r"^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})")
 _DATE_XXY = re.compile(r"^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})")
 _DATE_DMONY = re.compile(rf"^(\d{{1,2}})(?:st|nd|rd|th)?[\s-]+{_MON},?[\s-]+(\d{{4}})", re.I)
@@ -76,8 +84,7 @@ _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _PLAUSIBLE = (datetime(1990, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
 
 
-def _fmt(dt: datetime) -> str:
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+_fmt = format_utc
 
 
 def _epoch(text: str, mode: str, result: ParsedTimestamp) -> ParsedTimestamp:
@@ -122,7 +129,8 @@ def _epoch(text: str, mode: str, result: ParsedTimestamp) -> ParsedTimestamp:
         return result
     result.utc = _fmt(dt)
     result.status = "explicit_offset"
-    result.tz = f"UTC (epoch {unit})"
+    result.tz = f"UTC (epoch {unit}" + (", unit inferred from the number of digits)"
+                                        if mode == "auto" else ")")
     result.precision = "second" if unit in ("seconds", "cocoa") and "." not in text else "subsecond"
     return result
 
@@ -142,6 +150,8 @@ def parse_timestamp(value: str | None, options: TimestampOptions) -> ParsedTimes
     hour = minute = second = micro = 0
     has_time = False
     subsecond = False
+    has_seconds = True
+    iso_separator = True
 
     if m := _BASIC.match(text):
         year, month, day, hour, minute, second = (int(g) for g in m.groups())
@@ -166,15 +176,17 @@ def parse_timestamp(value: str | None, options: TimestampOptions) -> ParsedTimes
                     return result
             month, day = (a, b) if order == "MDY" else (b, a)
         elif m := _DATE_DMONY.match(text):
-            day, month, year = int(m.group(1)), _MONTHS[m.group(2).lower()], int(m.group(3))
+            day, month, year = int(m.group(1)), _MONTHS[m.group(2)[:3].lower()], int(m.group(3))
         elif m := _DATE_MONDY.match(text):
-            month, day, year = _MONTHS[m.group(1).lower()], int(m.group(2)), int(m.group(3))
+            month, day, year = _MONTHS[m.group(1)[:3].lower()], int(m.group(2)), int(m.group(3))
         else:
             result.status = "unparsed"
             return result
         rest = text[m.end():]
         if t := _TIME.match(rest):
             has_time = True
+            has_seconds = t.group(3) is not None
+            iso_separator = rest[:1] in ("T", "t")
             hour, minute = int(t.group(1)), int(t.group(2))
             second = int(t.group(3) or 0)
             if t.group(4):
@@ -202,11 +214,19 @@ def parse_timestamp(value: str | None, options: TimestampOptions) -> ParsedTimes
             digits = z.group(2)[1:].replace(":", "")
             hh = int(digits[:-2]) if len(digits) > 2 else int(digits)
             mm = int(digits[-2:]) if len(digits) > 2 else 0
-            if hh > 14 or mm > 59:
+            negative = z.group(2)[0] == "-"
+            # Real offsets run from -12:00 to +14:00.
+            if mm > 59 or hh * 60 + mm > (12 if negative else 14) * 60:
                 result.status = "unparsed"
                 return result
+            if negative and ":" in z.group(2) and not has_seconds and not iso_separator:
+                # "10:30-12:00" after a space: a range of times just as likely as an offset.
+                result.status = "ambiguous"
+                result.warnings.append(f"{rest!r} could be a UTC offset or the end of a time "
+                                       "range; left as written")
+                return result
             delta = timedelta(hours=hh, minutes=mm)
-            offset = timezone(-delta if z.group(2)[0] == "-" else delta)
+            offset = timezone(-delta if negative else delta)
         else:
             offset = UTC
 
@@ -216,7 +236,8 @@ def parse_timestamp(value: str | None, options: TimestampOptions) -> ParsedTimes
         result.status = "unparsed"
         return result
 
-    result.precision = ("subsecond" if subsecond else "second") if has_time else "date"
+    result.precision = ("subsecond" if subsecond else "second" if has_seconds else "minute") \
+        if has_time else "date"
     try:
         if offset is not None:
             result.utc = _fmt(naive.replace(tzinfo=offset))
@@ -228,9 +249,20 @@ def parse_timestamp(value: str | None, options: TimestampOptions) -> ParsedTimes
         else:
             zone = UTC if options.timezone == "UTC" else ZoneInfo(options.timezone)
             local = naive.replace(tzinfo=zone)
-            if has_time and zone is not UTC:
-                if local.utcoffset() != local.replace(fold=1).utcoffset():
-                    result.warnings.append("local time is ambiguous or skipped (DST change)")
+            later = local.replace(fold=1)
+            if zone is not UTC and local.utcoffset() != later.utcoffset():
+                # The clocks changed around this local time, so it names two instants or
+                # none. Choosing one would be inventing a timestamp.
+                first, second = sorted((_fmt(local), _fmt(later)))
+                exists = local.astimezone(UTC).astimezone(zone).replace(tzinfo=None) == naive
+                result.status = "ambiguous"
+                result.tz = options.timezone
+                result.warnings.append(
+                    (f"this local time occurs twice in {options.timezone} (clocks set back): "
+                     if exists else
+                     f"this local time does not exist in {options.timezone} (clocks set forward): ")
+                    + f"it could mean {first} or {second}; left as written")
+                return result
             result.utc = _fmt(local)
             result.status = "assumed_tz"
             result.tz = options.timezone

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from forai.rag import guard, prompts
 from forai.rag.citations import strip_citations, validate
 
@@ -28,7 +30,7 @@ def test_each_sentence_is_classified() -> None:
     assert result["unused_labels"] == ["S3"]
     assert result["summary"] == {"cited": 2, "uncited": 1, "invalid_citation": 1,
                                  "quote_not_found": 0, "statements": 4, "supported": 2,
-                                 "unsupported": 2}
+                                 "unsupported": 2, "quotes_too_short_to_check": 0}
     # Segments tile the text exactly, so the UI can colour it without re-parsing.
     assert "".join(s["text"] for s in result["segments"]) == text
     assert all(text[s["start"]:s["end"]] == s["text"] for s in result["segments"])
@@ -159,3 +161,66 @@ def test_full_stop_inside_a_quotation_does_not_split_the_sentence() -> None:
     assert [s["status"] for s in result["segments"]] == ["cited", "cited"]
     two = validate('She said "Pier 9. Bring the van tonight please." [S1]. Next [S2].', PASSAGES)
     assert [s["status"] for s in two["segments"]] == ["quote_not_found", "cited"]
+
+
+# ---- cases from the independent security and correctness reviews -------------------------
+
+REVIEW_PASSAGES = {
+    "S1": "Meet me at the docks tonight. Gate code is 4471#. The van leaves at 10 p.m. sharp.",
+    "S2": "Second record about Dr. Okafor and the U.S. shipment.",
+}
+
+
+def review_statuses(text: str) -> list[str]:
+    return [s["status"] for s in validate(text, REVIEW_PASSAGES)["segments"]]
+
+
+def test_sentences_without_spaces_between_them_are_judged_separately() -> None:
+    cjk = "这是一个声明【S1】。这是另一个没有引用的声明。第三个[S2]。"
+    assert review_statuses(cjk) == ["cited", "uncited", "cited"]
+    assert review_statuses("A claim [S1].B no space claim.Another one.") == ["cited", "uncited", "uncited"]
+
+
+def test_a_reference_before_a_semicolon_does_not_cover_what_follows() -> None:
+    assert review_statuses("The code was sent [S1]; the driver then left the country.") == ["cited", "uncited"]
+    assert review_statuses("The driver left; the code was sent [S1].") == ["cited"]
+
+
+def test_abbreviations_do_not_hide_an_unreferenced_sentence() -> None:
+    assert review_statuses("It was at 10 p.m. The van left without a source. Then it was seen [S1].") == [
+        "uncited", "uncited", "cited"]
+    assert review_statuses("See building B. The suspect did the rest [S1].") == ["uncited", "cited"]
+    assert review_statuses("Item No. 5 was moved [S1]. And so on, etc. The rest has no source.") == [
+        "cited", "uncited", "uncited"]
+    # ...while ordinary abbreviations inside a sentence do not split it.
+    assert review_statuses("Dr. Okafor handled the U.S. shipment at 10 p.m. sharp [S2].") == ["cited"]
+    assert review_statuses("The total, approx. 40 pallets, e.g. the blue ones, moved [S1].") == ["cited"]
+
+
+@pytest.mark.parametrize("quoted", [
+    "'meet me at the airport tonight'", "‘meet me at the airport tonight’",
+    "«meet me at the airport tonight»", "„meet me at the airport tonight“",
+    "「meet me at the airport tonight」", '"' + "fabricated " * 60 + '"',
+])
+def test_fabricated_quotations_are_caught_in_every_quotation_style(quoted: str) -> None:
+    result = validate(f"He wrote {quoted} [S1].", REVIEW_PASSAGES)
+    assert [s["status"] for s in result["segments"]] == ["quote_not_found"]
+    assert result["summary"]["unsupported"] == 1 and result["quotes"][0]["verified"] is False
+
+
+def test_genuine_quotations_and_apostrophes_are_not_flagged() -> None:
+    for quoted in ("'meet me at the docks tonight'", "«Meet me at the docks tonight»",
+                   "„gate code is 4471#“", '"The van leaves at 10 p.m. sharp."'):
+        result = validate(f"He wrote {quoted} [S1].", REVIEW_PASSAGES)
+        assert [s["status"] for s in result["segments"]] == ["cited"], quoted
+        assert result["quotes"][0]["verified"] is True
+    apostrophes = validate("The suspect's phone and the drivers' vans were seen [S1].", REVIEW_PASSAGES)
+    assert apostrophes["quotes"] == [] and apostrophes["summary"]["supported"] == 1
+    short = validate('He said "ok" about the "gate code" [S1].', REVIEW_PASSAGES)
+    assert short["summary"]["quotes_too_short_to_check"] == 1 and len(short["quotes"]) == 1
+
+
+def test_only_ascii_labels_are_labels() -> None:
+    result = validate("The code [ſ1] and [S１] and [Ｓ1] were given.", REVIEW_PASSAGES)
+    assert result["used_labels"] == {} and result["segments"][0]["status"] == "uncited"
+    assert validate("Given [s1].", REVIEW_PASSAGES)["used_labels"] == {"S1": 1}

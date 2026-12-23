@@ -96,7 +96,7 @@ def test_date_filter_warns_about_unknown_time_zones(env, tmp_path: Path) -> None
     case = env.make_case()
     env.ingest(case, write(tmp_path, "t.csv", "when,text\n2024-01-15 23:30:00,late entry\n"
                                               "2024-01-16T08:00:00Z,morning entry\n"),
-               mapping={"timestamp_field": "when", "timestamps": {"default_timezone": "unknown"}})
+               mapping={"timestamp_field": "when", "timestamps": {"timezone": "unknown"}})
     result = search(env, case, query="entry", scope={"date_from": "2024-01-16", "date_to": "2024-01-16"})
     assert result["total"] == 1
     assert result["coverage"]["unknown_tz_in_date_filter"] == 1

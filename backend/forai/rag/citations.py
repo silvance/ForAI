@@ -14,16 +14,35 @@ import re
 import unicodedata
 from typing import Any
 
-CITE_RE = re.compile(r"[\[【]\s*(S\d{1,4}(?:\s*(?:[,;]|-|–|to)\s*S\d{1,4})*)\s*[\]】]", re.I)
-_LABEL_RE = re.compile(r"S(\d{1,4})", re.I)
-_RANGE_RE = re.compile(r"S(\d{1,4})\s*(?:-|–|to)\s*S(\d{1,4})", re.I)
-_SENT_END = re.compile(r"[.!?。！？]+[\"'”’)\]】]*\s+(?=\S)")
-_ABBREVIATION = re.compile(r"(?:\b(?:e\.g|i\.e|etc|vs|dr|mr|mrs|ms|no|nos|approx|inc|ltd|st|jr|sr"
-                           r"|a\.m|p\.m|u\.s|u\.k)|\b[A-Z])\.$", re.I)
-_QUOTE_RE = re.compile(r"[\"“]([^\"“”\n]{12,400})[\"”]")
-_ANY_QUOTE = re.compile(r"[\"“][^\"“”\n]{1,400}[\"”]")
-_LEADING_CITES = re.compile(r"\s*(?:" + CITE_RE.pattern + r"\s*)+[.;,]?\s*", re.I)
-_MIN_QUOTE = 12
+# Labels are ASCII only: "S" or "s" and ASCII digits. Look-alike letters and digits from
+# other scripts are not labels.
+_L = r"[Ss][0-9]{1,4}"
+CITE_RE = re.compile(rf"[\[【]\s*({_L}(?:\s*(?:[,;]|-|–|to)\s*{_L})*)\s*[\]】]")
+_LABEL_RE = re.compile(r"[Ss]([0-9]{1,4})")
+_RANGE_RE = re.compile(r"[Ss]([0-9]{1,4})\s*(?:-|–|to)\s*[Ss]([0-9]{1,4})")
+# Where a sentence may end: Western punctuation followed by space; CJK punctuation with or
+# without space; a full stop run straight into a capitalised word or a citation; and a
+# semicolon (used only when a citation comes before it, see _spans).
+_SENT_END = re.compile(
+    r"[.!?]+[\"'”’)\]】»]*\s+(?=\S)"
+    r"|[。！？]+[\"'”’)\]】」』]*\s*(?=\S)"
+    r"|(?<=[a-z0-9\]】\"”’)])\.(?=[A-Z\[【])"
+    r"|;\s+(?=\S)")
+# Abbreviations after which a full stop is not the end of a sentence. Those in the second
+# group often do end one ("... at 10 p.m. The van left"), so they only count when the next
+# word starts in lower case or with a digit.
+_ABBR_ALWAYS = re.compile(r"(?:\b(?:e\.g|i\.e|vs|Dr|Mr|Mrs|Ms|Jr|Sr|St))\.$")
+_ABBR_IF_CONTINUES = re.compile(r"(?:\b(?:etc|approx|Inc|Ltd|[Nn]os?|a\.m|p\.m|U\.S|U\.K))\.$")
+# Quotation styles: "..." “...” „...“ «...» 「...」 『...』 ‘...’ and '...' (the last only
+# where the marks are not apostrophes inside or at the end of a word).
+_QUOTE_RE = re.compile(
+    r"[\"“„]([^\"“”„\n]+)[\"”“]"
+    r"|«\s?([^«»\n]+?)\s?»"
+    r"|「([^「」\n]+)」|『([^『』\n]+)』"
+    r"|‘([^‘’\n]+)’(?![^\W\d_])"
+    r"|(?<![^\s(\[])'([^'\n]+)'(?![^\W\d_])")
+_LEADING_CITES = re.compile(r"\s*(?:" + CITE_RE.pattern + r"\s*)+[.;,]?\s*")
+_MIN_QUOTE = 8
 
 
 def strip_citations(text: str) -> str:
@@ -50,6 +69,10 @@ def _labels(group: str) -> list[str]:
     return seen
 
 
+def _quote_text(match: re.Match[str]) -> str:
+    return next(group for group in match.groups() if group is not None)
+
+
 def _spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for line in re.finditer(r"[^\n]*\n?", text):
@@ -57,10 +80,18 @@ def _spans(text: str) -> list[tuple[int, int]]:
             continue
         base, content = line.start(), line.group(0)
         last = 0
-        quoted = [q.span() for q in _ANY_QUOTE.finditer(content)]
+        quoted = [q.span() for q in _QUOTE_RE.finditer(content)]
         for m in _SENT_END.finditer(content):
             head = content[last:m.start() + 1]
-            if _ABBREVIATION.search(head):
+            following = content[m.end():m.end() + 1]
+            if m.group(0).startswith(";"):
+                # "A [S1]; B." - the part after the semicolon needs its own reference.
+                # "A; B [S1]." - one statement with one reference.
+                if not CITE_RE.search(head):
+                    continue
+            elif _ABBR_ALWAYS.search(head) or (
+                    _ABBR_IF_CONTINUES.search(head)
+                    and (following.islower() or following.isdigit())):
                 continue
             # A full stop inside a quotation does not end the sentence that quotes it.
             if any(a < m.start() and m.end() < b for a, b in quoted):
@@ -84,7 +115,10 @@ def _spans(text: str) -> list[tuple[int, int]]:
 
 def _normalise(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold()
-    text = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    for mark in "’‘":
+        text = text.replace(mark, "'")
+    for mark in "“”„«»「」『』":
+        text = text.replace(mark, '"')
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -96,6 +130,7 @@ def validate(text: str, passages: dict[str, str]) -> dict[str, Any]:
     invalid: dict[str, int] = {}
     quotes: list[dict[str, Any]] = []
     counts = {"cited": 0, "uncited": 0, "invalid_citation": 0, "quote_not_found": 0}
+    unchecked = 0
 
     for start, end in _spans(text):
         body = text[start:end]
@@ -124,15 +159,18 @@ def validate(text: str, passages: dict[str, str]) -> dict[str, Any]:
         quote_problems = []
         if status == "cited":
             for q in _QUOTE_RE.finditer(plain):
-                needle = _normalise(q.group(1)).strip(" .,;:!?…")
+                quoted_text = _quote_text(q)
+                needle = _normalise(quoted_text).strip(" .,;:!?…\"'")
                 if len(needle) < _MIN_QUOTE:
+                    if len(needle) >= 2:
+                        unchecked += 1
                     continue
                 found_in = [label for label in valid if needle in normalised[label]]
-                record = {"quote": q.group(1), "cited": valid, "found_in": found_in,
+                record = {"quote": quoted_text, "cited": valid, "found_in": found_in,
                           "verified": bool(found_in)}
                 quotes.append(record)
                 if not found_in:
-                    quote_problems.append(q.group(1))
+                    quote_problems.append(quoted_text)
             if quote_problems:
                 status = "quote_not_found"
         if status in counts:
@@ -150,9 +188,10 @@ def validate(text: str, passages: dict[str, str]) -> dict[str, Any]:
         "quotes": quotes,
         "summary": {**counts, "statements": statements,
                     "supported": counts["cited"],
-                    "unsupported": statements - counts["cited"]},
+                    "unsupported": statements - counts["cited"],
+                    "quotes_too_short_to_check": unchecked},
         "method": ("Labels are checked against the passages supplied for this run; quotations "
-                   "of 12+ characters are checked verbatim (ignoring case and spacing) against "
-                   "the cited passages. This does not verify that a cited record supports the "
-                   "statement."),
+                   f"of {_MIN_QUOTE}+ characters are checked verbatim (ignoring case and spacing) "
+                   "against the cited passages; shorter ones are counted but not checked. This "
+                   "does not verify that a cited record supports the statement."),
     }

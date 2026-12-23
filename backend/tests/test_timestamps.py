@@ -34,9 +34,54 @@ def test_naive_values_follow_the_declared_zone() -> None:
     assert unknown.utc == "2025-03-14T21:14:00.000000Z" and unknown.status == "unknown_tz"
 
 
-def test_dst_ambiguity_is_reported() -> None:
-    parsed = parse_timestamp("2025-11-02 01:30:00", NY)
-    assert parsed.status == "assumed_tz" and any("DST" in w for w in parsed.warnings)
+def test_local_times_that_occur_twice_or_never_are_not_given_a_utc_value() -> None:
+    twice = parse_timestamp("2025-11-02 01:30:00", NY)
+    assert (twice.status, twice.utc, twice.tz) == ("ambiguous", None, "America/New_York")
+    assert "occurs twice" in twice.warnings[0]
+    assert "2025-11-02T05:30:00.000000Z or 2025-11-02T06:30:00.000000Z" in twice.warnings[0]
+    never = parse_timestamp("2024-03-10 02:30:00", NY)
+    assert (never.status, never.utc) == ("ambiguous", None) and "does not exist" in never.warnings[0]
+    # A date alone means local midnight, which can be skipped too.
+    midnight = parse_timestamp("2018-11-04", TimestampOptions(timezone="America/Sao_Paulo"))
+    assert (midnight.status, midnight.utc, midnight.precision) == ("ambiguous", None, "date")
+    # An explicit offset settles it, and the hours either side are unaffected.
+    assert parse_timestamp("2025-11-02 01:30:00-04:00", NY).utc == "2025-11-02T05:30:00.000000Z"
+    assert parse_timestamp("2025-11-02 00:59:59", NY).status == "assumed_tz"
+    assert parse_timestamp("2025-11-02 02:00:00", NY).utc == "2025-11-02T07:00:00.000000Z"
+
+
+def test_years_before_1000_keep_four_digits_so_text_order_is_time_order() -> None:
+    early = parse_timestamp("0999-06-01 00:00:00", UNKNOWN)
+    assert early.utc == "0999-06-01T00:00:00.000000Z" and early.utc < "2024-01-01"
+    assert parse_timestamp("0001-01-01T00:00:00Z", UNKNOWN).utc == "0001-01-01T00:00:00.000000Z"
+
+
+def test_offsets_ranges_and_month_names_are_read_strictly() -> None:
+    # A time range is not an offset.
+    span = parse_timestamp("2024-01-15 10:30-12:00", UNKNOWN)
+    assert (span.status, span.utc) == ("ambiguous", None) and "time range" in span.warnings[0]
+    assert parse_timestamp("2024-01-15T10:30-05:00", UNKNOWN).utc == "2024-01-15T15:30:00.000000Z"
+    assert parse_timestamp("2024-01-15 10:30:00-05:00", UNKNOWN).utc == "2024-01-15T15:30:00.000000Z"
+    # Offsets that no place on Earth uses are not offsets.
+    for text in ("2024-01-15 10:30:00+14:59", "2024-01-15 10:30:00-1400", "2024-01-15 10:30:00+15"):
+        assert parse_timestamp(text, UNKNOWN).status == "unparsed", text
+    assert parse_timestamp("2024-01-15 10:30:00+14:00", UNKNOWN).status == "explicit_offset"
+    assert parse_timestamp("2024-01-15 10:30:00-12:00", UNKNOWN).status == "explicit_offset"
+    # Only real month and weekday names.
+    for text in ("Marble 1, 2024 10:00", "1 Junk 2024", "Decade 5, 2024", "Monster, 4 March 2024"):
+        assert parse_timestamp(text, UNKNOWN).status == "unparsed", text
+    for text, expected in (("March 1, 2024 10:00", "2024-03-01T10:00"), ("Sept. 3, 2024 10:00", "2024-09-03T10:00"),
+                           ("3 Mar 2024 10:00", "2024-03-03T10:00"), ("Tuesday, 5 March 2024 10:00", "2024-03-05T10:00"),
+                           ("Thurs 7 March 2024 10:00", "2024-03-07T10:00")):
+        assert parse_timestamp(text, UNKNOWN).utc.startswith(expected), text
+
+
+def test_precision_and_inferred_epoch_units_are_labelled() -> None:
+    assert parse_timestamp("2024-01-15T10:30", UNKNOWN).precision == "minute"
+    assert parse_timestamp("2024-01-15T10:30:00", UNKNOWN).precision == "second"
+    assert parse_timestamp("2024-01-15", UNKNOWN).precision == "date"
+    assert "unit inferred" in parse_timestamp("1700000000", UNKNOWN).tz
+    assert parse_timestamp("1700000000", TimestampOptions(epoch="seconds")).tz == "UTC (epoch seconds)"
 
 
 def test_day_month_ambiguity_is_never_guessed() -> None:
