@@ -66,9 +66,28 @@ def latest_version(kind: str) -> int:
     return len(_migrations(kind))
 
 
-def migrate(conn: sqlite3.Connection, kind: str) -> int:
+def schema_fingerprint(conn: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
+    """Every schema object (tables, indexes, triggers, views) with its SQL, normalised."""
+    rows = conn.execute("SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master"
+                        " ORDER BY type, name").fetchall()
+    return [(r[0], r[1], r[2], " ".join(r[3].split())) for r in rows]
+
+
+def reference_fingerprint(kind: str, version: int) -> list[tuple[str, str, str, str]]:
+    """The schema this software creates for ``kind`` at ``version``."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        migrate(conn, kind, upto=version)
+        return schema_fingerprint(conn)
+    finally:
+        conn.close()
+
+
+def migrate(conn: sqlite3.Connection, kind: str, upto: int | None = None) -> int:
     """Apply pending migrations for ``kind`` ('registry' or 'case'). Returns the version."""
     migrations = _migrations(kind)
+    if upto is not None:
+        migrations = migrations[:upto]
     current = conn.execute("PRAGMA user_version").fetchone()[0]
     if current > len(migrations):
         raise SchemaError(

@@ -86,6 +86,7 @@ class FakeInference:
         self.tokens_sent = 0
         self.streams_finished = 0
         self.prompt_eval_count: int | None = None
+        self.show_error = False  # /api/show fails (model cannot be described)
 
     # ---- lifecycle ----------------------------------------------------------------------
 
@@ -120,8 +121,11 @@ class FakeInference:
                                 "quantization_level": "Q4_K_M"}}
         remote = entry("big-remote:cloud", "f" * 64, "remote", 0)
         remote.update(remote_model="big-remote", remote_host="https://ollama.com")
+        # Remote, but nothing in its name says so: only the server's own markers do.
+        relay = entry("relay:latest", "a" * 64, "remote", 0)
+        relay.update(remote_model="relay", remote_host="https://ollama.com")
         return [entry("fake-chat:latest", CHAT_DIGEST, "fake", 1000),
-                entry("fake-embed:latest", EMBED_DIGEST, "fake-embed", 500), remote]
+                entry("fake-embed:latest", EMBED_DIGEST, "fake-embed", 500), remote, relay]
 
     async def _tags(self, _: Request) -> JSONResponse:
         return JSONResponse({"models": self._models()})
@@ -135,6 +139,8 @@ class FakeInference:
         name = body.get("model", "")
         if name not in {m["name"] for m in self._models()}:
             return JSONResponse({"error": f"model '{name}' not found"}, status_code=404)
+        if self.show_error:
+            return JSONResponse({"error": "show is unavailable"}, status_code=500)
         embed = "embed" in name
         return JSONResponse({
             "details": {"family": "fake"},
@@ -212,8 +218,7 @@ class FakeInference:
 
     async def _v1_models(self, _: Request) -> JSONResponse:
         return JSONResponse({"object": "list", "data": [
-            {"id": "fake-chat:latest", "object": "model"},
-            {"id": "fake-embed:latest", "object": "model"}]})
+            {"id": m["name"], "object": "model"} for m in self._models()]})
 
     async def _v1_chat(self, request: Request) -> Any:
         body = await request.json()

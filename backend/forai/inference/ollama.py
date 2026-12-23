@@ -17,25 +17,19 @@ from typing import Any
 import httpx
 
 from forai.inference.base import (
+    REMOTE_REFUSAL,
     ChatChunk,
     ChatOptions,
     InferenceError,
     InferenceProvider,
     ModelInfo,
     classify_error_text,
+    is_remote_model,
     map_transport_error,
 )
 
 _STAT_KEYS = ("total_duration", "load_duration", "prompt_eval_count", "prompt_eval_duration",
               "eval_count", "eval_duration", "done_reason")
-
-
-def is_remote_model(entry: dict[str, Any]) -> bool:
-    """True for models Ollama serves from another host (its cloud), not local weights."""
-    name = str(entry.get("name") or entry.get("model") or "")
-    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
-    return bool(entry.get("remote_host") or entry.get("remote_model")
-                or tag == "cloud" or tag.endswith("-cloud"))
 
 
 def _error_from_response(response: httpx.Response) -> InferenceError:
@@ -110,17 +104,12 @@ class OllamaProvider(InferenceProvider):
         if match is None:
             raise InferenceError("model_not_found", f"model {name!r} is not installed on the endpoint")
         if match.remote:
-            raise InferenceError(
-                "remote_model",
-                f"model {name!r} is served from a remote host (cloud). Remote models are not "
-                "permitted; case data must not leave the local environment.",
-            )
-        try:
-            shown = self._post("/api/show", {"model": match.name}, read_timeout=30.0)
-        except InferenceError:
-            return match  # details are optional; identity and digest come from /api/tags
+            raise InferenceError("remote_model", REMOTE_REFUSAL.format(name=name))
+        # Not optional: if the endpoint cannot describe the model, it cannot be confirmed
+        # to be local, and it is not used.
+        shown = self._post("/api/show", {"model": match.name}, read_timeout=30.0)
         if shown.get("remote_host") or shown.get("remote_model"):
-            raise InferenceError("remote_model", f"model {name!r} is served from a remote host")
+            raise InferenceError("remote_model", REMOTE_REFUSAL.format(name=name))
         match.capabilities = [str(c) for c in shown.get("capabilities") or []]
         for key, value in (shown.get("model_info") or {}).items():
             if key.endswith(".context_length") and isinstance(value, int):

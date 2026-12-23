@@ -31,15 +31,46 @@ CHUNK_CHARS = 1200
 CHUNK_OVERLAP = 150
 SEARCH_TEXT_LIMIT = 1_000_000
 _SHORT_FIELD = 2000
-_WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
+# Windows device names, including the forms with superscript digits and trailing spaces
+# or extensions that Windows also treats as devices.
+_WINDOWS_RESERVED = re.compile(
+    r"^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\..*)?$",
+    re.I)
+# Control characters, characters Windows forbids, and invisible direction/format marks
+# that can make a file name display as something else.
+_UNSAFE_NAME_CHARS = re.compile(
+    r'[<>:"|?*\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]')
 
 
 def safe_filename(name: str) -> str:
     base = re.split(r"[\\/]", name or "")[-1]
-    base = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base).strip(" .")
+    base = _UNSAFE_NAME_CHARS.sub("_", base).strip(" .")
     if not base or _WINDOWS_RESERVED.match(base):
         base = f"_{base or 'source'}"
     return base[:150]
+
+
+def resolve_import_path(path_text: str, import_roots: tuple[Path, ...]) -> Path:
+    """Resolve a path the examiner (or a stored record) names and confirm it is a regular
+    file inside a configured import root. Called at registration AND at every later use,
+    so a stored path - which may come from an imported archive, or point at a file that
+    has since been replaced by a link - cannot lead outside the import roots."""
+    if not import_roots:
+        raise Forbidden("import by path is disabled: no import_roots are configured")
+    text = (path_text or "").strip()
+    # Network and device paths are refused before anything touches the file system:
+    # merely resolving a UNC path would make Windows contact (and authenticate to) that host.
+    if text.startswith(("\\\\", "//")) or "\x00" in text:
+        raise Forbidden("network and device paths cannot be imported")
+    try:
+        path = Path(text).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise NotFound("file not found") from exc
+    if not path.is_file():
+        raise NotFound("file not found")
+    if not any(root in path.parents for root in import_roots):
+        raise Forbidden("the file is outside the configured import roots")
+    return path
 
 
 def chunk_spans(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[tuple[int, int]]:
@@ -142,13 +173,27 @@ def _source_row(conn: sqlite3.Connection, source_id: int) -> sqlite3.Row:
     return row
 
 
+_STORED_PATH_RE = re.compile(r"sources/([0-9a-f]{64})/([^/\\]+)")
+
+
 def source_path(case: CaseRef, row: sqlite3.Row) -> Path:
+    """Where a registered source file is read from. Database values are not trusted:
+    a copy inside the case must sit exactly where uploads are put, and a file left in
+    place must still be inside an import root."""
     if row["stored_path"]:
-        path = (case.directory / row["stored_path"]).resolve()
-        if case.directory.resolve() not in path.parents:
+        match = _STORED_PATH_RE.fullmatch(row["stored_path"])
+        if not match or match.group(1) != row["sha256"] or safe_filename(match.group(2)) != match.group(2):
+            raise NotFound("stored source path is invalid")
+        path = (case.directory / "sources" / match.group(1) / match.group(2)).resolve()
+        if (case.directory / "sources" / match.group(1)).resolve() != path.parent:
             raise NotFound("stored source path is invalid")
         return path
-    return Path(row["original_path"])
+    path = resolve_import_path(row["original_path"] or "", case.import_roots)
+    # Cheap check on every use; the full hash is verified again before ingestion.
+    if path.stat().st_size != row["size_bytes"]:
+        raise Conflict("the file at the registered location has changed since it was registered "
+                       "(its size differs). Register it again as a new source.")
+    return path
 
 
 def _check_evidence(conn: sqlite3.Connection, evidence_item_id: int | None) -> None:
@@ -255,16 +300,7 @@ def register_path(conn: sqlite3.Connection, case: CaseRef, actor: Actor, path_te
     """Register a file that already exists on this machine, inside a configured import root.
     The file is opened read-only and is never modified."""
     _check_evidence(conn, evidence_item_id)
-    if not import_roots:
-        raise Forbidden("import by path is disabled: no import_roots are configured")
-    try:
-        path = Path(path_text).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise NotFound("file not found") from exc
-    if not path.is_file():
-        raise NotFound("file not found")
-    if not any(root == path or root in path.parents for root in import_roots):
-        raise Forbidden("the file is outside the configured import roots")
+    path = resolve_import_path(path_text, import_roots)
     sha = file_sha256(path)
     existing = conn.execute("SELECT id FROM source_files WHERE sha256 = ? ORDER BY id LIMIT 1",
                             (sha,)).fetchone()
@@ -486,14 +522,17 @@ def run_ingest(ctx: JobContext) -> None:
                              "ingesting" if not next_seq else f"resuming after record {next_seq}")
 
             def flush(batch: list[tuple[int, dict[str, Any]]]) -> None:
+                # Counted on a copy: a batch that fails and rolls back must not be counted.
+                updated = dict(counters)
                 with tx(conn):
-                    _insert_batch(conn, dataset, batch, counters)
+                    _insert_batch(conn, dataset, batch, updated)
                     conn.execute(
                         "UPDATE datasets SET record_count = ?, warning_count = ?,"
                         " duplicate_count = ? WHERE id = ?",
-                        (counters["records"], counters["warnings"], counters["duplicates"],
+                        (updated["records"], updated["warnings"], updated["duplicates"],
                          dataset_id))
                     ctx.save(conn, {"next_seq": batch[-1][0] + 1})
+                counters.update(updated)
 
             batch: list[tuple[int, dict[str, Any]]] = []
             records = importer.iter_records(path, config["importer_options"],

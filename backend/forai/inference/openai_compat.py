@@ -15,12 +15,14 @@ from typing import Any
 import httpx
 
 from forai.inference.base import (
+    REMOTE_REFUSAL,
     ChatChunk,
     ChatOptions,
     InferenceError,
     InferenceProvider,
     ModelInfo,
     classify_error_text,
+    is_remote_model,
     map_transport_error,
 )
 
@@ -61,14 +63,37 @@ class OpenAICompatibleProvider(InferenceProvider):
         except InferenceError as exc:
             return {"ok": False, "version": "", "detail": exc.message}
 
+    def _ollama_remote_names(self) -> set[str] | None:
+        """If this endpoint is an Ollama server (which also offers the OpenAI-compatible
+        routes), the names of the models it serves from a remote host. ``None`` when the
+        endpoint is not Ollama. Without this, choosing this provider type would be a way
+        around the refusal of Ollama's cloud models."""
+        try:
+            with self._client(read_timeout=30.0) as client:
+                response = client.get("/api/tags")
+            if response.status_code != 200:
+                return None
+            models = response.json().get("models")
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+        if not isinstance(models, list):
+            return None
+        return {str(m.get("name") or m.get("model") or "") for m in models
+                if isinstance(m, dict) and is_remote_model(m)}
+
     def list_models(self) -> list[ModelInfo]:
         data = self._request("GET", "/v1/models", read_timeout=30.0)
-        return [ModelInfo(name=str(m.get("id"))) for m in data.get("data", []) if m.get("id")]
+        remote = self._ollama_remote_names() or set()
+        return [ModelInfo(name=str(m.get("id")),
+                          remote=is_remote_model(m) or str(m.get("id")) in remote)
+                for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
 
     def model_info(self, name: str) -> ModelInfo:
         match = next((m for m in self.list_models() if m.name == name), None)
         if match is None:
             raise InferenceError("model_not_found", f"model {name!r} is not offered by the endpoint")
+        if match.remote:
+            raise InferenceError("remote_model", REMOTE_REFUSAL.format(name=name))
         return match
 
     def _body(self, model: str, messages: list[dict[str, str]], options: ChatOptions,

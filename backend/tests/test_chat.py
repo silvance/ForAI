@@ -289,12 +289,17 @@ def test_preconditions(env, case: str, fake) -> None:
     no_model = client.post(f"/api/cases/{case}/chat", json={"question": "x"})
     assert no_model.status_code == 422 and no_model.json()["error"]["code"] == "no_model"
 
-    env.use_models(fake, chat_model="big-remote:cloud")
-    remote = client.post(f"/api/cases/{case}/chat", json={"question": "x"})
-    assert remote.status_code == 422 and remote.json()["error"]["code"] == "inference_remote_model"
-    assert not [r for r in fake.requests if r[0] == "/api/chat"]
+    # The settings screen refuses these; they are also refused at the moment of use, in
+    # case the stored setting or the endpoint's models changed in the meantime.
+    for provider in ("ollama", "openai_compatible"):
+        for model in ("big-remote:cloud", "relay:latest"):
+            env.force_inference(provider=provider, chat_model=model)
+            remote = client.post(f"/api/cases/{case}/chat", json={"question": "x"})
+            assert remote.status_code == 422, (provider, model)
+            assert remote.json()["error"]["code"] == "inference_remote_model"
+    assert not [r for r in fake.requests if r[0] in ("/api/chat", "/v1/chat/completions")]
 
-    env.use_models(fake, chat_model="missing:latest")
+    env.force_inference(provider="ollama", chat_model="missing:latest")
     assert client.post(f"/api/cases/{case}/chat", json={"question": "x"}).status_code == 422
 
     env.ok(client.put("/api/settings/inference", json={"base_url": "http://127.0.0.1:9",

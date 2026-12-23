@@ -55,13 +55,23 @@ def check_endpoint(url: str, *, allow_lan: bool, allow_public: bool) -> Endpoint
     try:
         networks = {_classify(host)}
     except ValueError:
+        # A name is checked now but resolved again when the connection is made, so a name
+        # could pass as local here and lead somewhere else later. Only "localhost" is
+        # accepted, and only while it resolves to loopback; everything else must be given
+        # as an IP address, so that the address checked is the address used.
+        if host.lower().rstrip(".") != "localhost":
+            raise EndpointRejected(
+                "give the inference endpoint as an IP address (for example "
+                "http://127.0.0.1:11434). Host names other than localhost are not accepted."
+            ) from None
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as exc:
             raise EndpointRejected(f"host {host!r} cannot be resolved") from exc
         networks = {_classify(info[4][0].split("%")[0]) for info in infos}
-        if not networks:
-            raise EndpointRejected(f"host {host!r} cannot be resolved") from None
+        if networks != {"loopback"}:
+            raise EndpointRejected("localhost does not resolve to a loopback address on this "
+                                   "machine; use http://127.0.0.1:<port> instead") from None
     network = "public" if "public" in networks else "private" if "private" in networks else "loopback"
     if network == "private" and not allow_lan:
         raise EndpointRejected(

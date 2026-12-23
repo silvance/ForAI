@@ -22,16 +22,20 @@ from forai import __version__, audit
 from forai.audit import Actor
 from forai.config import AppConfig
 from forai.db import connect, migrate, tx
+from forai.db.core import latest_version, reference_fingerprint, schema_fingerprint
 from forai.errors import Conflict, Invalid, NotFound
 from forai.settings import ExaminerProfile
 from forai.util import force_rmtree, utc_now
 
 REGISTRY_SCOPE = "registry"
 ARCHIVE_FORMAT = 1
-_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _ARCHIVE_ENTRY_RE = re.compile(
-    r"^(case\.db|manifest\.json|sources/[0-9a-f]{64}/[^/\\]+|vectors/index_\d+\.f32)$"
+    r"case\.db|manifest\.json|sources/[0-9a-f]{64}/([^/\\]+)|vectors/index_\d{1,9}\.f32"
 )
+# Refuse archives that expand implausibly (a few kilobytes of zip claiming gigabytes).
+_MAX_EXPANSION_RATIO = 200
+_MIN_RATIO_CHECK_BYTES = 64 * 1024 * 1024
 _HASH_CHUNK = 1024 * 1024
 
 
@@ -42,10 +46,56 @@ class CaseRef:
     name: str
     status: str
     directory: Path
+    import_roots: tuple[Path, ...] = ()
 
     @property
     def db_path(self) -> Path:
         return self.directory / "case.db"
+
+
+def _check_imported_database(path: Path) -> None:
+    """Refuse a case database whose structure is not exactly what this software creates.
+
+    The archive's hash manifest only shows the file arrived intact, not that it is
+    benign: a crafted database could omit the append-only triggers or carry extra
+    triggers that rewrite records. Nothing is written before this check passes.
+    """
+    try:
+        conn = connect(path, readonly=True)
+    except sqlite3.Error as exc:
+        raise Invalid("archive does not contain a readable case database") from exc
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if not isinstance(version, int) or version < 1:
+            raise Invalid("archive does not contain a case database")
+        if version > latest_version("case"):
+            raise Invalid("this case was written by a newer version of this software and cannot "
+                          "be imported here")
+        if schema_fingerprint(conn) != reference_fingerprint("case", version):
+            raise Invalid("the case database in this archive does not have the expected structure "
+                          "(tables, indexes or triggers differ); it was not imported")
+        problems = [r[0] for r in conn.execute("PRAGMA integrity_check(5)")]
+        if problems != ["ok"]:
+            raise Invalid("the case database in this archive fails SQLite's integrity check")
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise Invalid("the case database in this archive has inconsistent references")
+    except sqlite3.Error as exc:
+        raise Invalid("archive does not contain a readable case database") from exc
+    finally:
+        conn.close()
+
+
+def _check_imported_rows(conn: sqlite3.Connection) -> None:
+    """Row values that name files must have exactly the form this software writes."""
+    for row in conn.execute("SELECT id, file_name FROM vector_indexes"):
+        if row["file_name"] != f"index_{row['id']}.f32":
+            raise Invalid("the archive's vector index entries are not valid")
+    from forai.ingest.pipeline import _STORED_PATH_RE, safe_filename  # local import: avoids a cycle
+
+    for row in conn.execute("SELECT sha256, stored_path FROM source_files WHERE stored_path IS NOT NULL"):
+        match = _STORED_PATH_RE.fullmatch(row["stored_path"] or "")
+        if not match or match.group(1) != row["sha256"] or safe_filename(match.group(2)) != match.group(2):
+            raise Invalid("the archive's source file entries are not valid")
 
 
 def file_sha256(path: Path) -> str:
@@ -89,7 +139,7 @@ class CaseStore:
         return [dict(r) for r in rows]
 
     def get(self, case_uuid: str) -> CaseRef:
-        if not _UUID_RE.match(case_uuid or ""):
+        if not _UUID_RE.fullmatch(case_uuid or ""):
             raise NotFound("case not found")
         with self.registry() as conn:
             row = conn.execute("SELECT * FROM cases WHERE case_uuid = ?", (case_uuid,)).fetchone()
@@ -98,7 +148,8 @@ class CaseStore:
         directory = (self.config.cases_dir / row["dir_name"]).resolve()
         if directory.parent != self.config.cases_dir.resolve():
             raise NotFound("case not found")
-        return CaseRef(row["case_uuid"], row["case_number"], row["name"], row["status"], directory)
+        return CaseRef(row["case_uuid"], row["case_number"], row["name"], row["status"], directory,
+                       self.config.import_roots)
 
     @contextmanager
     def open_db(self, case: CaseRef, *, bulk: bool = False) -> Iterator[sqlite3.Connection]:
@@ -218,10 +269,14 @@ class CaseStore:
     def delete(self, case: CaseRef, actor: Actor, *, confirm_case_number: str) -> None:
         if confirm_case_number != case.case_number:
             raise Invalid("confirmation does not match the case number")
-        with self.open_db(case) as conn:
-            head_seq, head_hash = audit.head(conn, case.case_uuid)
-            artifacts = conn.execute("SELECT COALESCE(MAX(id), 0) FROM artifacts").fetchone()[0]
-        force_rmtree(case.directory)
+        # A deletion that was interrupted (folder gone, registry entry left) can be finished.
+        head_seq, head_hash, artifacts = 0, "", 0
+        if case.db_path.is_file():
+            with self.open_db(case) as conn:
+                head_seq, head_hash = audit.head(conn, case.case_uuid)
+                artifacts = conn.execute("SELECT COALESCE(MAX(id), 0) FROM artifacts").fetchone()[0]
+        if case.directory.exists():
+            force_rmtree(case.directory)
         with self.registry() as reg, tx(reg):
             reg.execute("DELETE FROM cases WHERE case_uuid = ?", (case.case_uuid,))
             audit.append(reg, REGISTRY_SCOPE, actor, "case.deleted", object_type="case",
@@ -250,19 +305,37 @@ class CaseStore:
                     snapshot.close()
                 info = dict(conn.execute("SELECT * FROM case_info WHERE id = 1").fetchone())
                 head_seq, head_hash = audit.head(conn, case.case_uuid)
-            # The snapshot is taken in WAL mode; make it a single plain file.
+            # The snapshot is taken in WAL mode; make it a single plain file. What goes
+            # into the archive is decided from the snapshot, so the files match the
+            # database they travel with.
+            members: list[tuple[str, Path]] = [("case.db", work / "case.db")]
+            external: list[dict[str, Any]] = []
+            warnings: list[str] = []
             snap = sqlite3.connect(str(work / "case.db"))
             try:
                 snap.execute("PRAGMA journal_mode = DELETE")
+                for sha, stored, original, size in snap.execute(
+                        "SELECT sha256, stored_path, original_path, size_bytes FROM source_files"
+                        " ORDER BY id"):
+                    if stored is None:
+                        external.append({"original_path": original, "sha256": sha, "size": size})
+                        continue
+                    path = case.directory / stored
+                    if _ARCHIVE_ENTRY_RE.fullmatch(stored) and path.is_file():
+                        members.append((stored, path))
+                    else:
+                        warnings.append(f"staged source file {stored} is missing and is not in the archive")
+                for (index_id,) in snap.execute("SELECT id FROM vector_indexes ORDER BY id"):
+                    path = case.directory / "vectors" / f"index_{index_id}.f32"
+                    if path.is_file():
+                        members.append((f"vectors/index_{index_id}.f32", path))
             finally:
                 snap.close()
-
-            members: list[tuple[str, Path]] = [("case.db", work / "case.db")]
-            for sub in ("sources", "vectors"):
-                base = case.directory / sub
-                if base.is_dir():
-                    for path in sorted(p for p in base.rglob("*") if p.is_file()):
-                        members.append((path.relative_to(case.directory).as_posix(), path))
+            if external:
+                warnings.append(
+                    f"{len(external)} source file(s) were registered by path and not copied into "
+                    "the case, so they are NOT in this archive. Their paths and hashes are listed "
+                    "in the manifest; keep those files with the archive.")
             files = []
             with zipfile.ZipFile(archive, "w", allowZip64=True) as zf:
                 for arcname, path in members:
@@ -280,6 +353,7 @@ class CaseStore:
                     "name": info["name"],
                     "audit_head": {"seq": head_seq, "hash": head_hash},
                     "files": files,
+                    "external_sources": external,
                 }
                 zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False),
                             compress_type=zipfile.ZIP_DEFLATED)
@@ -290,7 +364,7 @@ class CaseStore:
             shutil.rmtree(work, ignore_errors=True)
         result = {"file_name": archive.name, "size": archive.stat().st_size,
                   "sha256": file_sha256(archive), "audit_head": manifest["audit_head"],
-                  "files": len(files)}
+                  "files": len(files), "warnings": warnings}
         with self.registry() as reg, tx(reg):
             audit.append(reg, REGISTRY_SCOPE, actor, "case.exported", object_type="case",
                          object_id=case.case_uuid, payload=result)
@@ -315,10 +389,13 @@ class CaseStore:
                 raise Invalid("not a valid case archive (unreadable zip)") from exc
             with zf:
                 infos = zf.infolist()
+                from forai.ingest.pipeline import safe_filename  # local import: avoids a cycle
+
                 for zi in infos:
                     mode = (zi.external_attr >> 16) & 0o170000
-                    if zi.is_dir() or mode == 0o120000 or not _ARCHIVE_ENTRY_RE.match(zi.filename) \
-                            or ".." in zi.filename.split("/"):
+                    entry = _ARCHIVE_ENTRY_RE.fullmatch(zi.filename)
+                    if zi.is_dir() or mode == 0o120000 or not entry \
+                            or (entry.group(1) and safe_filename(entry.group(1)) != entry.group(1)):
                         raise Invalid(f"unexpected entry in archive: {zi.filename!r}")
                 names = {zi.filename for zi in infos}
                 if len(names) != len(infos) or "manifest.json" not in names or "case.db" not in names:
@@ -326,11 +403,18 @@ class CaseStore:
                 total = sum(zi.file_size for zi in infos)
                 if total > shutil.disk_usage(work).free * 0.9:
                     raise Invalid("not enough free disk space to import this archive")
+                if total > max(_MIN_RATIO_CHECK_BYTES, archive.stat().st_size * _MAX_EXPANSION_RATIO):
+                    raise Invalid("archive expands to an implausible size; refusing to unpack it")
                 try:
+                    if zf.getinfo("manifest.json").file_size > 64 * 1024 * 1024:
+                        raise ValueError("manifest too large")
                     manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
                     listed = {f["path"]: f for f in manifest["files"]}
                     fmt = int(manifest["format"])
-                except (ValueError, KeyError, TypeError) as exc:
+                    if not isinstance(manifest.get("audit_head", {}), dict) \
+                            or not all(isinstance(f, dict) for f in listed.values()):
+                        raise TypeError("manifest fields have the wrong type")
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise Invalid("archive manifest is unreadable") from exc
                 if fmt != ARCHIVE_FORMAT:
                     raise Invalid(f"unsupported archive format {fmt}")
@@ -356,16 +440,25 @@ class CaseStore:
                     if digest.hexdigest() != expected.get("sha256") or written != expected.get("size"):
                         raise Invalid(f"hash mismatch for {zi.filename!r}; archive is corrupt or altered")
 
+            _check_imported_database(work / "case.db")
             conn = connect(work / "case.db")
             try:
-                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if not {"case_info", "audit_log", "artifacts"} <= tables:
-                    raise Invalid("archive does not contain a case database")
                 migrate(conn, "case")
-                info = dict(conn.execute("SELECT * FROM case_info WHERE id = 1").fetchone())
+                found = conn.execute("SELECT * FROM case_info WHERE id = 1").fetchone()
+                if found is None:
+                    raise Invalid("archive does not contain a case database")
+                info = dict(found)
                 case_uuid = info["case_uuid"]
-                if not _UUID_RE.match(case_uuid or "") or case_uuid != manifest.get("case_uuid"):
+                if not isinstance(case_uuid, str) or not _UUID_RE.fullmatch(case_uuid) \
+                        or case_uuid != manifest.get("case_uuid"):
                     raise Invalid("case identifier in archive is invalid")
+                text_fields = ("case_number", "name", "description", "examiner_name", "examiner_id",
+                               "organization", "created_at", "updated_at", "created_with")
+                if info["status"] not in ("open", "archived") \
+                        or not all(isinstance(info[f], str) for f in text_fields) \
+                        or not info["case_number"].strip() or not info["name"].strip():
+                    raise Invalid("case details in archive are invalid")
+                _check_imported_rows(conn)
                 with self.registry() as reg:
                     clash = reg.execute(
                         "SELECT case_uuid FROM cases WHERE case_uuid = ? OR case_number = ?",
@@ -396,19 +489,23 @@ class CaseStore:
             destination = self.config.cases_dir / case_uuid
             if destination.exists():
                 raise Conflict("case directory already exists")
-            shutil.move(str(work), str(destination))
             now = utc_now()
+            # The registry row and the folder appear together or not at all.
             with self.registry() as reg, tx(reg):
-                reg.execute(
-                    "INSERT INTO cases (case_uuid, case_number, name, dir_name, status,"
-                    " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                    (case_uuid, info["case_number"], info["name"], case_uuid, info["status"],
-                     info["created_at"], now),
-                )
+                try:
+                    reg.execute(
+                        "INSERT INTO cases (case_uuid, case_number, name, dir_name, status,"
+                        " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                        (case_uuid, info["case_number"], info["name"], case_uuid, info["status"],
+                         info["created_at"], now),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise Invalid("case details in archive are invalid") from exc
                 audit.append(reg, REGISTRY_SCOPE, actor, "case.imported", object_type="case",
                              object_id=case_uuid,
                              payload={"case_number": info["case_number"],
                                       "chain_ok": verification["ok"]})
+                shutil.move(str(work), str(destination))
             return {"case": self.describe(self.get(case_uuid)), "audit_verification": verification}
         finally:
             shutil.rmtree(work, ignore_errors=True)

@@ -73,6 +73,20 @@ class Timeouts:
         return httpx.Timeout(connect=self.connect, read=self.read, write=60.0, pool=self.connect)
 
 
+def is_remote_model(entry: dict[str, Any]) -> bool:
+    """True for models an endpoint serves from another host (for example Ollama's cloud
+    models) rather than from local weights. Applies to every provider: the markers Ollama
+    reports, and the ``cloud`` / ``-cloud`` tag naming it uses for such models."""
+    name = str(entry.get("name") or entry.get("model") or entry.get("id") or "").strip().lower()
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    return bool(entry.get("remote_host") or entry.get("remote_model")
+                or tag == "cloud" or tag.endswith("-cloud") or name.endswith("-cloud"))
+
+
+REMOTE_REFUSAL = ("model {name!r} is served from a remote host (cloud). Remote models are not "
+                  "permitted; case data must not leave the local environment.")
+
+
 def classify_error_text(text: str, status: int | None) -> str:
     lowered = text.lower()
     if "memory" in lowered or "out of vram" in lowered or "cuda" in lowered and "alloc" in lowered:

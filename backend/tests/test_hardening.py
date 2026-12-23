@@ -1,0 +1,294 @@
+"""Regression tests for defects found by the independent security and correctness reviews:
+a case archive is untrusted input even when its hashes match its own manifest."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sqlite3
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from forai.ingest.pipeline import resolve_import_path, safe_filename
+
+
+def export_bytes(env, case: str) -> bytes:
+    exported = env.ok(env.client.post(f"/api/cases/{case}/export"))
+    return env.client.get(exported["download_url"]).content
+
+
+def rebuild(archive: bytes, tmp: Path, mutate: Callable[[sqlite3.Connection], None] | None = None,
+            extra: dict[str, bytes] | None = None, manifest_patch: dict | None = None,
+            rename: dict[str, str] | None = None) -> bytes:
+    """Re-pack an archive after tampering, with a manifest that matches the new content -
+    which is exactly what someone preparing a hostile archive would do."""
+    entries: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        for name in zf.namelist():
+            entries[name] = zf.read(name)
+    manifest = json.loads(entries.pop("manifest.json"))
+    if mutate:
+        db = tmp / f"tamper-{hashlib.sha256(archive).hexdigest()[:8]}.db"
+        db.write_bytes(entries["case.db"])
+        conn = sqlite3.connect(db)
+        try:
+            mutate(conn)
+            conn.commit()
+        finally:
+            conn.close()
+        entries["case.db"] = db.read_bytes()
+        db.unlink()
+    entries.update(extra or {})
+    for old, new in (rename or {}).items():
+        entries[new] = entries.pop(old)
+    manifest["files"] = [{"path": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()}
+                         for n, d in entries.items()]
+    manifest.update(manifest_patch or {})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+        zf.writestr("manifest.json", json.dumps(manifest))
+    return buffer.getvalue()
+
+
+def forced(statement: str, params: tuple = (), table: str = "source_files") -> Callable:
+    """Run a statement the table's own triggers forbid, by dropping and restoring them -
+    leaving a database whose structure is exactly what the software expects."""
+    def apply(conn: sqlite3.Connection) -> None:
+        triggers = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
+                                " AND tbl_name = ?", (table,)).fetchall()
+        for name, _ in triggers:
+            conn.execute(f'DROP TRIGGER "{name}"')
+        conn.execute(statement, params)
+        for _, sql in triggers:
+            conn.execute(sql)
+    return apply
+
+
+@pytest.fixture()
+def exported(env, fake, synthetic_dir: Path) -> tuple[str, bytes]:
+    case = env.make_case("ARC-1", "Archive source")
+    env.ingest(case, synthetic_dir / "locations.tsv")
+    env.use_models(fake)
+    env.embed(case)
+    archive = export_bytes(env, case)
+    env.ok(env.client.request("DELETE", f"/api/cases/{case}", json={"confirm_case_number": "ARC-1"}))
+    return case, archive
+
+
+def import_(env, data: bytes):
+    return env.client.post("/api/cases/import", content=data)
+
+
+def test_untouched_archive_still_imports(env, exported) -> None:
+    case, archive = exported
+    restored = env.ok(import_(env, rebuild(archive, env.tmp)), 201)
+    assert restored["case"]["case_uuid"] == case and restored["audit_verification"]["ok"]
+    assert env.ok(env.client.post(f"/api/cases/{case}/search",
+                                  json={"query": "Kestrel", "mode": "semantic"}))["hits"]
+
+
+@pytest.mark.parametrize("statement", [
+    "DROP TRIGGER audit_log_no_update",
+    "DROP TRIGGER artifacts_no_update",
+    "CREATE TRIGGER evil AFTER INSERT ON audit_log BEGIN"
+    " UPDATE datasets SET name = 'rewritten by archive trigger'; END",
+    "CREATE TABLE extra (x)",
+    "CREATE VIEW v AS SELECT * FROM artifacts",
+    "CREATE INDEX sneaky ON artifacts(title)",
+    "PRAGMA user_version = 0",
+    "PRAGMA user_version = 99",
+])
+def test_archive_with_altered_database_structure_is_refused(env, exported, statement: str) -> None:
+    case, archive = exported
+    hostile = rebuild(archive, env.tmp, lambda conn: conn.execute(statement))
+    response = import_(env, hostile)
+    assert response.status_code == 422, response.text
+    assert env.client.get(f"/api/cases/{case}").status_code == 404
+    assert not (env.config.cases_dir / case).exists()
+    assert list(env.config.tmp_dir.glob("import-*")) == []
+
+
+def test_archive_cannot_point_the_vector_store_at_another_file(env, exported, fake) -> None:
+    case, archive = exported
+    victim = env.tmp / "imports" / "evidence.bin"
+    victim.write_bytes(b"original evidence bytes" * 100)
+
+    for name in (str(victim), "../../../imports/evidence.bin", "index_1.f32/../../x", "INDEX_1.F32"):
+        hostile = rebuild(archive, env.tmp, lambda conn, name=name: conn.execute(
+            "UPDATE vector_indexes SET file_name = ?, row_count = 0", (name,)))
+        assert import_(env, hostile).status_code == 422
+    assert victim.read_bytes() == b"original evidence bytes" * 100
+
+    # Even if such a row were present in a case database, it is never followed.
+    env.ok(import_(env, archive), 201)
+    with env.state.store.open_db(env.state.store.get(case)) as conn:
+        conn.execute("UPDATE vector_indexes SET file_name = ?, row_count = 0", (str(victim),))
+        conn.execute("DELETE FROM chunk_vectors")
+    env.use_models(fake)
+    job = env.embed(case)
+    assert job["status"] == "failed" and "not valid" in job["error"]
+    assert victim.read_bytes() == b"original evidence bytes" * 100
+    refused = env.client.post(f"/api/cases/{case}/search", json={"query": "x", "mode": "semantic"})
+    assert refused.status_code == 422
+
+
+def test_archive_cannot_make_the_workbench_read_arbitrary_files(env, exported) -> None:
+    case, archive = exported
+    secret = env.tmp / "outside" / "passwords.csv"
+    secret.parent.mkdir()
+    secret.write_text("user,password\nadmin,hunter2\n", encoding="utf-8")
+    digest = hashlib.sha256(secret.read_bytes()).hexdigest()
+
+    plant = forced("UPDATE source_files SET stored_path = NULL, original_path = ?, sha256 = ?,"
+                   " size_bytes = ?", (str(secret), digest, secret.stat().st_size))
+
+    env.ok(import_(env, rebuild(archive, env.tmp, plant)), 201)
+    source = env.ok(env.client.get(f"/api/cases/{case}/sources"))["sources"][0]
+    preview = env.client.post(f"/api/cases/{case}/sources/{source['id']}/preview", json={"options": {}})
+    assert preview.status_code == 403 and "hunter2" not in preview.text
+    ingest = env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest",
+                             json={"importer": "csv_generic", "options": {}, "mapping": {},
+                                   "allow_duplicate_source": True})
+    assert ingest.status_code == 403
+
+    # A stored path that leaves the case folder is refused outright.
+    for stored in ("../../registry.db", "sources/../case.db", f"sources/{digest}/../../case.db",
+                   f"sources/{'0' * 64}/x.csv", "/etc/passwd"):
+        hostile = rebuild(archive, env.tmp, forced("UPDATE source_files SET stored_path = ?", (stored,)))
+        env.ok(env.client.request("DELETE", f"/api/cases/{case}", json={"confirm_case_number": "ARC-1"}))
+        assert import_(env, hostile).status_code == 422, stored
+        env.ok(import_(env, rebuild(archive, env.tmp, plant)), 201)
+
+
+def test_path_registered_source_is_rechecked_on_every_use(env, synthetic_dir: Path) -> None:
+    case = env.make_case()
+    inside = env.tmp / "imports" / "export.csv"
+    inside.write_bytes((synthetic_dir / "locations.tsv").read_bytes())
+    outside = env.tmp / "outside.csv"
+    outside.write_text("user,pw\nroot,toor\n", encoding="utf-8")
+    source = env.ok(env.client.post(f"/api/cases/{case}/sources/path",
+                                    json={"path": str(inside), "copy_into_case": False}), 201)
+    assert env.client.post(f"/api/cases/{case}/sources/{source['id']}/preview",
+                           json={"options": {}}).status_code == 200
+    # The registered file is replaced by a link to something outside the import roots.
+    inside.unlink()
+    inside.symlink_to(outside)
+    swapped = env.client.post(f"/api/cases/{case}/sources/{source['id']}/preview", json={"options": {}})
+    assert swapped.status_code == 403 and "toor" not in swapped.text
+
+
+@pytest.mark.parametrize("patch,code", [
+    ({"audit_head": ["not", "a", "dict"]}, 422),
+    ({"audit_head": "x"}, 422),
+    ({"format": "one"}, 422),
+    ({"format": 2}, 422),
+    ({"case_uuid": 5}, 422),
+])
+def test_malformed_manifest_is_refused_not_crashed(env, exported, patch: dict, code: int) -> None:
+    _, archive = exported
+    assert import_(env, rebuild(archive, env.tmp, manifest_patch=patch)).status_code == code
+
+
+def test_archive_entry_names_and_case_details_are_validated(env, exported) -> None:
+    case, archive = exported
+    for extra in ("case.db\n", "sources/" + "a" * 64 + "/CON", "sources/" + "a" * 64 + "/x.csv:stream",
+                  "sources/" + "a" * 64 + "/trailing. ", "vectors/index_1.f32\n", "notes.txt",
+                  "sources/.incoming-deadbeef"):
+        assert import_(env, rebuild(archive, env.tmp, extra={extra: b"x"})).status_code == 422, extra
+
+    newline_uuid = rebuild(archive, env.tmp, lambda conn: conn.execute(
+        "UPDATE case_info SET case_uuid = case_uuid || char(10)"), manifest_patch={"case_uuid": case + "\n"})
+    assert import_(env, newline_uuid).status_code == 422
+
+    # A row the registry would refuse leaves nothing behind, and a retry is not blocked.
+    for statement in ("UPDATE case_info SET case_number = ''", "UPDATE case_info SET case_number = '  '",
+                      "UPDATE case_info SET case_number = x'00ff'", "UPDATE case_info SET name = ''"):
+        response = import_(env, rebuild(archive, env.tmp, lambda c, s=statement: c.execute(s)))
+        assert response.status_code == 422, statement
+        assert not (env.config.cases_dir / case).exists()
+    env.ok(import_(env, archive), 201)
+
+
+def test_implausibly_expanding_archive_is_refused(env, exported, monkeypatch) -> None:
+    from forai import cases
+
+    _, archive = exported
+    monkeypatch.setattr(cases, "_MIN_RATIO_CHECK_BYTES", 1024)
+    monkeypatch.setattr(cases, "_MAX_EXPANSION_RATIO", 2)
+    bomb = rebuild(archive, env.tmp, extra={"vectors/index_77.f32": b"\0" * 4_000_000})
+    response = import_(env, bomb)
+    assert response.status_code == 422 and "implausible" in response.text
+    assert list(env.config.tmp_dir.glob("import-*")) == []
+
+
+def test_export_contains_only_files_the_case_refers_to(env, synthetic_dir: Path) -> None:
+    case = env.make_case("EXP-1", "Export")
+    env.ingest(case, synthetic_dir / "locations.tsv")
+    directory = env.config.cases_dir / case
+    (directory / "sources" / ".incoming-deadbeef").write_bytes(b"half an upload")
+    (directory / "vectors").mkdir(exist_ok=True)
+    (directory / "vectors" / "stray.tmp").write_bytes(b"junk")
+    inside = env.tmp / "imports" / "left-in-place.csv"
+    inside.write_text("a,b\n1,2\n", encoding="utf-8")
+    env.ok(env.client.post(f"/api/cases/{case}/sources/path",
+                           json={"path": str(inside), "copy_into_case": False}), 201)
+
+    result = env.ok(env.client.post(f"/api/cases/{case}/export"))
+    assert any("NOT in this archive" in w for w in result["warnings"])
+    archive = env.client.get(result["download_url"]).content
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        names = set(zf.namelist())
+        manifest = json.loads(zf.read("manifest.json"))
+    assert not any("incoming" in n or n.endswith(".tmp") for n in names)
+    assert manifest["external_sources"][0]["original_path"] == str(inside)
+    assert len(manifest["external_sources"][0]["sha256"]) == 64
+
+    # The archive this installation writes is one it accepts.
+    env.ok(env.client.request("DELETE", f"/api/cases/{case}", json={"confirm_case_number": "EXP-1"}))
+    assert env.ok(import_(env, archive), 201)["audit_verification"]["ok"]
+
+
+def test_interrupted_deletion_can_be_completed(env) -> None:
+    import shutil
+
+    case = env.make_case("DEL-1", "Half deleted")
+    shutil.rmtree(env.config.cases_dir / case)  # as left by a crash between the two steps
+    assert any(c["case_uuid"] == case for c in env.ok(env.client.get("/api/cases"))["cases"])
+    env.ok(env.client.request("DELETE", f"/api/cases/{case}", json={"confirm_case_number": "DEL-1"}))
+    assert not any(c["case_uuid"] == case for c in env.ok(env.client.get("/api/cases"))["cases"])
+    env.make_case("DEL-1", "Number is free again")
+
+
+# ---- file names and paths ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("report.csv", "report.csv"), ("../../etc/passwd", "passwd"), ("C:\\Users\\x\\a.csv", "a.csv"),
+    ("CON", "_CON"), ("con.txt", "_con.txt"), ("aux .txt", "_aux .txt"), ("COM\u00b9.csv", "_COM\u00b9.csv"),
+    ("LPT\u00b2.txt", "_LPT\u00b2.txt"), ("CONIN$", "_CONIN$"), ("x.csv:stream", "x.csv_stream"),
+    ("trailing. ", "trailing"), ("", "_source"), ("...", "_source"),
+    ("invoice\u202excod.exe", "invoice_xcod.exe"), ("a\x00b\nc", "a_b_c"),
+])
+def test_safe_filename(name: str, expected: str) -> None:
+    assert safe_filename(name) == expected
+    assert safe_filename(safe_filename(name)) == safe_filename(name)
+
+
+def test_network_and_device_paths_are_refused_before_touching_the_file_system(tmp_path: Path,
+                                                                             monkeypatch) -> None:
+    from forai.errors import Forbidden
+
+    touched = []
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: touched.append(self) or self)
+    for text in ("\\\\attacker\\share\\x.csv", "//attacker/share/x.csv", "\\\\?\\C:\\x", "a\x00b"):
+        with pytest.raises(Forbidden):
+            resolve_import_path(text, (tmp_path,))
+    assert touched == []
+    with pytest.raises(Forbidden, match="disabled"):
+        resolve_import_path(str(tmp_path / "x"), ())

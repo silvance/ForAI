@@ -111,9 +111,24 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state))
         current = load_inference(reg)
         data = update.model_dump()
         if data["api_key"] is None:
-            data["api_key"] = current.api_key
+            # A stored key belongs to the endpoint it was entered for and is never carried
+            # over to a different one.
+            same = (data["provider"], data["base_url"]) == (current.provider, current.base_url)
+            data["api_key"] = current.api_key if same else ""
         settings = InferenceSettings.model_validate(data)
-        build_provider(settings, state.config)  # raises EndpointRejected when not permitted
+        build_provider(settings, state.config)  # EndpointRejected when not permitted
+        provider, _ = build_provider(
+            settings.model_copy(update={"connect_timeout_s": min(settings.connect_timeout_s, 2.0)}),
+            state.config)
+        # Refuse a remote (cloud) or absent model at selection. If the endpoint cannot be
+        # reached now, the choice is saved and checked again before every use.
+        for name in {settings.chat_model, settings.embedding_model} - {""}:
+            try:
+                provider.model_info(name)
+            except InferenceError as exc:
+                if exc.kind in ("remote_model", "model_not_found"):
+                    raise Invalid(exc.message, code=f"inference_{exc.kind}") from exc
+                break  # endpoint not reachable or not answering: nothing more to learn now
         with tx(reg):
             save(reg, "inference", settings)
             audit.append(reg, REGISTRY_SCOPE, _actor_or_system(state), "settings.inference_changed",
@@ -134,7 +149,10 @@ def test_endpoint(body: EndpointTest, state: AppState = Depends(get_state)) -> d
     with state.store.registry() as reg:
         settings = load_inference(reg)
     changes = {k: v for k, v in body.model_dump().items() if v}
-    settings = InferenceSettings.model_validate({**settings.model_dump(), **changes})
+    tested = InferenceSettings.model_validate({**settings.model_dump(), **changes})
+    if (tested.provider, tested.base_url) != (settings.provider, settings.base_url):
+        tested = tested.model_copy(update={"api_key": ""})  # the stored key stays with its endpoint
+    settings = tested
     provider, endpoint = build_provider(settings, state.config)
     result = provider.health()
     models: list[dict[str, Any]] = []

@@ -311,14 +311,19 @@ def test_path_import_is_confined_to_import_roots(env, synthetic_dir: Path) -> No
     env.wait_jobs(case)
     assert (allowed.read_bytes(), allowed.stat().st_mtime_ns) == before  # never modified
 
-    # If the file changes after registration, ingestion refuses to use it.
+    # If the file changes after registration, ingestion refuses to use it: the full hash
+    # is verified before reading, and a changed size is noticed at once.
+    again = {"importer": "csv_generic", "options": {}, "mapping": {}, "allow_duplicate_source": True}
     os.chmod(allowed, 0o644)
-    allowed.write_bytes(allowed.read_bytes() + b"LOC-7\t\t\t\t\t\t\n")
-    env.ok(env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest",
-                           json={"importer": "csv_generic", "options": {}, "mapping": {},
-                                 "allow_duplicate_source": True}), 202)
+    original = allowed.read_bytes()
+    allowed.write_bytes(original.replace(b"Kestrel", b"KESTREL"))
+    assert len(allowed.read_bytes()) == len(original) and allowed.read_bytes() != original
+    env.ok(env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest", json=again), 202)
     jobs = env.wait_jobs(case)
     assert jobs[0]["status"] == "failed" and "hash no longer matches" in jobs[0]["error"]
+    allowed.write_bytes(original + b"LOC-7\t\t\t\t\t\t\n")
+    changed = env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest", json=again)
+    assert changed.status_code == 409 and "changed since" in changed.json()["error"]["message"]
 
 
 def test_cancel_and_resume_without_loss_or_duplication(env, tmp_path: Path, generator,

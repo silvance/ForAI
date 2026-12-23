@@ -112,6 +112,18 @@ class Env(SimpleNamespace):
                 "embedding_model": "fake-embed:latest", "embed_batch_size": 8, **overrides}
         return self.ok(self.client.put("/api/settings/inference", json=body))
 
+    def force_inference(self, **changes: Any) -> None:
+        """Write inference settings straight into the registry, bypassing the API's checks
+        (as if the endpoint's models had changed after the setting was saved)."""
+        from forai.db import tx
+        from forai.settings import load_inference, save
+
+        with self.state.store.registry() as reg:
+            current = load_inference(reg)
+            with tx(reg):
+                save(reg, "inference", current.model_copy(update=changes))
+        self.state.model_cache.clear()
+
     def embed(self, case: str) -> dict[str, Any]:
         self.ok(self.client.post(f"/api/cases/{case}/index/embed"), 202)
         return self.wait_jobs(case)[0]

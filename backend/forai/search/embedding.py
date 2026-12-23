@@ -34,7 +34,13 @@ def find_index(conn: sqlite3.Connection, provider_kind: str, info: ModelInfo,
 
 
 def store_for(case: CaseRef, index: sqlite3.Row) -> FlatVectorStore:
-    return FlatVectorStore(case.directory / "vectors" / index["file_name"], index["dimensions"])
+    """The vector file of an index. The name is derived from the index id; the value
+    stored in the database is only checked against it, because a case database can come
+    from an imported archive and must not be able to point this process at another file."""
+    name = f"index_{int(index['id'])}.f32"
+    if index["file_name"] != name or not 0 < int(index["dimensions"]) <= 65_536:
+        raise Invalid("this case's vector index entry is not valid; it cannot be used")
+    return FlatVectorStore(case.directory / "vectors" / name, int(index["dimensions"]))
 
 
 def index_stats(conn: sqlite3.Connection, index: sqlite3.Row | None) -> dict[str, Any]:

@@ -240,7 +240,11 @@ def test_embedding_job_is_incremental_and_survives_failures(env, case: str, fake
 
 
 def test_remote_embedding_model_is_refused(env, case: str, fake) -> None:
-    env.use_models(fake, embedding_model="big-remote:cloud")
+    refused = env.client.put("/api/settings/inference", json={
+        "base_url": fake.url, "embedding_model": "big-remote:cloud"})
+    assert refused.status_code == 422
+    env.use_models(fake)
+    env.force_inference(embedding_model="big-remote:cloud")
     job = env.embed(case)
     assert job["status"] == "failed" and "remote host" in job["error"]
     assert not [r for r in fake.requests if r[0] == "/api/embed"]
@@ -257,6 +261,6 @@ def test_index_status_polling_does_not_hammer_the_inference_endpoint(env, case: 
     # Changing the settings discards the remembered model identity.
     env.use_models(fake, embedding_model="")
     assert env.ok(env.client.get(f"/api/cases/{case}/index"))["detail"] == "no embedding model is selected"
-    env.use_models(fake, embedding_model="missing-embed:latest")
+    env.force_inference(embedding_model="missing-embed:latest")
     status = env.ok(env.client.get(f"/api/cases/{case}/index"))
     assert status["active_index"] is None and "not installed" in status["detail"]

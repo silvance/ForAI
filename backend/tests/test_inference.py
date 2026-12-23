@@ -66,13 +66,25 @@ def test_malformed_or_unusable_endpoints_are_rejected(url: str) -> None:
         check_endpoint(url, allow_lan=True, allow_public=True)
 
 
-def test_hostname_resolving_to_a_public_address_is_public(monkeypatch) -> None:
+def test_host_names_are_not_accepted_because_they_can_resolve_differently_later(monkeypatch) -> None:
+    calls = []
+
     def fake_getaddrinfo(host, port, **_):
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
-                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        calls.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    with pytest.raises(EndpointRejected, match="public network"):
-        check_endpoint("http://models.example.test:11434", allow_lan=True, allow_public=False)
+    for url in ("http://models.example.test:11434", "http://inference.lan:11434",
+                "http://localhost.evil.example:11434"):
+        with pytest.raises(EndpointRejected, match="IP address"):
+            check_endpoint(url, allow_lan=True, allow_public=True)
+    assert calls == []  # refused without a DNS query
+    assert check_endpoint("http://LOCALHOST:11434", allow_lan=False, allow_public=False).network == "loopback"
+
+    # "localhost" itself must really be loopback on this machine.
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **_: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.9", port))])
+    with pytest.raises(EndpointRejected, match="loopback"):
+        check_endpoint("http://localhost:11434", allow_lan=True, allow_public=True)
 
 
 # ---- Ollama provider --------------------------------------------------------------------
@@ -81,7 +93,8 @@ def test_hostname_resolving_to_a_public_address_is_public(monkeypatch) -> None:
 def test_ollama_health_and_model_discovery(ollama: OllamaProvider) -> None:
     assert ollama.health() == {"ok": True, "version": "0.0.0-fake", "detail": ""}
     models = {m.name: m for m in ollama.list_models()}
-    assert set(models) == {"fake-chat:latest", "fake-embed:latest", "big-remote:cloud"}
+    assert set(models) == {"fake-chat:latest", "fake-embed:latest", "big-remote:cloud", "relay:latest"}
+    assert models["relay:latest"].remote
     assert models["fake-chat:latest"].digest.startswith("c0ffee")
     assert models["fake-chat:latest"].quantization == "Q4_K_M"
     assert models["big-remote:cloud"].remote and not models["fake-chat:latest"].remote
@@ -96,9 +109,18 @@ def test_ollama_refuses_remote_and_missing_models(ollama: OllamaProvider) -> Non
     with pytest.raises(InferenceError) as remote:
         ollama.model_info("big-remote:cloud")
     assert remote.value.kind == "remote_model"
+    with pytest.raises(InferenceError) as relay:
+        ollama.model_info("relay")
+    assert relay.value.kind == "remote_model"
     with pytest.raises(InferenceError) as missing:
         ollama.model_info("not-installed:1b")
     assert missing.value.kind == "model_not_found"
+
+
+def test_model_that_cannot_be_described_is_not_used(ollama: OllamaProvider, fake) -> None:
+    fake.show_error = True
+    with pytest.raises(InferenceError):
+        ollama.model_info("fake-chat:latest")
 
 
 def test_ollama_chat_stream_sends_documented_parameters(ollama: OllamaProvider, fake) -> None:
@@ -189,7 +211,15 @@ def test_ollama_embeddings(ollama: OllamaProvider, fake) -> None:
 def test_openai_compatible_provider(fake) -> None:
     provider = OpenAICompatibleProvider(fake.url, Timeouts(connect=2, read=5), api_key="local-key")
     assert provider.health()["ok"] is True
-    assert {m.name for m in provider.list_models()} == {"fake-chat:latest", "fake-embed:latest"}
+    listed = {m.name: m.remote for m in provider.list_models()}
+    # Remote models are recognised through this provider too: by name, and by asking the
+    # endpoint's Ollama model list when it has one.
+    assert listed == {"fake-chat:latest": False, "fake-embed:latest": False,
+                      "big-remote:cloud": True, "relay:latest": True}
+    for name in ("big-remote:cloud", "relay:latest"):
+        with pytest.raises(InferenceError) as refused:
+            provider.model_info(name)
+        assert refused.value.kind == "remote_model"
     assert provider.model_info("fake-chat:latest").name == "fake-chat:latest"
     with pytest.raises(InferenceError) as missing:
         provider.model_info("absent")
@@ -233,15 +263,61 @@ def test_inference_settings_api_enforces_policy(env, fake) -> None:
     audit_text = client.get("/api/audit").text
     assert "settings.inference_changed" in audit_text and "secret-local-key" not in audit_text
 
+    # Remote or absent models are refused when chosen, for either provider type.
+    for provider in ("ollama", "openai_compatible"):
+        for model in ("big-remote:cloud", "relay:latest"):
+            refused = client.put("/api/settings/inference", json={
+                "provider": provider, "base_url": fake.url, "chat_model": model})
+            assert refused.status_code == 422, (provider, model)
+            assert refused.json()["error"]["code"] == "inference_remote_model"
+    absent = client.put("/api/settings/inference", json={"base_url": fake.url, "chat_model": "nope:1b"})
+    assert absent.status_code == 422 and absent.json()["error"]["code"] == "inference_model_not_found"
+    assert env.ok(client.get("/api/settings"))["inference"]["chat_model"] == "fake-chat:latest"
+
+
+def test_stored_api_key_is_never_sent_to_a_different_endpoint(env, fake) -> None:
+    import http.server
+    import threading
+
+    seen: list[str | None] = []
+
+    class Listener(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"version": "x", "models": [], "data": []}')
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Listener)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    other = f"http://127.0.0.1:{server.server_port}"
+    try:
+        env.use_models(fake, provider="openai_compatible", api_key="sk-local-SECRET")
+        env.ok(env.client.post("/api/inference/test", json={"base_url": other,
+                                                            "provider": "openai_compatible"}))
+        env.ok(env.client.post("/api/inference/test", json={"base_url": other, "provider": "ollama"}))
+        saved = env.ok(env.client.put("/api/settings/inference", json={
+            "provider": "openai_compatible", "base_url": other}))
+        assert saved["api_key_set"] is False
+        env.ok(env.client.get("/api/inference/models"))
+    finally:
+        server.shutdown()
+    assert seen and all(value is None for value in seen)
+
 
 def test_connection_test_models_and_status(env, fake) -> None:
     client = env.client
     result = env.ok(client.post("/api/inference/test", json={"base_url": fake.url}))
     assert result["ok"] and result["network"] == "loopback"
-    assert result["models"] == 3 and result["remote_models"] == 1
+    assert result["models"] == 4 and result["remote_models"] == 2
     # The model list comes back with the test, before anything is saved.
     listed = {m["name"]: m["selectable"] for m in result["model_list"]}
-    assert listed == {"fake-chat:latest": True, "fake-embed:latest": True, "big-remote:cloud": False}
+    assert listed == {"fake-chat:latest": True, "fake-embed:latest": True,
+                      "big-remote:cloud": False, "relay:latest": False}
     assert env.ok(client.get("/api/settings"))["inference"]["base_url"] == "http://127.0.0.1:11434"
 
     env.use_models(fake)
