@@ -1,0 +1,74 @@
+# Development roadmap
+
+Each phase ends with the same gate: automated tests pass, an independent review of
+implementation and security has been done, the synthetic datasets have been exercised,
+limitations are written down in `KNOWN_LIMITATIONS.md`, and significant defects are fixed
+before the next phase starts.
+
+No phase claims forensic validity or compatibility with a third-party tool. Those claims
+need the validation work in Phase 4 and representative sanitised samples.
+
+## Phase 1 – Functional MVP
+
+| Area | Delivered |
+|------|-----------|
+| Application shell | FastAPI service, React UI, light/dark themes, status bar |
+| Case management | create, open, archive, reopen, export, import, delete with confirmation; evidence items |
+| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers; mapping; preview; progress, cancel, resume; duplicate flagging |
+| Source record viewer | original record, normalised values, provenance, warnings |
+| Inference | provider abstraction; Ollama and OpenAI-compatible providers; endpoint policy; model discovery; settings |
+| Search | full-text, exact keyword, regular expression, semantic, hybrid; shared filters |
+| Evidence-grounded chat | scoped retrieval, streaming, cancellation, validated citations, review status |
+| Audit | hash-chained log, verification, export |
+
+Details: `PHASE1_PLAN.md`.
+
+## Phase 2 – Specialised workflows
+
+1. **Notes, bookmarks and findings** – the examiner's own records, and the basis for reports.
+2. **Communications review** – thread and participant model, ordered conversation view,
+   participant/date filters, attachment metadata, cited conversation summaries, topics.
+3. **Translation** – deterministic language detection where possible, single and batch
+   translation, original always beside the translation, review and correction history,
+   bilingual export, provenance per translation. A translation-provider interface so an
+   external tool such as LITMUS can be plugged in.
+4. **Artifact triage** – examiner-defined criteria, structured (JSON-schema) model output,
+   review queues, explanations, overrides. Triage only ever *prioritises*; nothing is
+   hidden or excluded.
+5. **Timeline** – all mapped timestamps, uncertainty display, filters, virtualised
+   chronological view, cross-evidence correlation by time window.
+6. **Entities** – deterministic extraction (e-mail, phone, URL, domain, IP and similar),
+   optional model-assisted names and organisations marked as inferred, examiner-controlled
+   merging. No automatic identity conclusions.
+
+## Phase 3 – Advanced capabilities
+
+1. **More importers** – XLSX, XML, TXT, PDF, DOCX, HTML, EML, SQLite, images; then
+   tool-specific profiles built from sanitised samples of AXIOM, Cellebrite, ALEAPP,
+   iLEAPP, KAPE, X-Ways and Autopsy exports.
+2. **Document analysis** – page/paragraph references, collection summaries, multi-document
+   questions, contradiction reports.
+3. **Multimodal** – image description with locally hosted vision models, local OCR,
+   descriptions labelled as model output.
+4. **Cross-evidence correlation** – shared identifiers and time proximity across items.
+5. **Reporting** – structured reports; PDF, DOCX, HTML, CSV, JSON export; AI-generated
+   content labelled; only confirmed findings presented as findings.
+6. **LAN deployment** – authentication and authorisation, TLS, central inference and
+   embedding endpoints, deployment guide for an isolated forensic LAN.
+
+## Phase 4 – Hardening
+
+1. Security review against `THREAT_MODEL.md`, including each new parser.
+2. Performance work with million-artifact synthetic cases (ingestion rate, search latency,
+   embedding throughput; decide on an approximate vector index and a trigram index).
+3. Broader automated tests: property-based parser tests, end-to-end browser tests.
+4. Offline deployment packaging and a signed-off installation procedure on Windows.
+5. Complete user and administrator documentation.
+6. Forensic validation procedures: known-answer datasets, repeatability checks, parser
+   verification against source tools, documented error rates and limits.
+
+## Order of work inside a phase
+
+Schema migration → service logic with tests → API → UI → synthetic-data exercise →
+documentation → review. A feature that cannot be finished to that standard in its phase is
+moved, not left half-built in the product.
