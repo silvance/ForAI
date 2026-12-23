@@ -44,6 +44,7 @@ def _error_from_response(response: httpx.Response) -> InferenceError:
 
 class OllamaProvider(InferenceProvider):
     kind = "ollama"
+    refuses_oversized_input = True
 
     def health(self) -> dict[str, Any]:
         try:
@@ -85,7 +86,17 @@ class OllamaProvider(InferenceProvider):
     @staticmethod
     def _summary(entry: dict[str, Any]) -> ModelInfo:
         details = entry.get("details") or {}
+        # Newer servers describe each model in the list as well (seen with 0.40); older
+        # ones only in /api/show. Either way model_info() asks /api/show before a model
+        # is used.
+        listed = entry.get("capabilities")
+
+        def whole(value: Any) -> int | None:
+            return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
         return ModelInfo(
+            capabilities=[str(c) for c in listed] if isinstance(listed, list) else [],
+            context_length=whole(details.get("context_length")),
+            embedding_length=whole(details.get("embedding_length")),
             name=str(entry.get("name") or entry.get("model") or ""),
             digest=str(entry.get("digest") or ""),
             size=int(entry.get("size") or 0),
@@ -132,8 +143,17 @@ class OllamaProvider(InferenceProvider):
                                 "num_predict": options.max_output_tokens}
         if options.seed is not None:
             opts["seed"] = options.seed
+        # By default the server shortens a prompt that does not fit the context window -
+        # it drops earlier messages or cuts the middle out of one - and reports nothing
+        # (observed with 0.40.25: 6 009 tokens became 515 of 1 024). Records the examiner
+        # was told the model received would be missing. "truncate": false makes it refuse
+        # instead, and "shift": false stops it discarding the start of the prompt to make
+        # room while it writes. Neither is in the published parameter list for /api/chat;
+        # a server that does not know them ignores them, and the run then relies on the
+        # workbench's own budget and the token counts the server reports.
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": stream,
-                                "options": opts, "keep_alive": options.keep_alive}
+                                "options": opts, "keep_alive": options.keep_alive,
+                                "truncate": False, "shift": False}
         if options.think is not None:
             body["think"] = options.think
         if response_schema is not None:
@@ -183,8 +203,8 @@ class OllamaProvider(InferenceProvider):
                          thinking=str(message.get("thinking") or ""), done=True,
                          stats={k: data[k] for k in _STAT_KEYS if k in data})
 
-    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
-        data = self._post("/api/embed", {"model": model, "input": texts, "truncate": True})
+    def embed(self, model: str, texts: list[str], *, truncate: bool = True) -> list[list[float]]:
+        data = self._post("/api/embed", {"model": model, "input": texts, "truncate": truncate})
         vectors = data.get("embeddings")
         if not isinstance(vectors, list) or len(vectors) != len(texts):
             raise InferenceError("protocol", "endpoint returned an unexpected number of embeddings")

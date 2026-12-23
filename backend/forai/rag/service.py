@@ -165,6 +165,14 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
     options = chat_options(settings)
     top_k = request.top_k or settings.retrieval_top_k
     warnings: list[str] = []
+    if model.context_length and options.num_ctx > model.context_length:
+        # A server does not give a model more context than it was built with (seen with
+        # Ollama 0.40.25: 8 192 requested, 2 048 loaded). Budgeting for the configured
+        # figure would build prompts the model cannot take.
+        warnings.append(
+            f"The configured context window ({options.num_ctx} tokens) is larger than this "
+            f"model's own ({model.context_length}); {model.context_length} was used.")
+        options.num_ctx = model.context_length
 
     with store.open_db(case) as conn:
         if request.conversation_id is not None and not conn.execute(
@@ -232,11 +240,13 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                         + prompts.estimate_tokens(request.question)
                         + sum(prompts.estimate_tokens(q) + prompts.estimate_tokens(a) + 40
                               for q, a in history) + 200)
-        budget = settings.num_ctx - settings.max_output_tokens - fixed_tokens - _CONTEXT_MARGIN
+        budget = options.num_ctx - settings.max_output_tokens - fixed_tokens - _CONTEXT_MARGIN
         if budget < 200:
-            raise Invalid("the context window is too small for the configured output length; "
-                          "increase the context window or reduce the maximum output tokens",
-                          code="context_too_small")
+            limited = (f" (this model's own context window, {options.num_ctx} tokens, is smaller "
+                       "than the configured one)" if options.num_ctx != settings.num_ctx else "")
+            raise Invalid("the context window is too small for the configured output length"
+                          f"{limited}; increase the context window or reduce the maximum output "
+                          "tokens", code="context_too_small")
 
         passages: list[Passage] = []
         dropped = 0
@@ -256,6 +266,15 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             header, header_flags = _header(conn, label, artifact)
             cost = prompts.estimate_tokens(header) + prompts.estimate_tokens(text) + 30
             if used_tokens + cost > budget:
+                if "pinned" in cand.get("scores", {}):
+                    # The examiner asked for this record by name; answering without it,
+                    # with a note, would not be what was asked.
+                    raise Invalid(
+                        f"pinned record ART-{artifact['id']} does not fit in the context window "
+                        f"together with the records before it ({options.num_ctx} tokens, of which "
+                        f"{settings.max_output_tokens} are kept for the answer); unpin some "
+                        "records, increase the context window or reduce the maximum output "
+                        "tokens", code="context_too_small")
                 dropped += 1
                 continue
             used_tokens += cost
@@ -265,6 +284,14 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                 scores=cand.get("scores", {}),
                 injection_flags=sorted({*json.loads(artifact["injection_flags"] or "[]"),
                                         *header_flags})))
+        if dropped and not passages:
+            # Sending the question with no records would make the model report that nothing
+            # was found, when records were found and could not be shown to it.
+            raise Invalid(
+                f"none of the {dropped} retrieved passage(s) fits in the context window "
+                f"({options.num_ctx} tokens, of which {settings.max_output_tokens} are kept for "
+                "the answer); increase the context window or reduce the maximum output tokens",
+                code="context_too_small")
         if dropped:
             warnings.append(f"{dropped} retrieved passage(s) did not fit in the context window and "
                             "were NOT given to the model.")
@@ -282,7 +309,8 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                     "were not shown to the model.")
         if semantic_info.get("available"):
             coverage += (f" Semantic search covered {semantic_info['embedded_chunks_in_scope']} of "
-                         f"{semantic_info['total_chunks_in_scope']} passages in scope.")
+                         f"{semantic_info['total_chunks_in_scope']} passages in scope. "
+                         + search.shortening_note(semantic_info)).rstrip()
         if report["notes"]:
             coverage += " " + " ".join(report["notes"])
         messages = [{"role": "system", "content": prompts.system_prompt(nonce, len(passages))},
@@ -373,9 +401,19 @@ async def stream(store: CaseStore, prepared: PreparedRun,
         validation = citations.validate(text, {p.label: p.text for p in prepared.passages})
         warnings = list(prepared.warnings)
         prompt_tokens = stats.get("prompt_eval_count")
+        estimated = prepared.retrieval.get("estimated_prompt_tokens")
         if isinstance(prompt_tokens, int) and prompt_tokens >= prepared.options.num_ctx - 8:
             warnings.append("The prompt filled the model's context window; the endpoint may have "
                             "truncated it, so some passages may not have been read.")
+        elif isinstance(prompt_tokens, int) and isinstance(estimated, int) and prompt_tokens > estimated:
+            warnings.append(
+                f"The endpoint counted {prompt_tokens} prompt tokens where the workbench had "
+                f"estimated at most {estimated}. With this model the estimate is not a safe upper "
+                "limit, so a longer prompt could exceed the context window; consider a larger "
+                "context window or fewer passages.")
+        if not prepared.provider.refuses_oversized_input:
+            warnings.append("This type of endpoint cannot be told to refuse a prompt that does "
+                            "not fit its context window, and may shorten one without saying so.")
         if stats.get("done_reason") == "length":
             warnings.append("The answer was cut off at the maximum output length.")
         if status == "completed" and validation["summary"]["unsupported"]:
@@ -438,6 +476,14 @@ async def stream(store: CaseStore, prepared: PreparedRun,
                     break
         except InferenceError as exc:
             status, error = "failed", exc.message
+            if exc.kind == "context_length":
+                # The workbench's own estimate said the prompt would fit; the model's
+                # tokenizer disagrees. Refusing is the endpoint doing what it was asked:
+                # the alternative is a prompt shortened without notice.
+                error = ("The endpoint refused the prompt because it does not fit the model's "
+                         f"context window ({exc.message}). No answer was generated and no record "
+                         "was left out silently. Ask again with fewer passages, or increase the "
+                         "context window in Settings.")
             failure = exc.as_dict()
         except Exception as exc:  # noqa: BLE001 - whatever went wrong, the run is recorded
             status = "failed"

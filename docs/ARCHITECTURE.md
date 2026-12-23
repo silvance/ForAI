@@ -172,7 +172,12 @@ measurements justify it.
 The embedding job is resumable. A passage the embedding model refuses is skipped and
 counted (in the job message and the `index.embedded` audit entry) rather than failing the
 whole run; skipped passages are not covered by semantic search and the coverage
-statement's "embedded of total" figures show the gap. If eight passages in a row are
+statement's "embedded of total" figures show the gap. Passages are sent with shortening
+disabled; one the model refuses as too long is embedded again alone from its beginning
+and recorded in `vector_truncations`, so the job, the index status and each semantic
+coverage statement can say how many passages are represented only in part (an
+OpenAI-compatible endpoint cannot be asked this, and the statements say that it is not
+known). If eight passages in a row are
 refused, the endpoint is taken to be not working and the job fails with the model's
 error. If a vector file is missing or
 shorter than the database expects, semantic search is unavailable for that index until
@@ -229,12 +234,21 @@ non-streaming chat, both with an optional JSON schema for the response, and batc
 embeddings. Implementations:
 
 * **Ollama** – `/api/version`, `/api/tags`, `/api/show`, `/api/ps`, `/api/chat`,
-  `/api/embed`, written from the official API reference. It has **not** been run against
-  a real Ollama server (see `DEPLOYMENT.md`).
-* **OpenAI-compatible** – `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`. Not
-  tested against any real server; no particular server product is claimed to work.
+  `/api/embed`, written from the official API reference. Chat requests ask the server to
+  refuse a prompt that does not fit the context window instead of shortening it.
+* **OpenAI-compatible** – `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`. These
+  routes give no way to ask for that refusal; runs through them say so.
 
-Both are exercised only against the scripted fake server in `backend/tests/`.
+The test suite exercises both against the scripted fake server in `backend/tests/`.
+Both were also run against one real Ollama server (0.40.25, Linux) serving toy models
+with random weights, the second through Ollama's `/v1` routes: that shows how the API
+behaves and nothing about a real model. No other server product has been tried and none
+is claimed to work (see `DEPLOYMENT.md` and `KNOWN_LIMITATIONS.md`).
+
+The context budget of a chat run is an estimate made without the model's tokenizer
+(`rag/prompts.py::estimate_tokens`, deliberately high for the text records consist of),
+taken from the smaller of the configured context window and the one the model reports.
+The server's own prompt count is compared with it after every run.
 
 The endpoint policy allows loopback addresses only. The endpoint must be given as an IP
 address; the only host name accepted is `localhost`, and only while it resolves to

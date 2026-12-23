@@ -45,8 +45,10 @@ None of these has placeholder screens or stub endpoints.
 What the automated tests cannot show: behaviour against a real Ollama server and real
 models, and behaviour on Windows. `scripts/smoke_ollama.py` is provided for the first and
 must be run on the target workstation; until it has been, live-model behaviour is
-unverified. No Windows machine and no real Ollama server were available during Phase 1:
-the tests were run on Linux only, and the Windows launch and install scripts have never
+unverified. During Phase 1 a real Ollama server (0.40.25, Linux) was run with toy
+random-weight models built by `scripts/make_toy_models.py`, which showed how the API
+behaves and led to several corrections (`KNOWN_LIMITATIONS.md`); no real model and no
+Windows machine were available, and the Windows launch and install scripts have never
 been executed.
 
 ## Acceptance checks for the phase gate

@@ -88,6 +88,14 @@ class FakeInference:
         self.streams_finished = 0
         self.prompt_eval_count: int | None = None
         self.show_error = False  # /api/show fails (model cannot be described)
+        self.list_describes_models = True  # /api/tags carries capabilities (newer servers)
+        # What Ollama 0.40.25 was seen to do with input that does not fit the model:
+        # refuse it when the request says "truncate": false, shorten it silently otherwise.
+        self.context_tokens: int | None = None  # chat: prompts above this many "tokens"
+        self.embed_max_chars: int | None = None  # embeddings: inputs above this many characters
+        self.honours_truncate = True  # an older server ignores the setting and shortens
+        self.chat_capabilities: list[str] | None = ["completion", "thinking"]  # None: not reported
+        self.model_context_length = 8192  # what the models say they were built with
 
     # ---- lifecycle ----------------------------------------------------------------------
 
@@ -115,11 +123,17 @@ class FakeInference:
 
     def _models(self) -> list[dict[str, Any]]:
         def entry(name: str, digest: str, family: str, size: int) -> dict[str, Any]:
-            return {"name": name, "model": name, "modified_at": "2026-01-01T00:00:00Z",
-                    "size": size, "digest": digest,
-                    "details": {"parent_model": "", "format": "gguf", "family": family,
-                                "families": [family], "parameter_size": "1M",
-                                "quantization_level": "Q4_K_M"}}
+            out = {"name": name, "model": name, "modified_at": "2026-01-01T00:00:00Z",
+                   "size": size, "digest": digest,
+                   "details": {"parent_model": "", "format": "gguf", "family": family,
+                               "families": [family], "parameter_size": "1M",
+                               "quantization_level": "Q4_K_M"}}
+            if self.list_describes_models and family.startswith("fake"):
+                # What Ollama 0.40.25 was seen to return from /api/tags.
+                out["details"].update(context_length=self.model_context_length,
+                                      embedding_length=DIM, runner="llamacpp")
+                out["capabilities"] = ["embedding"] if "embed" in name else (self.chat_capabilities or [])
+            return out
         remote = entry("big-remote:cloud", "f" * 64, "remote", 0)
         remote.update(remote_model="big-remote", remote_host="https://ollama.com")
         # Remote, but nothing in its name says so: only the server's own markers do.
@@ -145,8 +159,9 @@ class FakeInference:
         embed = "embed" in name
         return JSONResponse({
             "details": {"family": "fake"},
-            "capabilities": ["embedding"] if embed else ["completion", "thinking"],
-            "model_info": {"fake.context_length": 8192, "fake.embedding_length": DIM},
+            "capabilities": ["embedding"] if embed else (self.chat_capabilities or []),
+            "model_info": {"fake.context_length": self.model_context_length,
+                           "fake.embedding_length": DIM},
         })
 
     async def _chat(self, request: Request) -> Any:
@@ -161,9 +176,15 @@ class FakeInference:
         if model not in {m["name"] for m in self._models()}:
             return JSONResponse({"error": f"model '{model}' not found"}, status_code=404)
         reply = self.reply(body["messages"])
+        prompt_tokens = sum(len(m["content"]) for m in body["messages"]) // 4
+        if self.context_tokens is not None and prompt_tokens > self.context_tokens:
+            if body.get("truncate") is False and self.honours_truncate:
+                return JSONResponse({"error": f"request ({prompt_tokens} tokens) exceeds the available "
+                                              f"context size ({self.context_tokens} tokens), try "
+                                              "increasing it"}, status_code=400)
+            prompt_tokens = self.context_tokens // 2 + 3  # shortened, and nothing says so
         stats = {"done_reason": "stop", "total_duration": 1, "load_duration": 1,
-                 "prompt_eval_count": self.prompt_eval_count
-                 or sum(len(m["content"]) for m in body["messages"]) // 4,
+                 "prompt_eval_count": self.prompt_eval_count or prompt_tokens,
                  "eval_count": len(reply.split()), "eval_duration": 1}
         if body.get("format") is not None and not body.get("stream", True):
             return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply},
@@ -215,6 +236,11 @@ class FakeInference:
         body = await request.json()
         self.requests.append(("/api/embed", body))
         texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+        if self.embed_max_chars is not None and any(len(t) > self.embed_max_chars for t in texts):
+            if body.get("truncate") is False and self.honours_truncate:
+                return JSONResponse({"error": "the input length exceeds the context length"},
+                                    status_code=400)
+            texts = [t[:self.embed_max_chars] for t in texts]
         result = self._embed_many(texts)
         if isinstance(result, JSONResponse):
             return result

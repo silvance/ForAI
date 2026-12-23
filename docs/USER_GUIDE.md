@@ -158,7 +158,10 @@ Read it before concluding that something is absent.
 
 Semantic and hybrid search need **Evidence → Semantic index → Build embeddings**. It runs in
 the background and resumes. If the embedding model refuses a passage, that passage is
-skipped and counted; the index status shows how many passages are covered.
+skipped and counted; the index status shows how many passages are covered. A passage that
+is longer than the embedding model accepts is embedded from its beginning only: the panel
+and every semantic search statement say how many there are. The other search modes always
+read whole records.
 
 ## 8. Asking the model
 
@@ -184,8 +187,15 @@ How to read an answer:
     marked **Unsupported**.
 * A valid reference means the model *pointed at* a record it was given. It does **not**
   mean the record supports the sentence. Open the record and read it.
-* Warnings appear when retrieved records contain instruction-like text, when the prompt
-  filled the model's context window, or when passages were dropped to fit it.
+* Warnings appear when retrieved records contain instruction-like text, when passages
+  were left out because they did not fit the context window, when the model's own context
+  window is smaller than the configured one, and when the server counted more prompt
+  tokens than the workbench had allowed for.
+* The model is never asked with records silently missing. If a pinned record, or every
+  retrieved passage, does not fit the context window, the question is refused with an
+  explanation; if the server finds the prompt too large, the answer fails and says so.
+  In both cases use fewer or shorter records, a larger context window or a smaller
+  maximum answer length.
 
 **Review.** Every answer starts as *unreviewed*. After checking it against the records,
 record a decision - *confirmed*, *rejected* or *needs follow-up* - with a note. Only an

@@ -122,13 +122,27 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state))
             state.config)
         # Refuse a remote (cloud) or absent model at selection. If the endpoint cannot be
         # reached now, the choice is saved and checked again before every use.
-        for name in {settings.chat_model, settings.embedding_model} - {""}:
+        for name, role in ((settings.chat_model, "completion"), (settings.embedding_model, "embedding")):
+            if not name:
+                continue
             try:
-                provider.model_info(name)
+                info = provider.model_info(name)
             except InferenceError as exc:
                 if exc.kind in ("remote_model", "model_not_found"):
                     raise Invalid(exc.message, code=f"inference_{exc.kind}") from exc
                 break  # endpoint not reachable or not answering: nothing more to learn now
+            # Where the endpoint says what a model can do, a model chosen for something it
+            # cannot do is refused now rather than at the first question or indexing run.
+            if info.capabilities and role not in info.capabilities:
+                use = "answer questions" if role == "completion" else "produce embeddings"
+                raise Invalid(f"the endpoint reports that model {name!r} cannot {use} (it offers: "
+                              f"{', '.join(info.capabilities)}); choose another model for this",
+                              code="inference_model_unsuitable")
+            if (role == "completion" and settings.think and info.capabilities
+                    and "thinking" not in info.capabilities):
+                raise Invalid(f"the endpoint reports that model {name!r} has no thinking mode; set "
+                              "Thinking to the model's default or off",
+                              code="inference_model_unsuitable")
         with tx(reg):
             save(reg, "inference", settings)
             audit.append(reg, REGISTRY_SCOPE, _actor_or_system(state), "settings.inference_changed",

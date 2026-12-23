@@ -76,7 +76,7 @@ backend/forai/
 backend/tests/              pytest suite; fake_inference.py is a scripted fake endpoint
 frontend/src/               React UI (pages/, components/, api/, lib/, state/)
 samples/synthetic/          generator + generated fictional data
-scripts/                    launch, offline bundle, smoke test, demo
+scripts/                    launch, offline bundle, smoke test, toy-model builder, demo
 docs/                       design and user documentation
 ```
 
@@ -146,15 +146,25 @@ runtime lock, or if a non-loopback URL appears in the backend source.
 
 The test suite cannot show how a real server behaves. When touching
 `forai/inference/` check the current official Ollama API documentation rather than
-relying on memory, and run `scripts/smoke_ollama.py` against a real server if one is
-available. If it is not, say so in the change description.
+relying on memory, and run `scripts/smoke_ollama.py` against a real server. If no model
+can be downloaded, a real Ollama binary can still serve the random-weight models built
+by `scripts/make_toy_models.py`; that was how the silent shortening of oversized prompts
+was found. When a real server shows behaviour the fake does not have, teach it to
+`tests/fake_inference.py` and say in a comment where it was observed. If no real server
+can be run at all, say so in the change description.
+
+Two things must not regress: chat requests ask the server to refuse a prompt that does
+not fit (`"truncate": false`), and `forai/rag/prompts.py::estimate_tokens` stays at or
+above the measured counts in `tests/test_citations.py`.
 
 ## What has never been run
 
-No real Ollama server, no real model and no Windows machine were available while this
-was built. `scripts/*.bat`, `scripts/*.ps1` and the Windows branch of `forai/instance.py`
-are unexecuted. Do not describe any of it as working until someone has run it; record the
-result in `docs/KNOWN_LIMITATIONS.md` when they do.
+No real language model, no GPU and no Windows machine were available while this was
+built. A real Ollama server (0.40.25, Linux) was run, but only with toy models that have
+random weights: that tests the protocol, not a model. `scripts/*.bat`, `scripts/*.ps1`
+and the Windows branch of `forai/instance.py` are unexecuted. Do not describe any of it as
+working until someone has run it; record the result in `docs/KNOWN_LIMITATIONS.md` when
+they do.
 
 ## Before finishing a change
 

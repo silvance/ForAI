@@ -9,8 +9,9 @@ It complements acquisition and extraction tools. It does not replace them, and i
 not make findings.
 
 > **Status: Phase 1 (0.1.0), development software.**
-> It has been tested on Linux with synthetic data and a scripted stand-in for the model.
-> It has **not** been run against a real Ollama server or real models, **not** been run
+> It has been tested on Linux with synthetic data and a scripted stand-in for the model,
+> and against a real Ollama server that served only toy models with random weights.
+> It has **not** been run with any real language model, **not** been run
 > on Windows (the `.bat` and `.ps1` scripts have never been executed), and **not** been
 > validated for casework. It makes no claim of forensic soundness, evidentiary
 > reliability, or compatibility with any third-party forensic product. Read

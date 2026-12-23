@@ -129,53 +129,82 @@ does not follow HTTP redirects from the endpoint.
 
 ## Ollama
 
-Written from the Ollama REST documentation. **Not tested against a running Ollama
-server**: none was available during development (see `KNOWN_LIMITATIONS.md`). Run
-`scripts/smoke_ollama.py` on the target workstation before relying on any of this:
+Written from the Ollama REST documentation and run against one real server: Ollama
+0.40.25 on Linux, with toy models that have random weights. That shows how the API
+behaves, **not how any real model behaves**; nothing here has been run with a real model
+or on a GPU (see `KNOWN_LIMITATIONS.md`, "What was run against a real server"). Run
+`scripts/smoke_ollama.py` on the target workstation, with the models you will use, before
+relying on any of this:
 
 | Used for | Endpoint | Notes |
 | --- | --- | --- |
 | connection test | `GET /api/version` | |
-| model discovery | `GET /api/tags` | name, digest, size, family, quantisation, remote markers |
+| model discovery | `GET /api/tags` | name, digest, size, family, quantisation, remote markers; capabilities and context length where the server lists them |
 | model details | `POST /api/show` | capabilities, trained context length, embedding length |
 | loaded models | `GET /api/ps` | shown on the dashboard |
-| chat | `POST /api/chat` | streaming NDJSON; `options.num_ctx`, `num_predict`, `temperature`, `seed`; `keep_alive`; optional `think`; `format` (JSON schema) for structured output (implemented in the provider, not used by any Phase 1 feature) |
-| embeddings | `POST /api/embed` | batched `input` list, sent with `truncate: true` |
+| chat | `POST /api/chat` | streaming NDJSON; `options.num_ctx`, `num_predict`, `temperature`, `seed`; `keep_alive`; optional `think`; `format` (JSON schema) for structured output (implemented in the provider, not used by any Phase 1 feature); `truncate: false` and `shift: false` (see below) |
+| embeddings | `POST /api/embed` | batched `input` list, sent with `truncate: false`; a passage refused as too long is sent again alone with `truncate: true` |
 
-Things to know (statements about Ollama's own behaviour come from its documentation at
-the time of writing; check them against the version you install):
+Things to know (statements about Ollama's own behaviour come from its documentation, or
+where marked "observed" from the run described above; check them against the version
+you install):
 
+* **A prompt that does not fit is refused, not shortened.** Left to itself the server
+  shortens a prompt that is larger than the context window - dropping earlier messages
+  or cutting the middle out of one - and its answer looks like any other (observed).
+  The workbench therefore sends `truncate: false` and `shift: false` with every chat
+  request; the server then answers with an error and the run fails with an explanation
+  (observed). These two settings are not in the published parameter list of `/api/chat`.
+  A server that does not know them will shorten silently; the "oversized prompt" line of
+  the smoke script tells you which kind you have.
+* **A model's own context length is a ceiling.** Asking for more than the model was
+  built with does not give more (observed: 8 192 requested, 2 048 loaded). The workbench
+  uses the smaller figure when the server reports it and says so on the run.
 * **Context window.** Ollama's default context is small on GPUs with less than 24 GiB of
   memory. The workbench therefore sends `num_ctx` with every request (Settings → Context
   window, default 8192). A larger window needs more memory; if the model no longer fits
   on the GPU it runs partly on CPU and becomes much slower. Find the setting that fits
   your GPU with `ollama ps` (look at the CPU/GPU split) and the smoke script.
-* **Embedding input.** Passages are at most 1 200 characters, and `truncate: true` is
-  sent, so an embedding model with a short input limit shortens a passage rather than
-  failing. A passage the model still refuses is skipped and counted; it is then not
-  covered by semantic search, and the indexing job's message says how many were skipped.
+* **Embedding input.** Passages are at most 1 200 characters and are sent with
+  `truncate: false`. One that the embedding model refuses as too long (observed: HTTP 400,
+  "the input length exceeds the context length") is sent again alone with shortening
+  allowed, and recorded: it is represented in semantic search by its beginning only, and
+  the indexing job, the index status and every semantic search statement say how many
+  such passages there are. An embedding model with a short input limit (256 or 512
+  tokens) will shorten many passages; prefer one with a longer limit. A passage refused
+  for another reason is skipped and counted; it is then not covered by semantic search.
   If the model refuses eight passages in a row, the job fails with the model's error
   instead: that is taken to mean the endpoint or the model is not working.
 * **Do not expose Ollama.** Leave `OLLAMA_HOST` unset so it binds to loopback. The
   workbench never needs `OLLAMA_ORIGINS`.
-* **Disable cloud features**: `OLLAMA_NO_CLOUD=1` (or `"disable_ollama_cloud": true` in
-  `~/.ollama/server.json`).
+* **Disable cloud features**: `OLLAMA_NO_CLOUD=1` (listed by `ollama serve --help` in
+  0.40.25; the test server was run with it), or `"disable_ollama_cloud": true` in
+  `~/.ollama/server.json` (from the documentation, not tried).
 * **Model identity.** The digest reported by `/api/tags` is recorded with every AI run and
   every embedding index. If a model tag is updated, its digest changes; embeddings made
   with the old digest are kept but no longer used, and indexing must be run again.
-* Cancelling in the UI closes the HTTP stream to the endpoint. Whether the server then
-  stops generating promptly is the server's behaviour and has not been observed here;
-  the smoke script measures it by timing a follow-up request.
+* **Choosing models.** Where the server says what a model can do, the workbench refuses
+  a chat model that cannot chat, an embedding model that cannot embed, and "thinking" for
+  a model without it (observed: the server answers such requests with HTTP 400 or 501).
+* Cancelling in the UI closes the HTTP stream to the endpoint. With the toy model a
+  follow-up request was answered immediately afterwards, which is consistent with
+  generation having stopped; with a large model on a GPU this has not been observed. The
+  smoke script measures it by timing a follow-up request.
 
 ### OpenAI-compatible servers
 
 A local server that speaks `/v1/models`, `/v1/chat/completions` (SSE) and
-`/v1/embeddings` can be selected by choosing provider "OpenAI-compatible". This provider
-has been exercised only against the scripted fake server in the test suite; it has not
-been tried with any real server, and no particular server product is claimed to work.
+`/v1/embeddings` can be selected by choosing provider "OpenAI-compatible". The address may be given with
+or without a trailing `/v1`. This provider has been run against the scripted fake server
+and against the `/v1` routes of one Ollama server (0.40.25, toy models); no other server
+product has been tried and none is claimed to work.
 These routes do not report model digests, so runs record the model name only, and the
 context window is whatever the server was started with (the context-window setting is
-not sent). The same address policy and the same refusal of remote models apply; this
+not sent). They also offer no way to make the server refuse input that does not fit:
+Ollama's `/v1/chat/completions` was observed to shorten an oversized prompt silently, and
+embeddings made this way cannot be checked for shortened passages. Every answer produced
+through such an endpoint carries a warning to that effect. Prefer the Ollama provider
+when the server is Ollama. The same address policy and the same refusal of remote models apply; this
 option does not make cloud APIs usable.
 
 ## Future: inference server on an isolated forensic LAN

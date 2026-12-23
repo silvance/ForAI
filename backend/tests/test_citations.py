@@ -152,7 +152,49 @@ def test_prompt_states_limits_and_carries_no_capabilities() -> None:
     assert user.index("<<EVIDENCE abc123abc123 S1>>") < user.index("Examiner's question: What happened?")
     assert "Retrieval note: 1 passage(s) of 10." in user
     assert "No records matched" in prompts.user_prompt("q", [], "n", "c")
-    assert prompts.estimate_tokens("a" * 320) == 101 and prompts.estimate_tokens("你好") == 3
+
+
+# Token counts of the vocabulary-only "llama-spm" tokenizer published with llama.cpp, as
+# reported by a real Ollama 0.40.25 for these exact strings (prompt_eval_count of a raw
+# /api/generate). The estimate has to stay at or above them: it is what keeps a prompt
+# inside the context window, and the old one (characters / 3.2) gave a third of the real
+# figure for timestamps and hashes.
+MEASURED_TOKENS = [
+    ("Are we still moving the blue pallets tonight? The harbour warehouse keeps them near gate "
+     "four until the truck arrives. ", 31),
+    ("2025-03-14 08:31:00+01:00,MSG-00003,+1-555-0103\n", 49),
+    ("a36016b58bc70800536485e7ae2ed096ca89a678e8628e57a631fcc559dbe1f4\n", 60),
+    ('{"id":10432,"from":"idris.kalu@example.org","to":["mara.voss@example.org"],'
+     '"lat":51.50735,"lon":-0.12776,"ok":true}', 62),
+    ("監査の資料は金曜日までに送ります。倉庫の鍵は四番ゲートの近くにあります。", 52),
+    ("Склад у четвёртых ворот закрывается в полночь, документы привезут в пятницу. ", 34),
+    ("ok 👍🏽 see you 🚚📦 tonight 😀😅 ", 34),
+    ("https://files.example.org/a/b/c/index.php?id=1234&session=9f8e7d6c5b4a&utm_source=x%20y#frag\n", 55),
+    ("C:\\Users\\mvoss\\AppData\\Local\\Temp\\{3F2504E0-4F89-11D3-9A0C-0305E82C3301}\\setup.exe\n", 55),
+    ("창고 열쇠는 네 번째 게이트 근처에 있습니다. 서류는 금요일까지 보내겠습니다. ", 78),
+    ("Dördüncü kapıdaki depo gece yarısı kapanıyor, belgeler cuma günü getirilecek. ", 40),
+]
+
+
+@pytest.mark.parametrize("text,measured", MEASURED_TOKENS)
+def test_token_estimate_is_not_below_a_real_tokenizer(text: str, measured: int) -> None:
+    estimate = prompts.estimate_tokens(text)
+    assert estimate >= measured, (estimate, measured)
+    assert estimate <= measured * 2.6  # and not so high that the context window is wasted
+    # Longer text of the same kind keeps the margin (the count is per piece, not per call).
+    assert prompts.estimate_tokens(text * 20) >= 20 * (measured - 1)
+
+
+def test_token_estimate_counts_what_tokenizers_split() -> None:
+    estimate = prompts.estimate_tokens
+    assert estimate("") == 2
+    assert estimate("1234567890") - estimate("") == 10          # every digit
+    assert estimate("a1b2c3") - estimate("") == 6                # letters among digits
+    assert estimate("warehouse") - estimate("") == 3             # an ordinary word
+    assert estimate("xkcdqzjw") - estimate("") == 8              # no vowel: not a word
+    assert estimate("aGVsbG8gd29ybGQ") - estimate("") == 15      # mixed case, digits: encoded data
+    assert estimate("😀") - estimate("") == 4 and estimate("你好") - estimate("") == 4
+    assert estimate("a\n\n\nb") > estimate("a b")
 
 
 def test_full_stop_inside_a_quotation_does_not_split_the_sentence() -> None:

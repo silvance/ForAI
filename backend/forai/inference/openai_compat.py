@@ -1,12 +1,13 @@
 """Provider for a local server that offers the OpenAI-style HTTP routes
 (/v1/models, /v1/chat/completions, /v1/embeddings).
 
-Written from the published request and response shapes and exercised only against the
-scripted fake server in the test suite. It has not been tried with any real server, and
-no particular server product is claimed to work with it.
+Written from the published request and response shapes. Run against the scripted fake
+server in the test suite and against the /v1 routes of one Ollama server (0.40.25) that
+served toy models; no other server product has been tried and none is claimed to work.
 
-These routes do not report model digests, and the context window is configured on the
-server, not per request; both facts are recorded as such in run records.
+These routes do not report model digests, the context window is configured on the
+server, not per request, and there is no way to ask the server to refuse input that does
+not fit (``refuses_oversized_input`` stays False): runs through this provider say so.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from forai.inference.base import (
     InferenceError,
     InferenceProvider,
     ModelInfo,
+    Timeouts,
     classify_error_text,
     is_remote_model,
     map_transport_error,
@@ -38,12 +40,20 @@ def _error_from_response(response: httpx.Response) -> InferenceError:
     except (ValueError, AttributeError):
         text = response.text[:500]
     text = text or f"HTTP {response.status_code}"
-    return InferenceError(classify_error_text(text, response.status_code), text,
-                          status=response.status_code)
+    kind = classify_error_text(text, response.status_code)
+    if response.status_code == 404 and kind == "http":
+        text = (f"the endpoint has no {response.request.url.path} route ({text[:120]}); check the "
+                "address and the provider type")
+    return InferenceError(kind, text, status=response.status_code)
 
 
 class OpenAICompatibleProvider(InferenceProvider):
     kind = "openai_compatible"
+
+    def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = ""):
+        # The address is often written with the "/v1" that every route here already has.
+        base = base_url.rstrip("/")
+        super().__init__(base[:-3] if base.lower().endswith("/v1") else base, timeouts, api_key)
 
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None,
                  read_timeout: float | None = None) -> dict[str, Any]:
@@ -177,7 +187,9 @@ class OpenAICompatibleProvider(InferenceProvider):
                          thinking=str(message.get("reasoning_content") or ""), done=True,
                          stats=self._usage(data.get("usage"), choice.get("finish_reason")))
 
-    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+    def embed(self, model: str, texts: list[str], *, truncate: bool = True) -> list[list[float]]:
+        # These routes have no setting for inputs that are too long: what the server does
+        # with one (refuse it, or shorten it without saying) cannot be chosen or seen here.
         data = self._request("POST", "/v1/embeddings", {"model": model, "input": texts})
         items = sorted(data.get("data") or [], key=lambda item: item.get("index", 0))
         vectors = [item.get("embedding") for item in items]

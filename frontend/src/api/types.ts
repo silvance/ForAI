@@ -409,6 +409,10 @@ export interface IndexStatus {
   embedded_chunks: number;
   embedding_model: string;
   detail: string;
+  /** Passages longer than the embedding model accepts, embedded from their beginning only. */
+  shortened_chunks: number;
+  /** False when the endpoint type cannot say whether it shortened a passage. */
+  shortening_reported: boolean;
   active_index: { id: number; model: string; model_digest: string; dimensions: number; row_count: number } | null;
 }
 

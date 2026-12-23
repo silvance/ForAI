@@ -138,4 +138,38 @@ describe("application shell", () => {
     // The API key field is write-only.
     expect(await screen.findByLabelText("API key (optional)")).toHaveValue("");
   });
+
+  it("says when passages were too long for the embedding model, or when that cannot be known", async () => {
+    const caseInfo = {
+      case_uuid: "c1", case_number: "SYN-1", name: "Synthetic", description: "", examiner_name: "E", examiner_id: "1",
+      organization: "", status: "open", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+      created_with: "0.1.0", counts: { evidence_items: 0, datasets: 1, artifacts: 9, ai_runs: 0 },
+      audit_head: { seq: 3, hash: "ab".repeat(32) },
+    };
+    const index = {
+      total_chunks: 9, embedded_chunks: 9, embedding_model: "embed:latest", detail: "", shortened_chunks: 4,
+      shortening_reported: true,
+      active_index: { id: 1, model: "embed:latest", model_digest: "d", dimensions: 8, row_count: 9 },
+    };
+    const routes = (current: typeof index) => ({
+      "GET /api/cases": () => json(200, { cases: [caseInfo] }),
+      "GET /api/cases/c1": () => json(200, caseInfo),
+      "GET /api/cases/c1/index": () => json(200, current),
+      "GET /api/cases/c1/evidence": () => json(200, { evidence_items: [] }),
+      "GET /api/cases/c1/sources": () => json(200, { sources: [] }),
+      "GET /api/cases/c1/datasets": () => json(200, { datasets: [] }),
+      "GET /api/cases/c1/jobs": () => json(200, { jobs: [] }),
+    });
+    localStorage.setItem("forai.case", JSON.stringify("c1"));
+    installFetch(routes(index));
+    const first = renderApp("#/evidence");
+    expect(await screen.findByText(/4 passage\(s\) are longer than the embedding model accepts/)).toBeInTheDocument();
+    expect(screen.queryByText(/does not say whether it shortened/)).not.toBeInTheDocument();
+    first.unmount();
+
+    installFetch(routes({ ...index, shortened_chunks: 0, shortening_reported: false }));
+    renderApp("#/evidence");
+    expect(await screen.findByText(/does not say whether it shortened passages/)).toBeInTheDocument();
+    expect(screen.queryByText(/are longer than the embedding model accepts/)).not.toBeInTheDocument();
+  });
 });

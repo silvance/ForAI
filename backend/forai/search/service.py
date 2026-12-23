@@ -336,6 +336,11 @@ def semantic_candidates(conn: sqlite3.Connection, case: CaseRef, query: str, sco
         return [], info
     rows = _scope_rows(conn, index["id"], scope)
     info["embedded_chunks_in_scope"] = int(index["row_count"] if rows is None else len(rows))
+    info["shortened_chunks_in_scope"] = conn.execute(
+        f"SELECT COUNT(*) FROM vector_truncations t JOIN chunks c ON c.id = t.chunk_id"
+        f" JOIN artifacts a ON a.id = c.artifact_id WHERE t.index_id = ? AND {cond}",
+        [index["id"], *params]).fetchone()[0]
+    info["shortening_reported"] = index["provider"] == "ollama"
     info["available"] = True
     info["index_id"] = index["id"]
     found = store.search(vector, k * 4, rows=rows, limit_rows=index["row_count"])
@@ -360,8 +365,19 @@ def semantic_candidates(conn: sqlite3.Connection, case: CaseRef, query: str, sco
 def _semantic_statement(info: dict[str, Any]) -> str:
     return (f"Semantic search compared the query with {info['embedded_chunks_in_scope']} of "
             f"{info['total_chunks_in_scope']} passages in scope that have embeddings. Passages "
-            "without embeddings were NOT examined by semantic search. Results are the closest "
-            "matches by similarity, not all relevant records.")
+            "without embeddings were NOT examined by semantic search. " + shortening_note(info)
+            + "Results are the closest matches by similarity, not all relevant records.")
+
+
+def shortening_note(info: dict[str, Any]) -> str:
+    """What is known about passages the embedding model could not take whole."""
+    if info.get("shortened_chunks_in_scope"):
+        return (f"{info['shortened_chunks_in_scope']} of them are longer than the embedding model "
+                "accepts and are represented by their beginning only. ")
+    if info.get("available") and not info.get("shortening_reported"):
+        return ("This type of endpoint does not say whether it shortened passages that were too "
+                "long for the embedding model. ")
+    return ""
 
 
 def _chunk_text(conn: sqlite3.Connection, artifact_id: int, start: int, end: int) -> str:

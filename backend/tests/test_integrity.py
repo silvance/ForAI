@@ -141,6 +141,7 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
     for name in ("chunks_no_update", "chunks_no_delete", "artifact_timestamps_no_update",
                  "artifact_timestamps_no_delete"):
         conn.execute(f"DROP TRIGGER {name}")
+    conn.execute("DROP TABLE vector_truncations")  # added by migration 3
     conn.execute("PRAGMA user_version = 1")  # as schema version 1 left it
     conn.close()
 
@@ -161,6 +162,9 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
         thread.join()
     assert errors == []
     assert verify(env, reviewed_case)["ok"]
+    conn = raw(env, reviewed_case)
+    assert conn.execute("SELECT COUNT(*) FROM vector_truncations").fetchone()[0] == 0
+    conn.close()
 
     conn = raw(env, reviewed_case)
     conn.execute("PRAGMA user_version = 99")  # written by a newer version

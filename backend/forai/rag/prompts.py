@@ -3,6 +3,8 @@ because the template identifier and version are recorded with every run."""
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 
 from forai.rag import guard
@@ -77,8 +79,67 @@ def user_prompt(question: str, passages: list[Passage], nonce: str, coverage: st
     )
 
 
+_PIECE = re.compile(r"[A-Za-z]+|[0-9]+|\s+|.", re.DOTALL)
+_VOWELS = frozenset("aeiouyAEIOUY")
+
+
+def _splits_words(ch: str) -> bool:
+    """A neighbour that makes a run of ASCII letters part of something a tokenizer cuts
+    finely: a digit (identifiers, hexadecimal) or a letter outside ASCII (accented words)."""
+    return bool(ch) and (ch.isdigit() or (not ch.isascii() and ch.isalpha()))
+
+
+def _letter_tokens(run: str, fragment: bool) -> int:
+    """Letters of one unbroken run. An ordinary word costs about a token per three
+    letters; anything that does not look like a word (identifiers, hexadecimal, encoded
+    data, abbreviations without vowels, mixed case, pieces of accented words) is counted
+    letter by letter."""
+    n = len(run)
+    wordlike = (run.islower() or run.istitle() or run.isupper()) and (n <= 2 or not _VOWELS.isdisjoint(run))
+    if fragment or not wordlike:
+        return n
+    return -(-n // 2) if run.isupper() and n > 1 else -(-n // 3)
+
+
 def estimate_tokens(text: str) -> int:
-    """Conservative token estimate without a tokenizer: ~3.2 characters per token for
-    ASCII, one token per non-ASCII character."""
-    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
-    return int(ascii_chars / 3.2 + (len(text) - ascii_chars)) + 1
+    """Upper estimate of the token count, made without the model's tokenizer.
+
+    It is meant to err high: a prompt that turns out larger than the context window is
+    refused by the endpoint or - worse - shortened by it. Records are full of what
+    tokenizers split finely, so that is counted singly: every digit, every punctuation
+    mark or symbol, every line break, every letter of a run that does not look like a
+    word. Outside ASCII a character counts one (Latin, Greek, Cyrillic), one and a half
+    (other alphabets and symbols), two (Chinese, Japanese), two and a half (Korean) or four (beyond the
+    basic plane, such as emoji) - close to what a tokenizer that falls back to bytes
+    produces. A space costs nothing before an ordinary word and one token elsewhere.
+
+    The figures were set against one real tokenizer (see docs/KNOWN_LIMITATIONS.md); no
+    estimate of this kind is a guarantee, which is why the endpoint is also asked to
+    refuse a prompt that does not fit and why the token count it reports is compared with
+    this one after every run.
+    """
+    pieces = _PIECE.findall(text)
+    total = 2.0
+    for i, piece in enumerate(pieces):
+        first = piece[0]
+        following = pieces[i + 1][0] if i + 1 < len(pieces) else ""
+        if first.isascii() and first.isalpha():
+            before = pieces[i - 1][-1] if i else ""
+            total += _letter_tokens(piece, _splits_words(before) or _splits_words(following))
+        elif first.isascii() and first.isdigit():
+            total += len(piece)
+        elif first.isspace():
+            total += piece.count("\n") + piece.count("\t")
+            if not (following.isascii() and following.isalpha()):
+                total += 1
+        elif ord(first) > 0xFFFF:
+            total += 4
+        elif ord(first) < 0x0590:      # ASCII symbols; Latin, Greek, Cyrillic, Armenian
+            total += 1
+        elif ord(first) < 0x2E80:      # Hebrew, Arabic, Indic, Thai ...; symbols
+            total += 1.5
+        elif 0xAC00 <= ord(first) <= 0xD7A3:   # Korean syllables
+            total += 2.5
+        else:                          # Chinese, Japanese
+            total += 2
+    return math.ceil(total)

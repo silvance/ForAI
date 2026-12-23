@@ -111,6 +111,33 @@ run against the first complete build. What changed as a result:
 * **Tests.** More than 250 backend tests, including a server killed mid-import and resumed, a full
   export/delete/import round trip, and tampering with every protected table.
 
+#### First run against a real Ollama server
+
+Ollama 0.40.25 with toy random-weight models (`scripts/make_toy_models.py`); details in
+`docs/KNOWN_LIMITATIONS.md`. Changes that followed:
+
+* **Prompts are never shortened unnoticed.** `/api/chat` requests carry
+  `"truncate": false` and `"shift": false`; a prompt the model cannot take fails the run
+  with an explanation. New error kind `context_length`.
+* **The model's own context window limits the configured one**, with a note on the run.
+* **A question is refused** (`context_too_small`) when a pinned record, or every
+  retrieved passage, does not fit, instead of being asked without them.
+* **New token estimate** that counts what tokenizers split finely; pinned in tests to
+  counts measured on a real tokenizer. Every run compares the server's count with it.
+* **Embeddings**: inputs are sent with shortening disabled; passages the model refuses as
+  too long are embedded from their beginning and recorded (migration 0003,
+  `vector_truncations`), counted in the job message, the index status, the audit entry
+  and every semantic coverage statement. Refusals are no longer retried with delays;
+  outages still are.
+* **Model selection**: a model the server says cannot chat, embed or think is refused
+  for that use (`inference_model_unsuitable`). Capabilities are read from the model list
+  where the server provides them.
+* **OpenAI-compatible provider**: an address ending in `/v1` works; a wrong address is
+  reported as such instead of as a missing model; runs warn that this kind of endpoint
+  may shorten prompts silently.
+* **Smoke test**: fixed a crash before the cancellation check; new checks for oversized
+  prompts, oversized embedding inputs and the token estimate.
+
 #### Deviations from the requested stack (justified in `docs/DECISIONS.md`)
 
 * Vector search uses an exact NumPy index over a memory-mapped file instead of FAISS.

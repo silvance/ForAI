@@ -188,6 +188,19 @@ Controls
   confirmed findings as findings.
 * Prompt rules: no identity, intent or guilt conclusions; no invented timestamps; say so
   when the records do not answer the question.
+* The answer must not rest on fewer records than it says. A server that shortens an
+  oversized prompt on its own would drop records, or the rules above, while the coverage
+  statement still listed them. Chat requests therefore ask the server to refuse instead
+  (Ollama provider), the context budget is taken from the smaller of the configured and
+  the model's own window with a deliberately high token estimate, and the server's prompt
+  count is compared with the estimate after each run.
+
+Residual risk: the refusal relies on request fields that are not in the published
+parameter list of `/api/chat` (observed to work on Ollama 0.40.25), and an
+OpenAI-compatible endpoint cannot be asked at all; there the estimate and the after-the-run
+comparison are the only guards, and each such run says so. Long evidence text placed
+before a record does not push that record out unnoticed: passages that do not fit are
+counted on the answer, and a question whose pinned records do not fit is refused.
 
 ### T8 Imported case archives
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -43,80 +44,97 @@ def store_for(case: CaseRef, index: sqlite3.Row) -> FlatVectorStore:
     return FlatVectorStore(case.directory / "vectors" / name, int(index["dimensions"]))
 
 
-def index_stats(conn: sqlite3.Connection, index: sqlite3.Row | None) -> dict[str, Any]:
-    total = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-    return {
-        "total_chunks": total,
-        "embedded_chunks": index["row_count"] if index else 0,
-        "index": None if index is None else {
-            "id": index["id"], "provider": index["provider"], "model": index["model"],
-            "model_digest": index["model_digest"], "dimensions": index["dimensions"],
-        },
-    }
-
-
-def embed_texts(provider: InferenceProvider, model: str, texts: list[str],
-                check: Any = None, *, retry: bool = True) -> list[list[float]]:
-    """Embed a batch.
-
-    Transient failures (endpoint unreachable, timeouts, server errors) are retried with
-    increasing delays. A batch that still fails, or that fails for lack of memory, is
-    split in two so that a memory limit or one problematic passage does not stop the job.
-    """
-    last: InferenceError | None = None
-    for delay in (0.0, *(_RETRY_DELAYS if retry else ())):
-        if delay:
-            time.sleep(delay)
-        if check:
-            check()
-        try:
-            return provider.embed(model, texts)
-        except InferenceError as exc:
-            last = exc
-            if exc.kind in ("model_not_found", "remote_model"):
-                raise
-            if exc.kind == "out_of_memory" and len(texts) > 1:
-                break
-    assert last is not None
-    if len(texts) > 1 and last.kind not in ("connection", "timeout"):
-        middle = len(texts) // 2
-        return (embed_texts(provider, model, texts[:middle], check, retry=False)
-                + embed_texts(provider, model, texts[middle:], check, retry=False))
-    raise last
-
-
 _NOT_ABOUT_ONE_PASSAGE = ("connection", "timeout", "model_not_found", "remote_model")
 # This many passages refused one after another is taken to mean the endpoint is not
 # working, rather than that each passage is unacceptable; the job then fails.
 _REFUSED_IN_A_ROW = 8
 
 
-def embed_tolerant(provider: InferenceProvider, model: str, texts: list[str],
-                   check: Any = None) -> tuple[list[list[float] | None], str]:
-    """Embed a batch, isolating any single passage the model will not accept.
+def _wait(seconds: float) -> None:
+    time.sleep(seconds)
 
-    Returns one vector per text, ``None`` for a passage that failed on its own, and the
-    first such error. Failures that are plainly not about one passage (endpoint
-    unreachable, model missing) are raised; the caller decides when too many refusals in
-    a row mean the endpoint is not working (see ``run_embedding``)."""
+
+def _worth_retrying(exc: InferenceError) -> bool:
+    """Failures that can pass by themselves: the endpoint is away, busy or restarting. A
+    refusal of the request (4xx, input too long, model missing) will be the same next time."""
+    if exc.kind in ("connection", "timeout", "protocol"):
+        return True
+    return exc.kind == "http" and (exc.status is None or exc.status >= 500)
+
+
+def _embed_once(provider: InferenceProvider, model: str, texts: list[str], check: Any,
+                *, retry: bool, truncate: bool) -> list[list[float]]:
+    last: InferenceError | None = None
+    for delay in (0.0, *(_RETRY_DELAYS if retry else ())):
+        if delay:
+            _wait(delay)
+        if check:
+            check()
+        try:
+            return provider.embed(model, texts, truncate=truncate)
+        except InferenceError as exc:
+            last = exc
+            if not _worth_retrying(exc):
+                break
+    assert last is not None
+    raise last
+
+
+def embed_texts(provider: InferenceProvider, model: str, texts: list[str],
+                check: Any = None, *, retry: bool = True, truncate: bool = True) -> list[list[float]]:
+    """Embed a batch; every text must succeed.
+
+    Transient failures (endpoint unreachable, timeouts, server errors) are retried with
+    increasing delays. A batch that still fails, or that fails for lack of memory, is
+    split in two so that a memory limit does not stop the work.
+    """
     try:
-        return list(embed_texts(provider, model, texts, check)), ""
+        return _embed_once(provider, model, texts, check, retry=retry, truncate=truncate)
+    except InferenceError as exc:
+        if len(texts) == 1 or exc.kind in _NOT_ABOUT_ONE_PASSAGE:
+            raise
+    middle = len(texts) // 2
+    return (embed_texts(provider, model, texts[:middle], check, retry=False, truncate=truncate)
+            + embed_texts(provider, model, texts[middle:], check, retry=False, truncate=truncate))
+
+
+@dataclass
+class Embedded:
+    """Outcome for one passage: a vector, a vector of a shortened input, or a refusal."""
+    vector: list[float] | None
+    truncated: bool = False
+    error: str = ""
+
+
+def embed_tolerant(provider: InferenceProvider, model: str, texts: list[str],
+                   check: Any = None, *, retry: bool = True) -> list[Embedded]:
+    """Embed a batch of passages, isolating the ones the model will not take as they are.
+
+    The endpoint is asked NOT to shorten inputs. A passage it refuses as too long is sent
+    again alone with shortening allowed, and marked: its vector then stands for its
+    beginning only, and the examiner is told how many there are. A passage refused for
+    another reason gets no vector. Failures that are plainly not about one passage
+    (endpoint unreachable, model missing) are raised; the caller decides when too many
+    refusals in a row mean the endpoint is not working (see ``run_embedding``)."""
+    try:
+        vectors = _embed_once(provider, model, texts, check, retry=retry, truncate=False)
+        return [Embedded(v) for v in vectors]
     except InferenceError as exc:
         if exc.kind in _NOT_ABOUT_ONE_PASSAGE:
             raise
-        if len(texts) == 1:
-            return [None], exc.message
-    out: list[list[float] | None] = []
-    first_error = ""
-    for text in texts:
-        try:
-            out.append(embed_texts(provider, model, [text], check, retry=False)[0])
-        except InferenceError as exc:
-            if exc.kind in _NOT_ABOUT_ONE_PASSAGE:
-                raise
-            out.append(None)
-            first_error = first_error or exc.message
-    return out, first_error
+        if len(texts) > 1:
+            middle = len(texts) // 2
+            return (embed_tolerant(provider, model, texts[:middle], check, retry=False)
+                    + embed_tolerant(provider, model, texts[middle:], check, retry=False))
+        if exc.kind != "context_length":
+            return [Embedded(None, error=exc.message)]
+    try:
+        vector = _embed_once(provider, model, texts, check, retry=False, truncate=True)[0]
+        return [Embedded(vector, truncated=True)]
+    except InferenceError as exc:
+        if exc.kind in _NOT_ABOUT_ONE_PASSAGE:
+            raise
+        return [Embedded(None, error=exc.message)]
 
 
 def run_embedding(ctx: JobContext) -> None:
@@ -167,6 +185,9 @@ def run_embedding(ctx: JobContext) -> None:
             with tx(conn):
                 lost = conn.execute("DELETE FROM chunk_vectors WHERE index_id = ? AND row >= ?",
                                     (index_id, on_disk)).rowcount
+                conn.execute(
+                    "DELETE FROM vector_truncations WHERE index_id = ? AND chunk_id NOT IN"
+                    " (SELECT chunk_id FROM chunk_vectors WHERE index_id = ?)", (index_id, index_id))
                 conn.execute("UPDATE vector_indexes SET row_count = ? WHERE id = ?",
                              (on_disk, index_id))
                 audit.append(conn, ctx.case.case_uuid, ctx.actor, "index.repaired",
@@ -180,6 +201,7 @@ def run_embedding(ctx: JobContext) -> None:
         done = index["row_count"]
         embedded_now = 0
         skipped: list[int] = []
+        shortened: list[int] = []
         skip_error = ""
         refused_in_a_row = 0
         ctx.set_progress(done, total, "embedding")
@@ -197,20 +219,20 @@ def run_embedding(ctx: JobContext) -> None:
                 break
             texts = [(doc_prefix + r["search_text"][r["char_start"]:r["char_end"]])[:_MAX_EMBED_CHARS]
                      for r in rows]
-            results, error = embed_tolerant(provider, info.name, texts, ctx.check)
+            results = embed_tolerant(provider, info.name, texts, ctx.check)
             after = rows[-1]["id"]
-            kept = [(r, v) for r, v in zip(rows, results, strict=True) if v is not None]
-            skipped.extend(r["id"] for r, v in zip(rows, results, strict=True) if v is None)
-            skip_error = skip_error or error
-            for vector in results:
-                refused_in_a_row = refused_in_a_row + 1 if vector is None else 0
+            kept = [(r, e) for r, e in zip(rows, results, strict=True) if e.vector is not None]
+            skipped.extend(r["id"] for r, e in zip(rows, results, strict=True) if e.vector is None)
+            skip_error = skip_error or next((e.error for e in results if e.error), "")
+            for outcome in results:
+                refused_in_a_row = refused_in_a_row + 1 if outcome.vector is None else 0
                 if refused_in_a_row >= _REFUSED_IN_A_ROW:
                     raise InferenceError(
                         "server", f"the embedding model refused every passage it was given "
                                   f"({refused_in_a_row} in a row): {skip_error[:300]}")
             if not kept:
                 continue
-            vectors = np.asarray([v for _, v in kept], dtype=np.float32)
+            vectors = np.asarray([e.vector for _, e in kept], dtype=np.float32)
             if vectors.ndim != 2 or vectors.shape != (len(kept), dimensions):
                 raise InferenceError("protocol", "embedding model returned vectors of unexpected shape")
             first = store.append(vectors)
@@ -218,12 +240,24 @@ def run_embedding(ctx: JobContext) -> None:
                 conn.executemany(
                     "INSERT INTO chunk_vectors (index_id, chunk_id, row) VALUES (?,?,?)",
                     [(index_id, r["id"], first + i) for i, (r, _) in enumerate(kept)])
+                cut = [r["id"] for r, e in kept if e.truncated]
+                conn.executemany("INSERT OR IGNORE INTO vector_truncations (index_id, chunk_id)"
+                                 " VALUES (?,?)", [(index_id, chunk_id) for chunk_id in cut])
+                shortened.extend(cut)
                 conn.execute("UPDATE vector_indexes SET row_count = ? WHERE id = ?",
                              (first + len(kept), index_id))
                 done = first + len(kept)
                 embedded_now += len(kept)
                 ctx.set_progress(done, total)
         message = f"{done} of {total} passages embedded"
+        shortened_total = conn.execute("SELECT COUNT(*) FROM vector_truncations WHERE index_id = ?",
+                                       (index_id,)).fetchone()[0]
+        if shortened_total:
+            message += (f"; {shortened_total} passage(s) are longer than the embedding model "
+                        "accepts and were embedded from their beginning only")
+        if not provider.refuses_oversized_input:
+            message += ("; this type of endpoint does not say whether it shortened passages "
+                        "that were too long for the model")
         if skipped:
             message += (f"; {len(skipped)} passage(s) were refused by the embedding model and are "
                         f"NOT covered by semantic search (first error: {skip_error[:200]})")
@@ -234,4 +268,7 @@ def run_embedding(ctx: JobContext) -> None:
                          payload={"embedded_in_this_run": embedded_now, "rows": done,
                                   "total_chunks": total, "model": info.name,
                                   "model_digest": info.digest, "skipped_chunks": len(skipped),
-                                  "skipped_chunk_ids": skipped[:200], "skip_error": skip_error[:500]})
+                                  "skipped_chunk_ids": skipped[:200], "skip_error": skip_error[:500],
+                                  "shortened_chunks": len(shortened),
+                                  "shortened_chunk_ids": shortened[:200],
+                                  "shortening_reported": provider.refuses_oversized_input})

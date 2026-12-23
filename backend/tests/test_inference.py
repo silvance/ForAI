@@ -90,10 +90,21 @@ def test_host_names_are_not_accepted_because_they_can_resolve_differently_later(
 # ---- Ollama provider --------------------------------------------------------------------
 
 
-def test_ollama_health_and_model_discovery(ollama: OllamaProvider) -> None:
+def test_ollama_health_and_model_discovery(ollama: OllamaProvider, fake) -> None:
     assert ollama.health() == {"ok": True, "version": "0.0.0-fake", "detail": ""}
     models = {m.name: m for m in ollama.list_models()}
     assert set(models) == {"fake-chat:latest", "fake-embed:latest", "big-remote:cloud", "relay:latest"}
+    # A server that describes models in the list (seen with Ollama 0.40.25) lets the
+    # settings page tell embedding models from chat models without asking about each.
+    assert models["fake-embed:latest"].capabilities == ["embedding"]
+    assert models["fake-chat:latest"].context_length == 8192
+    assert models["big-remote:cloud"].capabilities == []
+    # One that does not is still listed; the details then come from /api/show only.
+    fake.list_describes_models = False
+    older = {m.name: m for m in ollama.list_models()}
+    assert older["fake-embed:latest"].capabilities == [] and older["fake-chat:latest"].context_length is None
+    assert ollama.model_info("fake-embed:latest").capabilities == ["embedding"]
+    fake.list_describes_models = True
     assert models["relay:latest"].remote
     assert models["fake-chat:latest"].digest.startswith("c0ffee")
     assert models["fake-chat:latest"].quantization == "Q4_K_M"

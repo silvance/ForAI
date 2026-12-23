@@ -566,6 +566,19 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                   </div>
                   <ProgressBar current={index.embedded_chunks} total={Math.max(index.total_chunks, 1)} label="Embedding coverage" />
                   {index.detail ? <Note kind="warn">{index.detail}</Note> : null}
+                  {index.shortened_chunks > 0 ? (
+                    <Note kind="warn">
+                      {formatCount(index.shortened_chunks)} passage(s) are longer than the embedding model accepts.
+                      Only their beginning is represented in semantic search; the other search modes read them
+                      in full.
+                    </Note>
+                  ) : null}
+                  {index.active_index && !index.shortening_reported ? (
+                    <p className="muted">
+                      This type of endpoint does not say whether it shortened passages that were too long for
+                      the embedding model.
+                    </p>
+                  ) : null}
                   {index.total_chunks > 0 && index.embedded_chunks < index.total_chunks ? (
                     <p className="muted">
                       Semantic and hybrid search only cover embedded passages; results say so when the index is

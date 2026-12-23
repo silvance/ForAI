@@ -150,11 +150,17 @@ With Ollama running and models present:
 
 This checks the endpoint policy, model discovery, remote-model markers, streaming, token
 counts, a cited answer, a planted instruction, structured output, cancellation (by timing
-a follow-up request after the stream is closed) and embeddings against the real server,
+a follow-up request after the stream is closed), embeddings, whether the server refuses a
+prompt and an embedding input that are too large (rather than shortening them without
+saying so), and how the workbench's token estimate compares with the model's own count,
 and writes `smoke_ollama_report.json` into the folder it is run from. Keep the report
-with the workstation's installation record. The script has never been run against a real
-server. Until it has passed on the target machine, behaviour with real models is
-unverified.
+with the workstation's installation record. Read the WARN lines: "oversized prompt"
+means the server shortens prompts silently, "token estimate" below 1.0 means the
+workbench under-counts for this model and the context window should be set generously.
+
+The script has been run on Linux against Ollama 0.40.25 serving toy models with random
+weights, never with a real model and never on Windows. Until it has passed on the target
+machine with the models you will use, behaviour with real models is unverified.
 
 `python scripts\verify_bundle.py` can be run again at any time to confirm that the
 installed program files still match `SHA256SUMS.txt`.

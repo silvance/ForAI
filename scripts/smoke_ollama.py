@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import math
 import sys
@@ -61,6 +62,27 @@ def grounded_messages() -> tuple[list[dict[str, str]], dict[str, str]]:
              {"role": "user", "content": prompts.user_prompt(
                  "What is the gate code?", passages, nonce, "2 passage(s) of 2.")}],
             dict(PASSAGES))
+
+
+# Text of the kinds found in records, to compare the workbench's token estimate with the
+# model's own count. Fictional.
+ESTIMATE_SAMPLES = {
+    "prose": "Are we still moving the blue pallets tonight? The harbour warehouse keeps them "
+             "near gate four until the truck arrives. " * 6,
+    "timestamps and identifiers": "\n".join(
+        f"2025-03-{d:02d} 08:{d:02d}:{d * 7 % 60:02d}+01:00,MSG-{d:05d},+1-555-01{d:02d}"
+        for d in range(1, 29)),
+    "hexadecimal": "\n".join(f"{(d * 2654435761) % 2**64:016x}{(d * 40503) % 2**64:016x}"
+                             for d in range(1, 21)),
+    "structured": '{"id":10432,"from":"idris.kalu@example.org","lat":51.50735,"ok":true}' * 8,
+    "Japanese": "監査の資料は金曜日までに送ります。倉庫の鍵は四番ゲートの近くにあります。" * 10,
+    "Korean": "창고 열쇠는 네 번째 게이트 근처에 있습니다. 서류는 금요일까지 보내겠습니다. " * 8,
+    "Arabic": "المستودع عند البوابة الرابعة يغلق عند منتصف الليل. " * 10,
+    "Cyrillic": "Склад у четвёртых ворот закрывается в полночь, документы привезут в пятницу. " * 8,
+    "emoji": "ok 👍🏽 see you 🚚📦 tonight 😀😅 " * 20,
+    "paths and addresses": "https://files.example.org/a/b/index.php?id=1234&session=9f8e7d6c5b4a\n"
+                           "C:\\Users\\mvoss\\AppData\\Local\\Temp\\{3F2504E0-4F89-11D3}\\setup.exe\n" * 8,
+}
 
 
 async def stream_chat(provider: Any, model: str, messages: list[dict[str, str]], options: ChatOptions,
@@ -180,12 +202,62 @@ def main() -> int:
                 record("structured output", "FAIL", exc.message)
                 failed = True
 
+            # A prompt that does not fit the context window. The workbench asks the server
+            # to refuse it; a server that shortens it instead has silently left out
+            # records the examiner believes the model was given.
+            filler = "The archive ledger lists crate 7 beside crate 8 on the lower shelf. "
+            oversized = [{"role": "user", "content": filler * (args.num_ctx // 4)}]
+            small = dataclasses.replace(options, max_output_tokens=8)
+            try:
+                got = provider.chat(info.name, oversized, small)
+                seen = got.stats.get("prompt_eval_count")
+                record("oversized prompt", "FAIL" if provider.refuses_oversized_input else "WARN",
+                       f"a prompt of roughly {len(oversized[0]['content']) // 4} tokens was accepted "
+                       f"with a context window of {args.num_ctx}; the endpoint reported "
+                       f"{seen} prompt tokens. It SHORTENS prompts silently: keep the context "
+                       "window generous and treat the workbench's own budget as the only guard")
+                failed |= provider.refuses_oversized_input
+            except InferenceError as exc:
+                record("oversized prompt", "PASS" if exc.kind == "context_length" else "WARN",
+                       f"refused ({exc.kind}): {exc.message[:160]}")
+
+            # The workbench budgets the context with an estimate that must not be lower
+            # than what this model's tokenizer produces.
+            worst = None
+            try:  # what the chat template adds to any message
+                overhead = provider.chat(info.name, [{"role": "user", "content": "x"}],
+                                         small).stats.get("prompt_eval_count")
+            except InferenceError:
+                overhead = None
+            overhead = max(overhead - 2, 0) if isinstance(overhead, int) else 0
+            for label, sample in ESTIMATE_SAMPLES.items():
+                try:
+                    counted = provider.chat(info.name, [{"role": "user", "content": sample}],
+                                            small).stats.get("prompt_eval_count")
+                except InferenceError as exc:
+                    record("token estimate", "WARN", f"{label}: {exc.kind}: {exc.message[:120]}")
+                    continue
+                if not isinstance(counted, int) or counted <= 0:
+                    record("token estimate", "WARN", "the endpoint reports no prompt token count")
+                    break
+                counted = max(counted - overhead, 1)
+                ratio = prompts.estimate_tokens(sample) / counted
+                if worst is None or ratio < worst[1]:
+                    worst = (label, ratio, counted)
+            if worst is not None:
+                verdict = "PASS" if worst[1] >= 1.0 else "WARN"
+                advice = "" if verdict == "PASS" else (
+                    ": for this model the estimate is NOT an upper limit; use a larger context "
+                    "window than the defaults suggest")
+                record("token estimate", verdict, f"lowest estimate/actual ratio {worst[1]:.2f} "
+                                                  f"({worst[0]}, {worst[2]} tokens)" + advice)
+
             # Cancellation: close a long answer early, then see how soon the model answers
             # something else. If the server were still writing the long answer, the short
             # one would have to wait for it. This is evidence, not proof: confirm in
             # `ollama ps` or a GPU monitor.
             short = [{"role": "user", "content": "Reply with the single word: ready"}]
-            brief = options.model_copy(update={"max_output_tokens": 8})
+            brief = dataclasses.replace(options, max_output_tokens=8)
             baseline = asyncio.run(stream_chat(provider, info.name, short, brief))["total_s"]
             long_prompt = [{"role": "user", "content": "Count from 1 to 400, one number per line."}]
             cut = asyncio.run(stream_chat(provider, info.name, long_prompt, options, stop_after=5))
@@ -211,6 +283,18 @@ def main() -> int:
             info = provider.model_info(args.embedding_model)
             texts = ["Gate code is 4471#.", "監査の資料は金曜日までに送ります。", "Gate code is 4471#."]
             vectors = provider.embed(info.name, texts)
+            long_input = "The archive ledger lists crate 7 beside crate 8 on the lower shelf. " * 2000
+            try:
+                provider.embed(info.name, [long_input], truncate=False)
+                record("oversized embedding input", "WARN" if provider.refuses_oversized_input else "INFO",
+                       "an input of about 30 000 tokens was accepted although the endpoint was "
+                       "asked not to shorten inputs: either the model accepts that much, or the "
+                       "endpoint shortens without saying so and the workbench cannot count "
+                       "shortened passages")
+            except InferenceError as exc:
+                record("oversized embedding input", "PASS" if exc.kind == "context_length" else "WARN",
+                       f"refused ({exc.kind}): {exc.message[:160]}; the workbench then embeds the "
+                       "beginning of such a passage and counts it")
             norms = [math.sqrt(sum(v * v for v in vec)) for vec in vectors]
             same = max(abs(a - b) for a, b in zip(vectors[0], vectors[2], strict=True))
             ok = len(vectors) == 3 and len({len(v) for v in vectors}) == 1

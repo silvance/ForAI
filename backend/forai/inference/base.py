@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass, field
@@ -87,11 +88,20 @@ REMOTE_REFUSAL = ("model {name!r} is served from a remote host (cloud). Remote m
                   "permitted; case data must not leave the local environment.")
 
 
+# "request (6009 tokens) exceeds the available context size (1024 tokens)", "the input
+# length exceeds the context length", "the prompt is longer than the context length ..."
+# (Ollama 0.40); "maximum context length is N tokens" (OpenAI-style servers).
+_CONTEXT_RE = re.compile(r"(exceeds?|longer than|larger than|maximum)[^.]{0,60}context (size|length|window)"
+                         r"|context (size|length|window)[^.]{0,40}exceeded|too many tokens")
+
+
 def classify_error_text(text: str, status: int | None) -> str:
     lowered = text.lower()
     if "memory" in lowered or "out of vram" in lowered or "cuda" in lowered and "alloc" in lowered:
         return "out_of_memory"
-    if status == 404 or "not found" in lowered and "model" in lowered:
+    if _CONTEXT_RE.search(lowered):
+        return "context_length"
+    if "model" in lowered and (status == 404 or "not found" in lowered):
         return "model_not_found"
     return "http"
 
@@ -106,6 +116,10 @@ def map_transport_error(exc: Exception) -> InferenceError:
 
 class InferenceProvider(ABC):
     kind: str
+
+    # Whether the endpoint can be told to refuse an input that does not fit the model's
+    # context instead of shortening it silently.
+    refuses_oversized_input = False
 
     def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = ""):
         self.base_url = base_url.rstrip("/")
@@ -152,7 +166,10 @@ class InferenceProvider(ABC):
         """Non-streaming chat; returns the whole reply as one chunk with stats."""
 
     @abstractmethod
-    def embed(self, model: str, texts: list[str]) -> list[list[float]]: ...
+    def embed(self, model: str, texts: list[str], *, truncate: bool = True) -> list[list[float]]:
+        """One vector per text. With ``truncate=False`` an input longer than the model
+        accepts must fail with kind ``context_length`` - where the endpoint can do that
+        (``refuses_oversized_input``); otherwise the argument has no effect."""
 
     def chat_json(self, model: str, messages: list[dict[str, str]], schema: type[T],
                   options: ChatOptions, retries: int = 1) -> T:

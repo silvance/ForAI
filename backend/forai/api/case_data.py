@@ -489,9 +489,16 @@ def index_status(case: CaseRef = Depends(get_case),
                 active = dict(row) if row else None
         else:
             detail = "no embedding model is selected"
+        shortened = 0 if active is None else conn.execute(
+            "SELECT COUNT(*) FROM vector_truncations WHERE index_id = ?", (active["id"],)).fetchone()[0]
     return {"total_chunks": total, "embedding_model": settings.embedding_model,
             "active_index": active, "indexes": indexes, "detail": detail,
-            "embedded_chunks": active["row_count"] if active else 0}
+            "embedded_chunks": active["row_count"] if active else 0,
+            # Passages longer than the embedding model accepts, embedded from their
+            # beginning only. Known only where the endpoint can be told to refuse
+            # over-long input instead of shortening it.
+            "shortened_chunks": shortened,
+            "shortening_reported": active is not None and active["provider"] == "ollama"}
 
 
 @router.post("/index/embed", status_code=202)
