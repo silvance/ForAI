@@ -96,7 +96,37 @@ def summary_reply(messages: list[dict[str, Any]]) -> str:
                        "topics": [{"topic": "scripted topic", "labels": labels[:3]}]})
 
 
+_URGENT = re.compile(r"\b(?:delete|gate code|pallets?)\b[^.\n]*", re.IGNORECASE)
+
+
+def triage_reply(messages: list[dict[str, Any]]) -> str:
+    """Scripted stand-in for the triage task: "high" with a quotation where a record's text
+    has one of a few fixed words, otherwise "low"; the third record of a request gets a
+    quotation that is not in it, and the last record of a full request is left out. It
+    reads nothing of the criterion - a demonstration of how ratings and their checks are
+    shown, not a rating."""
+    found = _RECORD.findall(messages[-1]["content"])
+    records = []
+    for index, (_, label, inner) in enumerate(found):
+        body = " ".join(line[2:] for line in inner.split("\n")[2:])
+        hit = _URGENT.search(body)
+        if len(found) >= 8 and index == len(found) - 1:
+            continue
+        if index == 2:
+            records.append({"label": label, "priority": "medium", "reason": "Scripted: may be related.",
+                            "quote": "words the record does not contain"})
+        elif hit:
+            records.append({"label": label, "priority": "high", "quote": hit.group(0).strip(),
+                            "reason": "Scripted: the record contains one of the demonstration words."})
+        else:
+            records.append({"label": label, "priority": "low", "reason": "Scripted: none of the "
+                            "demonstration words.", "quote": ""})
+    return json.dumps({"records": records})
+
+
 def default_reply(messages: list[dict[str, Any]]) -> str:
+    if "prioritising step" in messages[0]["content"]:
+        return triage_reply(messages)
     if "extraction step" in messages[0]["content"] and "names of people" in messages[0]["content"]:
         return names_reply(messages)
     if "summarising step" in messages[0]["content"]:

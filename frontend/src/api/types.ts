@@ -978,3 +978,97 @@ export interface CommMessagePage {
   next_position: number | null;
   body_field: string;
 }
+
+// ---- Triage -----------------------------------------------------------------------------
+
+export type TriagePriority = "high" | "medium" | "low" | "not_assessed";
+export type TriageDecision = "relevant" | "not_relevant" | "follow_up" | "undecided";
+
+export interface TriageCounts {
+  in_scope: number;
+  high: number;
+  medium: number;
+  low: number;
+  not_assessed: number;
+  in_part: number;
+  quote_not_found: number;
+  flagged: number;
+  undecided: number;
+  relevant: number;
+  not_relevant: number;
+  follow_up: number;
+  earlier_wording: number;
+}
+
+export interface TriageCriterion {
+  item_uuid: string;
+  version: number;
+  status: "active" | "removed";
+  name: string;
+  description: string;
+  wording_sha256: string;
+  reason: string;
+  created_at: string;
+  created_by_name: string;
+  counts?: TriageCounts;
+}
+
+export interface TriageItem {
+  artifact_id: number;
+  artifact_type: string;
+  title: string | null;
+  ts_utc: string | null;
+  ts_status: TsStatus;
+  dataset: string;
+  withdrawn: boolean;
+  duplicate_of: number | null;
+  snippet: string;
+  snippet_truncated: boolean;
+  injection_flags: string[];
+  priority: TriagePriority;
+  listed_first_because_flagged: boolean;
+  reason: string;
+  quote: string;
+  quote_status: "found" | "not_found" | "none";
+  ai_run_id: number | null;
+  in_part: boolean;
+  decision: TriageDecision;
+  decision_note: string;
+  decision_version: number;
+  decision_by: string;
+  decision_at: string | null;
+  decision_criteria_version: number | null;
+}
+
+export interface TriageQueue {
+  criterion: TriageCriterion;
+  items: TriageItem[];
+  total: number;
+  next_offset: number | null;
+  counts: TriageCounts;
+  coverage_statement: string;
+  order: string;
+}
+
+export interface TriageDecisionVersion {
+  version: number;
+  decision: TriageDecision;
+  note: string;
+  criteria_version: number;
+  created_at: string;
+  created_by_name: string;
+}
+
+export interface TriageRecord {
+  criterion: TriageCriterion;
+  item: TriageItem;
+  earlier_ratings: {
+    priority: "high" | "medium" | "low";
+    reason: string;
+    quote: string;
+    quote_status: string;
+    ai_run_id: number;
+    criteria_version: number | null;
+  }[];
+  decisions: TriageDecisionVersion[];
+}

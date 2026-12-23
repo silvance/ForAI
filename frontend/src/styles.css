@@ -1640,3 +1640,78 @@ button.ent-group {
   flex: 1;
   min-width: 200px;
 }
+
+/* ---- Triage ---- */
+.tri-criteria {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+}
+.tri-criterion {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tri-criterion > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tri-criterion:hover {
+  background: var(--surface-3);
+}
+.tri-criterion.selected {
+  border-left-color: var(--accent);
+  background: var(--accent-bg);
+  font-weight: 600;
+}
+.tri-criterion .count {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.tri-removed {
+  padding: 2px 10px 8px;
+}
+.tri-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
+.tri-box {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tri-model {
+  border-left: 3px solid var(--ai);
+}
+.tri-reason {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tri-quote {
+  overflow-wrap: anywhere;
+}
+.tri-flag {
+  color: var(--unsupported);
+}
+.badge.ai.tri-low {
+  background: none;
+}
+.badge.ai.tri-high {
+  font-weight: 700;
+}

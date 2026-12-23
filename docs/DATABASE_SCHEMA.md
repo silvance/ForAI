@@ -80,15 +80,23 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `comm_threads` | one row per conversation: dataset, `basis` (`thread_field` or `participants`), key and label | derived, **not** protected |
 | `comm_messages` | which record is a message of which conversation (or of none), its sender, whether an attachment is noted | derived, **not** protected: deleted and rebuilt when the profile or the deriver version changes |
 | `comm_message_participants`, `comm_thread_participants` | sender and recipients of each message; participants of each conversation | derived, **not** protected |
+| `triage_criteria` | the examiner's description of what they are looking for: one row per **version** (`status` active or removed, name, description, `wording_sha256` of the description alone, reason, content hash) | append-only (triggers) |
+| `triage_assessments` | a model's rating of one record under one wording of one criterion: priority (`high`, `medium`, `low`), reason, quotation and whether it stands in the record (`found`, `not_found`, `none`), how much of the record the model was given, and the AI run it came from. One row per (criterion, wording, record) | append-only (triggers) |
+| `triage_decisions` | the examiner's decision on one record under one criterion: one row per **version** (`relevant`, `not_relevant`, `follow_up`, `undecided`), note, the criterion version it was made under, content hash | append-only (triggers) |
 | `audit_log` | hash-chained case audit log | append-only (triggers) |
 
-`annotations_current`, `identity_groups_current` and `comm_profiles_current` are views:
-the highest version of every item.
+`annotations_current`, `identity_groups_current`, `comm_profiles_current`,
+`triage_criteria_current` and `triage_decisions_current` are views: the highest version of
+every item.
 
 Schema 7 (migration `0007_communications.sql`) added the `comm_*` tables. A model's
 summary of a conversation has no table: it is an `ai_runs` row of kind
 `conversation_summary` whose retrieval record names the dataset, the basis and the
 thread key.
+
+Schema 8 (migration `0008_triage.sql`) added the three `triage_*` tables. A record without
+a row in `triage_assessments` for the current wording is "not assessed"; there is no row
+that says so, and nothing is ever written to mark a record as excluded.
 
 ### `annotations`
 
@@ -157,6 +165,12 @@ stored carry a hash of what was stored, and verification recomputes it from the 
   its `identity.saved` entry, and that no version of a group is missing;
 * every `comm_profiles` row against its own `content_sha256` and against the hash in its
   `comms.profile.saved` entry, and that no version of a profile is missing;
+* every `triage_criteria` and `triage_decisions` row against its own `content_sha256` and
+  against the hash in its `triage.criteria.saved` / `triage.decision.saved` entry, and
+  that no version is missing;
+* every `triage_assessments` row against the rating recorded in the validation record of
+  the AI run it names, and every rating recorded in a run against the table: a changed,
+  added or missing rating is reported (the run itself is covered by the first item);
 * the schema (tables, indexes, triggers) against the one this software creates for the
   database's version.
 

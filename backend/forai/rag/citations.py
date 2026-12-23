@@ -163,6 +163,13 @@ def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def stands_in(quote: str, text: str) -> bool:
+    """Whether ``quote`` stands in ``text``, ignoring letter case, spacing and the kind of
+    quotation mark - the same comparison as for quotations in answers."""
+    needle = _normalise(quote)
+    return bool(needle) and needle in _normalise(text)
+
+
 def check_quotes(text: str, cited: dict[str, str]) -> dict[str, Any]:
     """Quotations in ``text`` against the texts it cites (``label -> text``): which of those
     long enough to check are found in none of them, and how many were too short to check."""

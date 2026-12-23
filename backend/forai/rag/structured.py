@@ -64,9 +64,11 @@ def model_context(store: CaseStore) -> ModelContext:
     return ModelContext(provider, endpoint.url, model, options, warnings)
 
 
-def record_budget(ctx: ModelContext, task: tasks.Task) -> int:
+def record_budget(ctx: ModelContext, task: tasks.Task, values: dict[str, str] | None = None) -> int:
     """Tokens left for records once the task's own text and the reply are set aside."""
-    base = prompts.estimate_tokens(tasks.system_prompt(task, _ESTIMATE_NONCE, 99), english=True) \
+    system = tasks.system_prompt(task, _ESTIMATE_NONCE, 99, values)
+    # The task's wording is English; what an examiner typed into it may be anything.
+    base = prompts.estimate_tokens(system, english=not values) \
         + prompts.estimate_tokens(task.closing, english=True)
     available = ctx.options.num_ctx - ctx.options.max_output_tokens - base - _MARGIN
     if available < MIN_RECORD_TOKENS:
@@ -106,10 +108,11 @@ class Outcome:
     unusable: str = ""        # why the reply could not be used, when it could not
 
 
-def ask(ctx: ModelContext, task: tasks.Task, batch: list[Record], schema: type[BaseModel]) -> Outcome:
+def ask(ctx: ModelContext, task: tasks.Task, batch: list[Record], schema: type[BaseModel],
+        values: dict[str, str] | None = None) -> Outcome:
     nonce = guard.new_nonce()
     messages = [
-        {"role": "system", "content": tasks.system_prompt(task, nonce, len(batch))},
+        {"role": "system", "content": tasks.system_prompt(task, nonce, len(batch), values)},
         {"role": "user", "content": tasks.user_prompt(
             task, [(r.label, r.header, r.text) for r in batch], nonce)},
     ]

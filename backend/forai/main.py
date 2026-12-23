@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from forai import __version__
-from forai.api import ai, annotations, case_data, cases, comms, entities, system, timeline
+from forai.api import ai, annotations, case_data, cases, comms, entities, system, timeline, triage
 from forai.api.deps import AppState
 from forai.cases import CaseStore
 from forai.comms.derive import run_derivation
@@ -30,6 +30,7 @@ from forai.instance import InstanceLock
 from forai.jobs import JobManager
 from forai.search.embedding import run_embedding
 from forai.security import RequestGuard
+from forai.triage.assess import run_assessment
 
 log = logging.getLogger("forai")
 
@@ -45,6 +46,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     jobs.register("entity_names", run_name_suggestion)
     jobs.register("comms", run_derivation)
     jobs.register("comm_summary", run_summary)
+    jobs.register("triage", run_assessment)
     lock = InstanceLock(config.data_dir / "forai.lock")
 
     @asynccontextmanager
@@ -105,7 +107,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return error(exc.status_code, "http_error", str(exc.detail))
 
-    for module in (system, cases, case_data, ai, annotations, timeline, entities, comms):
+    for module in (system, cases, case_data, ai, annotations, timeline, entities, comms, triage):
         app.include_router(module.router)
 
     dist = config.frontend_dist

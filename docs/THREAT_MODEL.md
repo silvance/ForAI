@@ -98,6 +98,19 @@ Controls
   are length-limited, free of control characters and used only as keys into the stored
   record - never in SQL text.
 
+Triage adds a target of its own: a record that asks to be rated low so that it is read
+last, or never. Controls: record text reaches the model fenced, neutralised and
+line-marked like everywhere else, and the task tells the model that such a record is data
+and to rate it high; independently of what the model then does, a record in which the
+heuristics find instruction-like text is listed at the top of the queue, marked, with the
+statement that its rating cannot be relied on. The examiner's description of the
+criterion is neutralised and placed between nonce-marked lines; it cannot contain a
+working control token or close its own block. Residual risk: the listing rule depends on
+the same heuristics as the warning flag; a record that argues in ordinary prose that it
+is unimportant is not flagged, and a model may then rate it low. Nothing is hidden by
+that - the record stays in the queue - but an examiner who reads only the top of a queue
+will not reach it.
+
 Residual risk: a model can still be persuaded to produce a wrong or slanted summary. The
 heuristic detector is an aid, not a boundary, and will miss paraphrased or non-English
 injections. Breaking control tokens covers a list of shapes, and the list was already
@@ -253,6 +266,12 @@ Controls
   does not show that the string is a name. Identifiers are never merged by the software:
   an identity group exists only when the examiner makes one, and says that it is the
   examiner's statement.
+
+* Triage: a model's rating only orders a list. The queue contains every record in scope
+  whatever its rating; "not assessed" is shown as such and ranked above "low"; the
+  coverage statement counts what was not rated; "low" is explained wherever it is shown
+  as "the model found nothing", not as "irrelevant". The examiner's decision is a
+  separate record that no rating sets or changes.
 
 Residual risk: the refusal relies on request fields that are not in the published
 parameter list of `/api/chat` (observed to work on Ollama 0.40.25), and an

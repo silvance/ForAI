@@ -15,6 +15,7 @@ import { EntitiesPage } from "./pages/EntitiesPage";
 import { EvidencePage } from "./pages/EvidencePage";
 import { NotesPage } from "./pages/NotesPage";
 import { TimelinePage } from "./pages/TimelinePage";
+import { TriagePage } from "./pages/TriagePage";
 import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { useApp } from "./state/app";
@@ -27,13 +28,14 @@ const NAV = [
   { path: "/timeline", label: "Timeline", icon: "clock", key: "g i" },
   { path: "/entities", label: "Entities", icon: "user", key: "g y" },
   { path: "/communications", label: "Communications", icon: "comms", key: "g m" },
+  { path: "/triage", label: "Triage", icon: "triage", key: "g r" },
   { path: "/analysis", label: "AI Analysis", icon: "analysis", key: "g a" },
   { path: "/notes", label: "Notes", icon: "note", key: "g n" },
   { path: "/audit", label: "Audit Log", icon: "audit", key: "g l" },
   { path: "/settings", label: "Settings", icon: "settings", key: "g t" },
 ];
 
-const CASE_BOUND = new Set(["/evidence", "/search", "/timeline", "/entities", "/communications", "/analysis", "/notes", "/audit"]);
+const CASE_BOUND = new Set(["/evidence", "/search", "/timeline", "/entities", "/communications", "/triage", "/analysis", "/notes", "/audit"]);
 
 function NoCase() {
   return (
@@ -261,6 +263,9 @@ export function App() {
         break;
       case "/communications":
         page = <CommunicationsPage key={uuid} caseUuid={uuid} params={route.params} />;
+        break;
+      case "/triage":
+        page = <TriagePage key={uuid} caseUuid={uuid} params={route.params} />;
         break;
       case "/notes":
         page = <NotesPage key={uuid} caseUuid={uuid} params={route.params} />;

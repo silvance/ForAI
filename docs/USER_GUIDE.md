@@ -413,7 +413,70 @@ review*, with:
 supports the statement.** Read the messages. Record your decision with *Confirm*, *Needs
 follow-up* or *Reject*; a longer conversation is summarised in stretches, each its own run.
 
-## 13. Audit log
+## 13. Triage
+
+Triage answers one question: *in which order should I read these records?* It does not
+answer whether a record matters, and it takes nothing away. Open it with **Triage** in the
+navigation or `g` then `r`.
+
+### Criteria
+
+A criterion is your own description of what you are looking for - for example "records
+about moving goods outside working hours, or about hiding that it was done; include
+records that speak against it". **New…** creates one. The description is given to the
+model word for word, so write it as you would brief a colleague, and say explicitly that
+records pointing the other way matter too.
+
+A criterion can be changed or removed (with a reason); every version is kept. **Ratings
+belong to a wording**: when you change the description, the ratings made under the old
+one are no longer used for the order. They stay on record, and each record shows them as
+"under an earlier wording". Changing only the name keeps the ratings.
+
+### Ratings by a model
+
+**Ask the model to rate…** gives the configured local model your description and the
+records in scope that have no rating yet, a few at a time in order of record number, up
+to the number you set. For each record it returns *high*, *medium* or *low*, a reason and
+the words of the record the reason rests on. Every request is an AI run you can open from
+the record (*AI run #…*) with the complete prompt and reply.
+
+What the workbench does with the reply:
+
+* a rating is kept only for a record that was actually in that request;
+* a quotation is shown only if those words stand in the record. If the model quoted
+  something else, the record says so and the words are not shown;
+* a record the model did not answer for stays **Not assessed**. That is not a rating,
+  and it is not "low";
+* of a long record the model is given the first 6,000 characters; the record then says it
+  was rated from its beginning only.
+
+### The queue
+
+The middle pane lists **every record in scope**, whether a model has rated it or not, in
+this order: records that contain instruction-like text (the same warning as in the record
+view) first, whatever a model said about them; then high, medium, not assessed, low; by
+record number within each. The note above the list says how many records a model has
+rated under the current wording and how many it has not.
+
+* **Low means the model found nothing.** It does not mean the record is irrelevant. A
+  model can miss what matters and can rate nearly everything the same (see
+  `docs/KNOWN_LIMITATIONS.md` for what a small real model did).
+* No record leaves the queue, search, browsing or the timeline because of a rating or a
+  decision. The filters on the left (*Rating by a model*, *Your decision*, and the usual
+  scope) only choose what the list shows.
+
+### Your decision
+
+In the record pane, under the model's rating, you record your own decision: **Relevant**,
+**Needs follow-up** or **Not relevant**, with a note. A decision needs no rating and is
+not changed by one. Each change is a new version; earlier ones are listed with who made
+them and when, and under which version of the criterion. **Withdraw** returns the record
+to "no decision".
+
+A decision applies to one criterion. It is not a finding: to state something about the
+case, write a note or a finding from the record (§9).
+
+## 14. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -434,12 +497,12 @@ passage list to see it as imported.
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 14. Keyboard shortcuts
+## 15. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `i` `y` `m` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, AI Analysis, Notes, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, AI Analysis, Notes, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -447,7 +510,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 15. If something goes wrong
+## 16. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

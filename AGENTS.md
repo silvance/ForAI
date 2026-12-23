@@ -42,7 +42,8 @@ the tests pass.
 9. **Everything that matters is audited.** State changes and every AI run go through
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
    `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources`, `ai_run_reviews`,
-   `annotations`, `annotation_links`, `identity_groups` and `comm_profiles` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   `annotations`, `annotation_links`, `identity_groups`, `comm_profiles`, `triage_criteria`,
+   `triage_assessments` and `triage_decisions` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
    list it under `covers` / `does_not_cover` there.
@@ -72,6 +73,8 @@ backend/forai/
                             (recorded runs), the examiner's identity groups (versions)
   comms/                    conversation profiles (the examiner's, versions), conversations
                             built from them (derived), summaries by a model (recorded runs)
+  triage/                   criteria and decisions (the examiner's, versions), ratings by a
+                            model (append-only, each tied to its recorded run), the queue
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic
@@ -143,6 +146,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   conversations built from the same records and profile would change.
 * What a field of a source *means* (sender, thread identifier) is never guessed and
   applied: it is the examiner's saved statement, and a suggestion is shown as one.
+* A model's rating only orders a list. No query may leave a record out because of a
+  rating or because it has none; "not assessed" is never shown or counted as a rating;
+  records with instruction-like text are listed first whatever a model said
+  (`forai/triage/service.py`).
 * Importer output must be deterministic; bump the importer's `version` when output for
   the same input would change. See `docs/IMPORTER_DEVELOPMENT.md`.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.

@@ -62,6 +62,30 @@ versioning once a first release is tagged.
   server-issued labels, unknown labels are dropped, statements without a reference and
   quotations not found in the cited messages are marked; reviewed like any AI run. New
   page **Communications** (`g m`), endpoints under `comms/`.
+* **Triage** (case schema 8). *Criteria*: the examiner's own description of what they are
+  looking for, stored as append-only versions with a content hash in the audit log and
+  covered by case verification. *Ratings by a model*: a batch job in which each request
+  is a recorded AI run of kind `triage`; the model is given the description word for
+  word and a few records under server-issued labels and returns, for each, high, medium
+  or low, a reason and a quotation. The server keeps a rating only for a label it issued,
+  drops repeated labels and unknown priorities, and keeps a quotation only if it stands
+  in the record. Ratings are append-only rows tied to the run and to the wording they
+  were made under; verification compares every one with the run it came from. A record
+  the model does not answer for stays *not assessed*, which is not a rating. *Queue*:
+  every record in scope, always - records containing instruction-like text first
+  whatever their rating, then high, medium, not assessed, low - with a statement of how
+  many a model has rated and how many it has not. A rating removes nothing from any
+  view. *Decisions*: the examiner's own (relevant, needs follow-up, not relevant), kept
+  as versions with their history, independent of any rating. Rewording a criterion
+  starts its ratings again; the earlier ones stay on record and are shown as such. New
+  page **Triage** (`g r`), endpoints under `triage/`.
+* **The checks run on Windows.** A GitHub Actions workflow (`.github/workflows/tests.yml`)
+  runs the backend suite on Windows and Linux, the frontend checks on Windows, and
+  `.github/scripts/windows-install-check.ps1`, which builds the offline bundle into a
+  folder with a space in its name, installs it with `install-offline.bat`, starts it
+  with `start-forai.ps1` and `start-forai.bat`, checks that a second copy on the same
+  data directory is refused, and runs the demonstration to a verified case. See
+  `docs/KNOWN_LIMITATIONS.md` for what that does and does not show.
 * Synthetic data: `sms.csv`, text messages without a thread identifier - numbers as
   participants in two spellings, a message to two recipients, one without a time, a
   draft with neither sender nor recipient, and an instruction addressed to a
@@ -83,6 +107,12 @@ versioning once a first release is tagged.
 * `forai/rag/citations.py::check_quotes` is public: the verbatim check of quotations
   against cited records, used by answers and by conversation summaries.
 * The navigation column is slightly wider (190 px) to fit the new entry.
+* A model task can take values of the examiner's own (`forai/rag/tasks.py::system_prompt`
+  and `forai/rag/structured.py::ask` accept `values`). They pass through
+  `guard.neutralise` like everything else that enters a prompt, and are counted in the
+  prompt budget.
+* `forai/rag/citations.py::stands_in`: whether a quotation stands in a text, with the same
+  normalisation as the citation check.
 
 ### 0.1.0 — Phase 1: core workbench
 

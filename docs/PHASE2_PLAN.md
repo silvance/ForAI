@@ -46,7 +46,10 @@ how to meet them.
 | 5 | Triage | `triage`, `api/triage`, Triage page | examiner-defined criteria, structured model output per record, review queue, overrides, nothing excluded |
 | 6 | Translation | `translation/`, `api/translation`, in the record view and a queue | script and language detection, provider interface, single and batch translation, corrections with history, bilingual export |
 
-Status: packages 1, 2, 3 and 4 are done. Package 4 added decisions D-18 to D-20; what a
+Status: packages 1 to 5 are done; package 6 is not started. Package 5 added decisions D-21
+to D-23: ratings are stored records of a run and verified against it, the queue ranks and
+never filters, and ratings belong to a wording. A second rating of the same record under
+the same wording was deliberately left out. Package 4 added decisions D-18 to D-20; what a
 "participant" is was deliberately left at "the value as written" (no use of identity
 groups), which is recorded as a limitation.
 

@@ -18,6 +18,8 @@ from forai import annotations, audit
 from forai.comms import profiles as comm_profiles
 from forai.db.core import SchemaError, reference_fingerprint, schema_fingerprint
 from forai.entities import identities
+from forai.triage import assess as triage_assess
+from forai.triage import criteria as triage_criteria
 from forai.util import canonical_json
 
 _BATCH = 500
@@ -98,12 +100,15 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     annotation_hashes: dict[tuple[str, int], str] = {}
     identity_hashes: dict[tuple[str, int], str] = {}
     profile_hashes: dict[tuple[str, int], str] = {}
+    criteria_hashes: dict[tuple[str, int], str] = {}
+    decision_hashes: dict[tuple[str, int, int], str] = {}
     reviews: dict[str, list[list[str]]] = {}
     for entry in conn.execute(
             "SELECT seq, action, object_id, payload_json FROM audit_log WHERE action IN"
             " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
             "  'dataset.withdrawn','dataset.restored','source.registered','ai.run.reviewed',"
-            "  'annotation.saved','identity.saved','comms.profile.saved')"
+            "  'annotation.saved','identity.saved','comms.profile.saved',"
+            "  'triage.criteria.saved','triage.decision.saved')"
             " AND seq <= ? ORDER BY seq", (result["head_seq"],)):
         payload = _payload(entry)
         action = entry["action"]
@@ -123,6 +128,14 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             if isinstance(payload.get("version"), int):
                 profile_hashes[(str(payload.get("dataset_id")), payload["version"])] = str(
                     payload.get("content_sha256"))
+        elif action == "triage.criteria.saved":
+            if isinstance(payload.get("version"), int):
+                criteria_hashes[(str(payload.get("item_uuid")), payload["version"])] = str(
+                    payload.get("content_sha256"))
+        elif action == "triage.decision.saved":
+            if isinstance(payload.get("version"), int) and isinstance(payload.get("artifact_id"), int):
+                decision_hashes[(str(payload.get("criteria_uuid")), payload["artifact_id"],
+                                 payload["version"])] = str(payload.get("content_sha256"))
         else:
             reviews.setdefault(entry["object_id"], []).append(
                 [str(payload.get("status")), str(payload.get("note"))])
@@ -197,9 +210,20 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     for found in profile_problems:
         problem(**found)
 
+    # 7. Triage: the examiner's criteria and decisions against the log, and every rating
+    # by a model against the AI run it came from (checked above against its own hash).
+    triage_problems, criteria_checked, decisions_checked = triage_criteria.verify(
+        conn, criteria_hashes, decision_hashes)
+    rating_problems, ratings_checked = triage_assess.verify(conn)
+    for found in (*triage_problems, *rating_problems):
+        problem(**found)
+
     result.update({
         "ok": not problems,
         "conversation_profiles_checked": profiles_checked,
+        "triage_criteria_checked": criteria_checked,
+        "triage_decisions_checked": decisions_checked,
+        "triage_ratings_checked": ratings_checked,
         "annotations_checked": annotations_checked,
         "identity_groups_checked": identities_checked,
         "datasets_checked": datasets_checked,
@@ -211,8 +235,10 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "every stored record, its normalised timestamps and passage boundaries against the "
             "content hash logged when its import finished",
             "source file hashes, dataset withdrawals and review decisions against their log entries",
-            "every version of every bookmark, note, finding, identity group and conversation "
-            "profile against the content hash logged when it was written",
+            "every version of every bookmark, note, finding, identity group, conversation "
+            "profile, triage criterion and triage decision against the content hash logged when it "
+            "was written",
+            "every triage rating by a model against the AI run it came from",
             "the database structure, including the triggers that refuse changes",
         ],
         "does_not_cover": [

@@ -91,6 +91,15 @@ def seed(base: str, fake_url: str, data: Path) -> None:
             "expected_version": 0, "sender_field": "Sender", "recipients_field": "Recipients",
             "recipients_separator": ";", "body_field": "Text"}))
         wait(c, case)
+        # A triage criterion, and the scripted model's "ratings" of the first records.
+        criterion = ok(c.post(f"/api/cases/{case}/triage/criteria", json={
+            "name": "Goods moved at night",
+            "description": "Records about moving goods outside working hours, about access to the "
+                           "warehouse at night, or about hiding that either was done. Include "
+                           "records that speak against it."}))["item"]
+        ok(c.post(f"/api/cases/{case}/triage/criteria/{criterion['item_uuid']}/assess",
+                  json={"max_records": 40}))
+        wait(c, case)
 
 
 def wait(c: httpx.Client, case: str) -> None:

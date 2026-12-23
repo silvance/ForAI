@@ -53,13 +53,16 @@ not make findings.
 Phase 2 is under way. Built so far: the examiner's notes, bookmarks and findings
 (append-only versions, quotations checked against the record); a timeline of every
 mapped timestamp value across sources, with what could not be placed listed rather than
-positioned; and entities - identifiers found in record text by fixed patterns, names
+positioned; entities - identifiers found in record text by fixed patterns, names
 suggested by a local model and marked as such, and identity groups that only the
-examiner makes; and communications - datasets read as conversations under a profile the
+examiner makes; communications - datasets read as conversations under a profile the
 examiner states, messages in order of time, and summaries by a local model that say
-which messages they were given and rest on.
+which messages they were given and rest on; and triage - a local model's suggestion, under
+a criterion the examiner writes, of the order in which to read records, in a queue that
+always holds every record and says how many were rated, beside the examiner's own
+decisions.
 
-Not built yet: triage, translation, reports, image
+Not built yet: translation, reports, image
 analysis, other file formats, multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout

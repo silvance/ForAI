@@ -19,6 +19,7 @@ const DROPPED_LABEL: Record<string, string> = {
   not_in_record: "not found in the record's text",
   not_a_name: "not a name (too short, too long, no letters, or with control characters)",
   unknown_kind: "of a kind that does not exist",
+  unknown_priority: "with a priority that is not one of the three",
   over_limit: "beyond the number kept",
   empty: "empty",
   too_long: "longer than is kept",

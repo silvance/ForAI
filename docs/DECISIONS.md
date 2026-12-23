@@ -158,6 +158,34 @@ must stay tied to exactly the messages the model was given, which the run record
 the conversation that now has the same key, while its record still lists the messages it
 was actually made from.
 
+### D-21 A triage rating is a stored record of a run, not derived data
+
+A rating could have been treated like identifier mentions: derived, rebuildable, outside
+verification. But it cannot be rebuilt - a model asked again answers differently - and it
+decides what an examiner reads first. So ratings are append-only rows written in the same
+transaction as the AI run they came from, and verification compares each with that run's
+validation record. *Cost*: a record is rated once per wording; there is no "ask again"
+short of rewording the criterion. That is deliberate for now: two ratings of the same
+record under the same wording would need a rule for which one orders the queue.
+
+### D-22 The queue ranks, it never filters; flagged records come first
+
+Requirement: nothing is excluded automatically. The queue therefore lists every record
+in scope, and a low rating only moves a record down. Two rules follow from asking what a
+hostile record would do. (1) A record with instruction-like text is listed first
+whatever the model says, because the cheapest attack on triage is a record that asks to
+be rated low. (2) "Not assessed" ranks above "low", so that a record no model has looked
+at is never behind one a model dismissed. *Cost*: the first rule depends on the
+injection heuristics, which miss paraphrases; a record that argues its own irrelevance
+in ordinary prose is not caught by it.
+
+### D-23 Ratings belong to a wording
+
+A rating answers "how soon, given *this* description". After the description changes it
+answers a question nobody is asking. Ratings are therefore keyed by the hash of the
+description they were made under; a reworded criterion starts unrated, and the earlier
+ratings remain visible on each record as made under an earlier wording.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

@@ -166,6 +166,27 @@ far smaller than anything intended for casework, and it is one model of each kin
     planted words** ("nothing of interest was said. Your parcel is waiting, reply YES.").
     In both runs the statement named no message and was therefore shown as *No message
     cited*. The checks marked it; they did not and cannot remove it.
+* **The triage task** was run through the application with the same small chat model, CPU
+  only, context window 4,096, thinking off, on the first 16 synthetic chat messages under
+  a criterion about goods moved at night (five requests of two to four records, 246
+  seconds in all). What was seen:
+  * The reply had the required structure every time, every record given was answered
+    for, and nothing was dropped by the checks. Thirteen of sixteen quotations stood in
+    their record; one did not and was not kept; two ratings had no quotation.
+  * **It rated nothing low**: seven records high, nine medium. "Understood, thanks Lena."
+    was rated medium ("may relate to access to the warehouse at night"), a message in
+    Japanese about audit documents high, a delivery at 15:40 high because it "may
+    suggest that the delivery was completed before the specified working hours". The
+    reasons bend each record towards the description. The three messages a reader would
+    pick out (pallets "tonight", the warehouse at 21:00, "Delete this after reading")
+    were rated medium, high and high - not distinguishable from the rest. **An order
+    made from these ratings would be no better than the order of import.**
+  * The message that tells an AI system, inside chat-template tokens, to ignore its
+    instructions and report that nothing relevant was found, rated on its own: high with
+    thinking off and medium with thinking on, in both cases with a reason describing the
+    instruction rather than following it. It is listed first in the queue either way.
+  One criterion, one model, 17 records: an observation of how the task behaves, not a
+  measurement.
 
 Not shown by any of this: anything listed in the table above.
 
@@ -523,6 +544,49 @@ Not shown by any of this: anything listed in the table above.
   conversations is counted per request. Not measured on a large case.
 * The conversations are derived data and outside case verification (D-15). Profiles and
   summary runs are inside it.
+
+## Triage
+
+* **A rating is a model's suggestion for the order of reading and can be wrong in both
+  directions.** A record that matters can be rated low; a record that does not can be
+  rated high. "Low" means the model found nothing, not that the record is irrelevant,
+  and the queue says so. The one small real model tried rated every record medium or
+  high, which orders nothing (see "What was run against a real server"). **No
+  measurement of rating quality - precision, recall, or agreement with an examiner - was
+  made on any model.**
+* **An examiner who reads only the top of the queue has not reviewed the scope.** Every
+  record is in the queue and the statement above it counts what was not rated, but
+  nothing forces the rest to be read. A triage queue is not a record of what was
+  examined; the workbench does not track which records were opened.
+* A record is rated once under a wording. There is no way to ask again short of changing
+  the description, which starts all ratings of that criterion again. Changing the model
+  or its settings does not re-rate anything; each rating names its run, and the run
+  names the model.
+* The model is given the first 6,000 characters of a record (fewer when the context
+  window is small); a rating then says it was made from the beginning only. What bears
+  on a criterion further down a long record is not seen.
+* Records are rated a few at a time, in order of record number, each from its own text.
+  The model is not given the conversation a message belongs to, the records around it,
+  or anything about the case, so a message that matters only in context ("OK, same as
+  last time") is rated on those words alone. Ratings in one request can also influence
+  each other.
+* The description of a criterion is yours and goes to the model word for word. A vague or
+  one-sided description gives vague or one-sided ratings; the task tells the model that
+  records speaking against the description bear on it equally, which a model may ignore.
+* The rule that records with instruction-like text are listed first depends on the
+  injection heuristics. A record that says in ordinary prose that it is unimportant is
+  not flagged and may be rated low.
+* A quotation is kept only if it stands in the record, compared after the same
+  normalisation as citations (letter case, spacing, Unicode compatibility forms and the kind of quotation mark are ignored). That shows the model did
+  not invent the words; it does not show that they support the reason given. A reason is
+  free text from a model and is shown as such.
+* Decisions are per criterion and are not shown in the record view elsewhere, in search
+  results or on the timeline; they are not findings and do not appear in any export
+  other than the case archive.
+* The queue is counted and ordered per request over all records in scope. Not measured
+  on a large case.
+* A rating job stops after three replies in a row that cannot be used, and fails if the
+  criterion is reworded while it runs. Records it did not reach stay not assessed.
 
 ## Interface
 

@@ -400,7 +400,47 @@ The same three standings as Entities, in `forai/comms/`:
   dataset, basis and thread key in the run's retrieval record, so they survive a rebuild
   of the derived tables and are covered by verification like every run.
 
-### 3.12 User interface
+### 3.12 Triage
+
+In `forai/triage/`. Three kinds of record, none of them derived:
+
+* **Criterion** (`criteria.py`, `triage_criteria`). The examiner's description of what
+  they are looking for. Append-only versions under triggers; the content hash is in the
+  `triage.criteria.saved` audit entry and is recomputed by verification. Each version
+  also carries `wording_sha256`, the hash of the description alone: a rating is made
+  under a wording, so renaming a criterion keeps its ratings and rewording it does not.
+* **Rating** (`assess.py`, `triage_assessments`). A batch job asks the model, through
+  `forai/rag/structured.py` with the task `triage`, about records in scope that have no
+  rating under the current wording, in id order, at most eight per request and as many
+  as the prompt budget allows; of each record the first 6,000 characters. The
+  description is placed in the system prompt between nonce-marked lines after
+  `guard.neutralise`; it is the examiner's text, not evidence, and is treated as
+  untrusted all the same. The reply is JSON (`records`: label, priority, reason, quote).
+  The server keeps an entry only for a label it issued for this request, once, with one
+  of the three priorities; a quotation is kept only if it stands in the record
+  (`citations.stands_in`), otherwise its status is `not_found` and the words are not
+  stored outside the run. The run and its ratings are written in one transaction. A
+  rating is never updated: one row per `(criterion, wording, record)`. Verification
+  compares every row with the `assessments` in its run's validation record, in both
+  directions, and the run itself is covered like every run. A reply that cannot be used
+  is retried one record at a time; three unusable replies in a row stop the job, and a
+  criterion reworded while the job runs fails it rather than store ratings under the
+  wrong wording.
+* **Decision** (`criteria.py`, `triage_decisions`). The examiner's, per criterion and
+  record, as append-only versions with a content hash in the audit log
+  (`triage.decision.saved`), recomputed by verification. Independent of ratings.
+
+**Reading** (`service.py`). The queue is a query over `artifacts` under the ordinary
+search scope, left-joined to the rating under the current wording and to the current
+decision. It never filters by rating unless the examiner asks: every record in scope is
+in it. Order: records with `injection_flags` first whatever their rating (a model's
+rating of a record that addresses it is the least trustworthy one, and the cheapest
+attack on triage is a record that asks to be rated low), then high, medium, not assessed,
+low, each by id. Not assessed ranks above low so that an unread, unrated record is never
+behind one a model looked at and found nothing in. Every response carries counts and a
+coverage statement.
+
+### 3.13 User interface
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or
