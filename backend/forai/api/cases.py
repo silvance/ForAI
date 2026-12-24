@@ -13,8 +13,10 @@ from pydantic import BaseModel, Field
 
 from forai.api.deps import (
     AppState,
+    actor_or_system,
     get_actor,
     get_case,
+    get_case_entry,
     get_examiner,
     get_state,
     require_administrator,
@@ -96,11 +98,14 @@ def export_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get
 
 
 @router.get("/exports/{file_name}")
-def download_export(file_name: str, state: AppState = Depends(get_state)) -> FileResponse:
+def download_export(file_name: str, state: AppState = Depends(get_state),
+                    examiner: ExaminerProfile = Depends(get_examiner)) -> FileResponse:
     try:
         path = state.store.export_path(file_name)
     except OSError as exc:         # a name longer than the file system can hold
         raise NotFound("export not found") from exc
+    # A whole case leaves the workbench this way: who took it is logged before it is given.
+    state.store.log_export_fetched(path, actor_or_system(examiner))
     # Always a download, never a page of this application: the translation file holds
     # evidence text, and is escaped, but it is not this application's markup.
     media = "application/zip" if file_name.endswith(".zip") else "application/octet-stream"
@@ -108,12 +113,14 @@ def download_export(file_name: str, state: AppState = Depends(get_state)) -> Fil
 
 
 @router.delete("/cases/{case_uuid}", dependencies=[Depends(require_administrator)])
-def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case),
+def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case_entry),
                 state: AppState = Depends(get_state),
                 actor: Actor = Depends(get_actor)) -> dict[str, Any]:
     if reason := state.busy(case.case_uuid):
         raise Conflict(reason, code="case_busy")
     state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
+    if state.sessions is not None:
+        state.sessions.forget_case(case.case_uuid)
     # Deleting a case does not reach into the exports directory: archives and translation
     # files made earlier are the examiner's copies, and they hold evidence text. Say so,
     # so that nobody assumes they went too.

@@ -91,6 +91,15 @@ export function SignIn({ encrypted, onDone }: { encrypted: boolean; onDone: () =
   );
 }
 
+/** A password in the one form the server compares it in, however it was typed. */
+function same(password: string): string {
+  return password.normalize("NFKC");
+}
+
+function length(password: string): number {
+  return Array.from(same(password)).length;
+}
+
 /** Two fields for a new password, and what the server will ask of it. */
 export function NewPasswordFields({
   prefix,
@@ -105,8 +114,8 @@ export function NewPasswordFields({
   onValue: (value: string) => void;
   onRepeat: (value: string) => void;
 }) {
-  const short = value.length > 0 && value.length < MIN_PASSWORD;
-  const differ = repeat.length > 0 && repeat !== value;
+  const short = value.length > 0 && length(value) < MIN_PASSWORD;
+  const differ = repeat.length > 0 && same(repeat) !== same(value);
   return (
     <>
       <div className="field">
@@ -121,7 +130,7 @@ export function NewPasswordFields({
           onChange={(e) => onValue(e.target.value)}
         />
         <span className="hint">
-          At least {MIN_PASSWORD} characters{short ? ` (${value.length} so far)` : ""}. A sentence of several words
+          At least {MIN_PASSWORD} characters{short ? ` (${length(value)} so far)` : ""}. A sentence of several words
           is easier to keep than a short mix of signs.
         </span>
       </div>
@@ -143,7 +152,7 @@ export function NewPasswordFields({
 }
 
 export function passwordReady(value: string, repeat: string): boolean {
-  return value.length >= MIN_PASSWORD && value === repeat;
+  return length(value) >= MIN_PASSWORD && same(value) === same(repeat);
 }
 
 export function FirstAccount({ here, onDone }: { here: boolean; onDone: () => Promise<void> }) {
@@ -160,9 +169,17 @@ export function FirstAccount({ here, onDone }: { here: boolean; onDone: () => Pr
     return (
       <Frame title="No account exists yet">
         <p role="status">
-          The first account of this workbench is made on the server machine itself: open the workbench there, in a
-          browser, under the address 127.0.0.1. Nobody can sign in before that.
+          The first account of this workbench is made on the server machine itself, in one of two ways. Nobody can sign
+          in before that.
         </p>
+        <ul>
+          <li>In a browser there, under the address 127.0.0.1, if the workbench listens on it.</li>
+          <li>
+            With the command <span className="mono">scripts\start-forai.bat --first-account SIGN-IN-NAME</span> there. It
+            always works, and is the only way when the configuration names one network address as{" "}
+            <span className="mono">host</span>.
+          </li>
+        </ul>
         <div className="row">
           <button className="btn" onClick={() => void onDone()}>
             Look again

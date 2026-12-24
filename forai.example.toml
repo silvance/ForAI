@@ -20,16 +20,19 @@ allowed_hosts = ["127.0.0.1", "localhost", "[::1]"]
 
 # ---- Use by several examiners (off by default) -----------------------------------------
 # With accounts = true every examiner signs in, and what each does is recorded under the
-# examiner of the account. The first account is made in a browser on this machine.
+# examiner of the account. The first account is made on this machine with
+#   scripts\start-forai.bat --first-account SIGN-IN-NAME
+# or, if host is 127.0.0.1 or 0.0.0.0, in a browser here under 127.0.0.1.
 accounts = false
 
 # Certificate and private key for HTTPS, as PEM files. Both or neither. Required for any
 # host other than 127.0.0.1. The workbench does not make them: use a certificate your
-# organisation issues for the name in allowed_hosts.
+# organisation issues for the name in allowed_hosts, and a key without a password.
 # tls_certificate = "E:/ForAI/tls/forai.pem"
 # tls_key = "E:/ForAI/tls/forai.key"
 
-# A session that is not used for this long ends; and every session ends after session_hours.
+# A session that is not used for this long ends (what an open page asks by itself is not
+# use); and every session ends after session_hours.
 session_idle_minutes = 30
 session_hours = 12
 

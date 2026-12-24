@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,6 +33,11 @@ class AppState:
     # With accounts switched on (config.accounts); None without.
     sessions: Sessions | None = None
     throttle: Throttle = field(default_factory=Throttle)
+    # Held by the last step of a sign-in and by every change of an account together with
+    # what it does to sessions, so that no session begins from a state that is gone.
+    # Taken before a transaction of the registry, never inside one; nothing is hashed
+    # while it is held.
+    account_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def busy(self, case_uuid: str) -> str | None:
         """Why the case cannot be archived, exported or deleted right now, if it cannot."""
@@ -84,6 +90,11 @@ def get_actor(profile: ExaminerProfile = Depends(get_examiner)) -> Actor:
     return Actor(name=profile.name, id=profile.examiner_id)
 
 
+def actor_or_system(profile: ExaminerProfile) -> Actor:
+    """For what can be done before an examiner profile is filled in, and is logged."""
+    return Actor(profile.name, profile.examiner_id) if profile.is_set else Actor.system()
+
+
 def require_administrator(request: Request, state: AppState = Depends(get_state)) -> None:
     """With accounts: only for an administrator. Without: the one examiner may do it."""
     if state.config.accounts and _signed_in(request).role != "administrator":
@@ -91,22 +102,29 @@ def require_administrator(request: Request, state: AppState = Depends(get_state)
                        status_code=403)
 
 
-def get_case(case_uuid: str, request: Request, state: AppState = Depends(get_state)) -> CaseRef:
-    case = state.store.get(case_uuid)
+def get_case_entry(case_uuid: str, state: AppState = Depends(get_state)) -> CaseRef:
+    """The case as the registry names it, for a route that gives nothing of the case and
+    has to work when its database does not: the deletion. Every other route takes
+    ``get_case``."""
+    return state.store.get(case_uuid)
+
+
+def get_case(request: Request, case: CaseRef = Depends(get_case_entry),
+             state: AppState = Depends(get_state)) -> CaseRef:
     session = get_session(request)
-    if session is not None and state.sessions is not None and state.sessions.first_time(
-            session, case.case_uuid):
-        # Several examiners work on a case as long as that is documented: the first time
-        # in a session that an examiner opens a case goes into the case's own log, before
-        # anything of the case is given.
-        try:
-            with state.store.open_db(case) as conn, tx(conn):
-                audit.append(conn, case.case_uuid, Actor(session.examiner_name, session.examiner_id),
-                             "case.accessed", object_type="case", object_id=case.case_uuid,
-                             payload={"address": session.address, "username": session.username})
-        except Exception:
-            state.sessions.forget_case(session, case.case_uuid)
-            raise
+    if session is None or state.sessions is None:
+        return case
+
+    def log() -> None:
+        with state.store.open_db(case) as conn, tx(conn):
+            audit.append(conn, case.case_uuid, Actor(session.examiner_name, session.examiner_id),
+                         "case.accessed", object_type="case", object_id=case.case_uuid,
+                         payload={"address": session.address, "username": session.username})
+
+    # Several examiners work on a case as long as that is documented: the first time in a
+    # session that an examiner opens a case goes into the case's own log, before any
+    # request of that session is given anything of the case.
+    state.sessions.open_case(session, case.case_uuid, log)
     return case
 
 

@@ -369,20 +369,32 @@ time, as long as what each does is documented.
   The examiner identifier of an account never changes. Every change to an account is
   in the registry's log.
 * **The first account** can be created only from the server machine itself (a loopback
-  connection) and only while no account exists. No default password exists anywhere.
+  connection, or the command `--first-account` there, which is the only way when the
+  server listens on one network address) and only while no account exists. No default
+  password exists anywhere.
 * **Sessions** are held in memory (a restart signs everyone out): a random token in an
   HttpOnly, SameSite=Strict cookie, an idle limit and an absolute limit, ended at
   sign-out, at a password change and when the account is disabled. Failed sign-ins are
-  slowed per name and per address, and logged.
+  slowed per name and per address, and logged. The page says which of its requests nobody
+  asked for, and those do not count as use: only the page can know it, and a client that
+  lies can only be the examiner's own. A request in progress is use until it ends.
+* **Overlapping requests** are decided by one lock in the one server process, not by
+  versions of an account: a sign-in ends with a second look at the account, under the lock
+  that every change of an account takes together with ending its sessions. Hashing stays
+  outside, so that nobody can hold up the others with it.
 * **Enforced in one place.** With accounts on, the request guard refuses every `/api/`
   request without a session except the few that make one. A route cannot forget it.
-  The examiner of an action is the session's account, not the profile in Settings.
+  The examiner of an action is the session's account, not the profile in Settings. The
+  guard also refuses any other machine unless accounts are on and the connection is
+  HTTPS, because the configuration cannot know who serves the application.
 * **Roles.** An administrator manages accounts, changes the model settings and deletes
   cases; an examiner does everything else. Every account can open every case: access
   per case is not built (`KNOWN_LIMITATIONS.md`).
 * **Documented.** Besides the examiner on every log entry: the first time in a session
   that an examiner opens a case is written into that case's log (`case.accessed`), and
-  a report lists every examiner who appears in the case's log.
+  a report lists every examiner who appears in the case's log. This includes an archived
+  case, whose log therefore goes on: that it was looked at is worth more than a head hash
+  that never moves, and the head noted at the archiving stays the hash of its entry.
 * Not chosen: Windows/Active Directory sign-in and client certificates (Q-04), a
   second server process, per-case permissions, single sign-on, password recovery by
   mail (an administrator sets a new password).

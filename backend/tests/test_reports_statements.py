@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import re
+import sqlite3
 import sys
 import zipfile
 from datetime import datetime, timedelta
@@ -764,6 +765,57 @@ def test_more_names_in_the_log_than_a_report_lists_are_counted(env, times: str) 
     assert verify(env, times)["ok"]
 
 
+def test_a_log_with_entries_missing_can_be_reported_on_and_the_report_says_so(env, times: str) -> None:
+    """A damaged case is kept and imported so that it can still be examined: as it was
+    here, and as another workbench imports it."""
+    case = env.state.store.get(times)
+    before = make(env, times)["report"]
+    nowhere(env, times, before, "Entries are missing from the audit log")
+    conn = sqlite3.connect(case.db_path, isolation_level=None)
+    with conn:
+        kept = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'audit_log_no_delete'").fetchone()[0]
+        conn.execute("DROP TRIGGER audit_log_no_delete")
+        assert conn.execute("DELETE FROM audit_log WHERE seq IN (2, 4)").rowcount == 2
+        conn.execute(kept)
+    conn.close()
+
+    def reported() -> None:
+        made = make(env, times)["report"]
+        history = content_of(env, times, made)["history"]
+        assert history["audit_entries"] - sum(p["entries"] for p in history["examiners"]) == 2
+        everywhere(env, times, made, "Who the entries of the audit log name",
+                   f"Entries are missing from the audit log: its last entry has the "
+                   f"number {history['audit_entries']} and it holds "
+                   f"{history['audit_entries'] - 2}, so at least 2 are gone.")
+        assert history["verification"] is None or history["verification"]["ok"] is False
+
+    reported()
+    exported = env.ok(env.client.post(f"/api/cases/{times}/export"))
+    archive = env.client.get(exported["download_url"]).content
+    env.ok(env.client.request("DELETE", f"/api/cases/{times}",
+                              json={"confirm_case_number": case.case_number}))
+    imported = env.ok(env.client.post("/api/cases/import", content=archive), 201)
+    assert imported["audit_verification"]["ok"] is False
+    reported()
+
+
+def test_what_the_list_of_names_can_and_cannot_say(env, full) -> None:
+    case, content = full
+    (person,) = content["history"]["examiners"]
+    whole = content["history"]["audit_entries"]
+    assert person["entries"] == whole
+    other = {**person, "id": "EX-9", "entries": 1}
+    for people, count, fits in (([{**person, "entries": 1}], 1, True), ([{**person, "entries": 1}], 5, True),
+                                ([{**person, "entries": whole - 1}, other], 2, True),
+                                ([person, other], 2, False),                       # more than the log has
+                                ([{**person, "entries": 1}] * 2, 2, False)):       # a person twice
+        odd = changed(changed(content, "history/examiners", people), "history/examiners_count", count)
+        assert shape.fits(odd) is fits, (people, count)
+    # Names that are not listed can be the ones the missing numbers belong to: nothing is said then.
+    some = changed(changed(content, "history/examiners/0/entries", 1), "history/examiners_count", 5)
+    nowhere(env, case, plant(env, case, some), "Entries are missing from the audit log")
+
+
 # --- reports this software did not write ---------------------------------------------------------
 
 
@@ -824,7 +876,7 @@ ODD: list[tuple[str, Any]] = [
     ("history/verification/not_checked", ...), ("history/actions", None),
     ("history/examiners", None), ("history/examiners", ...), ("history/examiners_count", ...),
     ("history/examiners_count", 0), ("history/examiners/0/entries", 0), ("history/examiners/0/id", 7),
-    ("history/examiners/0/entries", 10 ** 6), ("history/examiners/0/entries", 1),
+    ("history/examiners/0/entries", 10 ** 6),
     ("history/examiners/0/role", "administrator"), ("history/examiners", [{}] * 201),
     # Parts that contradict each other.
     ("methodology/facts/findings_in_case", {}), ("methodology/facts/findings_in_case/confirmed", 2),

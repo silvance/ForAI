@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import ssl
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,23 +79,58 @@ def is_loopback(host: str) -> bool:
     return bool((mapped or address).is_loopback)
 
 
+def reachable_here(host: str) -> str | None:
+    """The address, as it is written in a browser, under which a server listening on
+    ``host`` is reached from its own machine over loopback; None when nothing listens
+    there."""
+    name = host.strip().lower().strip("[]")
+    if name in ("0.0.0.0", ""):  # noqa: S104 - compared, not listened on
+        return "127.0.0.1"
+    if name == "::":            # Python listens for IPv6 alone then, so not on 127.0.0.1
+        return "[::1]"
+    if not is_loopback(host):
+        return None
+    return f"[{name}]" if ":" in name else name
+
+
+def _unusable(certificate: Path, key: Path) -> str | None:
+    """Why this pair cannot be used for HTTPS, found by loading it as the server would."""
+    try:
+        # A password would be asked for on a console that nobody may be looking at.
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(certificate, key, password=lambda: "")
+    except (OSError, ValueError) as exc:           # ssl.SSLError is an OSError
+        reason = getattr(exc, "reason", None) or (exc.strerror if isinstance(exc, PermissionError) else None)
+        why = f" ({reason})" if reason else ""
+        return (f"The certificate {certificate} and the key {key} cannot be used for HTTPS{why}: both "
+                "have to be PEM files that belong together, and the key must not be protected by a "
+                "password.")
+    return None
+
+
 def start_refusal(config: AppConfig) -> str | None:
     """Why the server must not start with this configuration: one sentence for the person
-    starting it, or None. Checked by ``python -m forai`` and again by ``create_app``, so
-    that no other way of starting the application passes it by."""
-    tls = (config.tls_certificate, config.tls_key)
-    if (tls[0] is None) != (tls[1] is None):
+    starting it, or None. Checked by ``python -m forai`` and again by ``create_app``.
+
+    It judges the configuration. Another program that serves the application on an address
+    the configuration does not name is not found here; the request guard refuses what
+    comes from another machine then (forai/security.py)."""
+    if config.tls_certificate is None and config.tls_key is None:
+        pass
+    elif config.tls_certificate is None or config.tls_key is None:
         return "tls_certificate and tls_key belong together: set both, or neither."
-    for path in tls:
-        if path is not None and not path.is_file():
-            return f"The file {path} named for HTTPS does not exist."
+    else:
+        for path in (config.tls_certificate, config.tls_key):
+            if not path.is_file():
+                return f"The file {path} named for HTTPS does not exist."
+        if (unusable := _unusable(config.tls_certificate, config.tls_key)) is not None:
+            return unusable
     if is_loopback(config.host):
         return None
     if not config.accounts:
         return (f"The address {config.host} can be reached from other machines, and without accounts "
                 "anyone who reaches it could read and change every case. Set host to 127.0.0.1, or "
                 "switch accounts on (accounts = true) and set tls_certificate and tls_key.")
-    if tls[0] is None:
+    if config.tls_certificate is None:
         return (f"The address {config.host} can be reached from other machines, and without HTTPS "
                 "passwords and case data would cross the network unprotected. Set tls_certificate and "
                 "tls_key to a certificate and its private key (PEM files).")

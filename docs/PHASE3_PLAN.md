@@ -119,8 +119,10 @@ stored report and records from every new importer.
 
 ### What the checks showed (2026-12-24)
 
-Packages 1 to 5. Package 6 (use over a local network) is not built: it waits for the
-answers to Q-04 (`DECISIONS.md`).
+All six packages. Package 6 (use by several examiners over a local network) was built
+last, after Q-04 was answered (`DECISIONS.md` D-34); what is said of it below was tried
+on one machine, with browsers on that machine and addresses of other machines given to
+the application by the tests - never from a second machine.
 
 1. The backend suite, the lint, the frontend type check, tests and build pass on Linux
    (Python 3.13 and 3.12), and on every push on a hosted Windows Server machine. The
@@ -132,17 +134,31 @@ answers to Q-04 (`DECISIONS.md`).
    across evidence, a confirmed finding on a paragraph, a page and a picture, and a
    stored report with its four files is exported, deleted and imported; verification
    passes before and after, every record reads the same, and the stored report gives
-   the same four files.
+   the same four files. A second test there has two examiners on one case, an
+   administrator on the server machine and an examiner on another: a question to the
+   model and a finding by one, the confirmation of both by the other, a save from the
+   page that still held the draft refused; every entry of the case's log is one of the
+   two's, the report names both, the file the examiner took is in the workbench's log,
+   and the case reads the same after export, deletion by the administrator and import.
 3. The Reports page, the comparisons (Entities and the record view), the import of a
    document and of a PDF with a page as a record, and the Pictures page were gone
    through in a browser (Chromium on Linux, scripted) against the demonstration data
    after the review fixes: no error in the console, no request that failed or left the
-   machine. Not in a browser on Windows.
+   machine. With accounts, two server
+   processes (one with HTTPS and the test certificate) were gone through the same way,
+   before and after the review fixes: the first account, a second examiner, a wrong
+   password, the password that has to be replaced, what an examiner is not offered,
+   disabling, signing out, the next examiner in the same browser, and a second tab
+   signed in to another account. Not in a browser on Windows.
 4. Independent reviews: of the six importers of package 3, of the pictures of package
    5, of the DOCX and PDF importers of package 4, and of reports and the comparisons
    across evidence (3 findings rated high, 9 medium, 12 low; 50 of 64 one-line changes
    unnoticed by the tests of the two features) - each in `CHANGELOG.md` with what was
    found and fixed. Document analysis, built after the gate, was reviewed the same way
-   afterwards (2 high, 7 medium, 9 low; 55 of 129 changes unnoticed) and fixed.
+   afterwards (2 high, 7 medium, 9 low; 55 of 129 changes unnoticed) and fixed. Accounts
+   and sign-in were reviewed after they were built (3 high, 9 medium, 9 low; 39 of 58
+   changes unnoticed by their tests) and fixed: among them an idle limit that an open
+   page with a case kept from ever being reached, and a sign-in in progress that
+   overtook the disabling of its account.
 5. The documents were updated with each change; what was never run is in
    `KNOWN_LIMITATIONS.md` and at the end of `AGENTS.md`.

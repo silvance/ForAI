@@ -7,6 +7,7 @@ workbench has no such thing. Which requests need no session is decided in
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -21,7 +22,7 @@ from forai.cases import REGISTRY_SCOPE
 from forai.config import is_loopback
 from forai.db import tx
 from forai.errors import AppError, Invalid, NotFound
-from forai.security import cookie_name
+from forai.security import SESSION_SCOPE, cookie_name
 
 router = APIRouter(prefix="/api")
 _SYSTEM = Actor.system()
@@ -84,34 +85,51 @@ def session_info(request: Request, state: AppState = Depends(get_state)) -> dict
             "idle_minutes": state.config.session_idle_minutes}
 
 
+def _throttled(wait: int) -> AppError:
+    return AppError(f"too many failed sign-ins; try again in {wait} second(s)",
+                    code="sign_in_throttled", status_code=429)
+
+
+def _refused() -> AppError:
+    # One answer for a wrong name, a wrong password and a disabled account.
+    return AppError("the sign-in name or the password is not right", code="sign_in_failed",
+                    status_code=401)
+
+
+def _end(state: AppState, session: Session) -> None:
+    assert state.sessions is not None
+    if state.sessions.end(session):
+        _log(state, Actor(session.examiner_name, session.examiner_id), "account.signed_out",
+             {"username": session.username, "address": session.address})
+
+
 @router.post("/session")
 def sign_in(body: SignIn, request: Request, response: Response,
             state: AppState = Depends(_on)) -> dict[str, Any]:
-    username = body.username.strip().lower()[:64]
+    name = accounts.sign_in_name(body.username)
     address = _address(request)
-    keys = (("name", username), ("address", address))
-    wait = state.throttle.wait(*keys)
-    if wait:
-        raise AppError(f"too many failed sign-ins; try again in {wait} second(s)",
-                       code="sign_in_throttled", status_code=429)
-    with state.store.registry() as reg:
-        account = accounts.checked(reg, username, body.password)
-        known = accounts.exists(reg, username)
-    if account is None:
-        closed = state.throttle.failed(*keys)
-        # What was typed as a name is logged only when it is the name of an account:
-        # people type their password into the wrong field, and the log is read by others.
-        _log(state, _SYSTEM, "account.sign_in_failed",
-             {"username": username if known else None, "known_name": known, "address": address,
-              "closed_for_seconds": closed})
-        # One answer for a wrong name, a wrong password and a disabled account.
-        raise AppError("the sign-in name or the password is not right", code="sign_in_failed",
-                       status_code=401)
-    state.throttle.succeeded(keys[0])
-    assert state.sessions is not None
-    token = state.sessions.begin(account, address)
-    _log(state, Actor(account["examiner_name"], account["examiner_id"]), "account.signed_in",
-         {"username": account["username"], "address": address})
+    # What no account can be called is not counted by name: only its address is.
+    keys = (*((("name", name),) if name else ()), ("address", address))
+    if wait := state.throttle.reserve(*keys):
+        raise _throttled(wait)
+    try:
+        with state.store.registry() as reg:
+            row = accounts.checked(reg, name, body.password)
+        signed_in = _begin(state, request, row, address) if row is not None else None
+        if signed_in is None:
+            closed = state.throttle.failed(*keys)
+            with state.store.registry() as reg:
+                known = accounts.known(reg, name)
+            # What was typed as a name is logged only when it is the name of an account:
+            # people type their password into the wrong field, and the log is read by others.
+            _log(state, _SYSTEM, "account.sign_in_failed",
+                 {"username": name if known else None, "known_name": known, "address": address,
+                  "closed_for_seconds": closed})
+            raise _refused()
+        state.throttle.succeeded(keys[0])
+    finally:
+        state.throttle.release(*keys)
+    account, token = signed_in
     response.set_cookie(cookie_name(_tls(state)), token, httponly=True, samesite="strict",
                         secure=_tls(state), path="/")
     return {"account": {k: account[k] for k in ("id", "username", "examiner_name", "examiner_id",
@@ -119,15 +137,35 @@ def sign_in(body: SignIn, request: Request, response: Response,
             "must_change_password": account["must_change_password"]}
 
 
+def _begin(state: AppState, request: Request, row: sqlite3.Row,
+           address: str) -> tuple[dict[str, Any], str] | None:
+    """The last step of a sign-in, in one piece with every change of an account: the
+    password took a while to compare, and the account may be another one by now."""
+    assert state.sessions is not None
+    with state.account_lock:
+        with state.store.registry() as reg:
+            account = accounts.unchanged(reg, row)
+        if account is None:
+            return None
+        former = get_session(request)
+        if former is not None:          # nobody could sign it out from this browser any more
+            _end(state, former)
+        _log(state, Actor(account["examiner_name"], account["examiner_id"]), "account.signed_in",
+             {"username": account["username"], "address": address})
+        token = state.sessions.begin(account, address)
+    # The answer is one to the new session (forai/security.py names it in a header).
+    request.scope[SESSION_SCOPE] = state.sessions.find(token)
+    return account, token
+
+
 @router.delete("/session")
 def sign_out(request: Request, response: Response, state: AppState = Depends(_on)) -> dict[str, Any]:
-    assert state.sessions is not None
-    name = cookie_name(_tls(state))
-    ended = state.sessions.end(request.cookies.get(name))
-    if ended is not None:
-        _log(state, Actor(ended.examiner_name, ended.examiner_id), "account.signed_out",
-             {"username": ended.username, "address": ended.address})
-    response.delete_cookie(name, path="/", httponly=True, samesite="strict", secure=_tls(state))
+    session = get_session(request)
+    if session is not None:
+        _end(state, session)
+        request.scope[SESSION_SCOPE] = None
+    response.delete_cookie(cookie_name(_tls(state)), path="/", httponly=True, samesite="strict",
+                           secure=_tls(state))
     return {"signed_in": False}
 
 
@@ -136,21 +174,31 @@ def change_own_password(body: OwnPassword, request: Request,
                         state: AppState = Depends(_on)) -> dict[str, Any]:
     session = get_session(request)
     assert session is not None and state.sessions is not None    # the guard refuses others
-    keys = (("name", session.username),)
-    if state.throttle.wait(*keys):
-        raise AppError("too many failed attempts; try again later", code="sign_in_throttled",
-                       status_code=429)
-    with state.store.registry() as reg:
-        if accounts.checked(reg, session.username, body.current_password) is None:
-            state.throttle.failed(*keys)
+    actor = Actor(session.examiner_name, session.examiner_id)
+    key = ("name", session.username)
+    if wait := state.throttle.reserve(key):
+        raise _throttled(wait)
+    try:
+        with state.store.registry() as reg:
+            row = accounts.checked(reg, session.username, body.current_password)
+        if row is None:
+            closed = state.throttle.failed(key)
+            _log(state, actor, "account.password_check_failed",
+                 {"username": session.username, "address": _address(request),
+                  "closed_for_seconds": closed})
             raise AppError("the current password is not right", code="sign_in_failed", status_code=401)
-        if body.new_password == body.current_password:
-            raise Invalid("the new password must differ from the current one", code="password_same")
-        account = accounts.set_password(reg, session.account_id, body.new_password,
-                                        Actor(session.examiner_name, session.examiner_id), own=True)
-    # Whoever else holds a session of this account is signed out; this one goes on.
-    state.sessions.end_account(session.account_id, keep=session)
-    state.sessions.update_account(account)
+    finally:
+        state.throttle.release(key)
+    if accounts.same_password(body.new_password) == accounts.same_password(body.current_password):
+        raise Invalid("the new password must differ from the current one", code="password_same")
+    with state.store.registry() as reg:
+        stored = accounts.prepared_password(reg, session.account_id, body.new_password)
+        with state.account_lock:
+            account = accounts.store_password(reg, session.account_id, stored, actor,
+                                              replaces=row["password_json"])
+            # Whoever else holds a session of this account is signed out; this one goes on.
+            state.sessions.end_account(session.account_id, keep=session)
+            state.sessions.update_account(account)
     return {"must_change_password": False}
 
 
@@ -160,8 +208,9 @@ def first_account(body: accounts.NewAccount, request: Request,
     """The first account, an administrator: only from the server machine itself, and only
     while no account exists. After that, accounts are made by an administrator."""
     if not _here(request):
-        raise AppError("the first account is made on the server machine itself: open the workbench "
-                       "there, in a browser, under the address 127.0.0.1", code="not_this_machine",
+        raise AppError("the first account is made on the server machine itself: in a browser there "
+                       "under the address 127.0.0.1, or with the command start-forai "
+                       "--first-account SIGN-IN-NAME", code="not_this_machine",
                        status_code=403)
     with state.store.registry() as reg:
         return accounts.create_first(reg, body)
@@ -185,12 +234,12 @@ def create_account(body: accounts.NewAccount, state: AppState = Depends(_on),
 def change_account(account_id: int, body: accounts.AccountChange, state: AppState = Depends(_on),
                    actor: Actor = Depends(get_actor)) -> dict[str, Any]:
     assert state.sessions is not None
-    with state.store.registry() as reg:
+    with state.account_lock, state.store.registry() as reg:
         account = accounts.change(reg, account_id, body, actor)
-    if account["disabled"]:
-        state.sessions.end_account(account_id)
-    else:
-        state.sessions.update_account(account)
+        if account["disabled"]:
+            state.sessions.end_account(account_id)
+        else:
+            state.sessions.update_account(account)
     return account
 
 
@@ -205,6 +254,8 @@ def reset_password(account_id: int, body: accounts.Password, request: Request,
                       code="own_password")
     assert state.sessions is not None
     with state.store.registry() as reg:
-        account = accounts.set_password(reg, account_id, body.password, actor, own=False)
-    state.sessions.end_account(account_id)
+        stored = accounts.prepared_password(reg, account_id, body.password)
+        with state.account_lock:
+            account = accounts.store_password(reg, account_id, stored, actor)
+            state.sessions.end_account(account_id)
     return account

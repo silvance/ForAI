@@ -230,7 +230,7 @@ def main() -> None:
     config = load_config(env={"FORAI_DATA_DIR": str(data_dir), "FORAI_PORT": str(args.port)})
     app = create_app(config)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port,
-                                           log_level="warning", access_log=False))
+                                           log_level="warning", access_log=False, proxy_headers=False))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:

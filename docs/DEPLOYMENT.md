@@ -44,9 +44,13 @@ elsewhere). Environment beats file.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `data_dir` | `forai-data` | registry, case folders, exports, temporary uploads |
-| `host` | `127.0.0.1` | listen address. Anything else prints a warning: there is no authentication |
+| `host` | `127.0.0.1` | listen address. Any other than this machine itself is refused at the start unless `accounts` is on and a certificate and key are set |
 | `port` | `8765` | listen port |
 | `allowed_hosts` | `127.0.0.1`, `localhost`, `[::1]` | accepted `Host` header names |
+| `accounts` | `false` | examiners sign in, and each acts under the examiner of their account ("Use by several examiners over a local network" below) |
+| `tls_certificate`, `tls_key` | *(none)* | certificate and private key for HTTPS (PEM files, the key without a password); both or neither. They are loaded before the start, which is refused when they cannot be used |
+| `session_idle_minutes` | `30` | with accounts: a session not used for this long ends (1 to 1440) |
+| `session_hours` | `12` | with accounts: any session ends after this long (1 to 168) |
 | `allow_lan_inference` | `false` | permit an inference endpoint on a private network address |
 | `allow_public_inference` | `false` | permit an endpoint on a public address. Leave off |
 | `import_roots` | *(empty)* | folders from which large files may be imported by path |
@@ -258,9 +262,9 @@ browser on the server ┘                 │
 ```
 
 **What has been tried:** the automated tests (two and more signed-in browsers against
-one application; a real server process with HTTPS and a certificate made for the tests),
-and one pass with a real browser on the same Linux machine, over HTTP and over HTTPS.
-**What has not:** a second machine, a real network, Windows, a certificate from a real
+one application; a real server process with HTTPS and a certificate made for the tests;
+that process asked through this one Linux machine's own network address), and one pass with a real browser on the same Linux machine, over HTTP and over HTTPS.
+**What has not:** a second machine, a real network, IPv6, a browser on Windows, a certificate from a real
 certificate authority, more than a handful of sessions. Treat this section as how it is
 built, to be confirmed on the isolated network before casework.
 
@@ -282,14 +286,30 @@ built, to be confirmed on the isolated network before casework.
    ```
 
    The start is refused, with one sentence saying why, when `host` is not this machine
-   itself and `accounts` or the certificate is missing. Keep the key file readable only
-   by the Windows account that runs the workbench.
-3. Start the workbench. On the server machine itself open `https://127.0.0.1:8765/` (the
-   certificate is for another name, so this one browser warns; it is the machine itself)
-   and make the **first account**. It is an administrator. This can be done only from
-   the server machine and only while no account exists; from anywhere else the page says
-   so. There is no default account and no default password.
-4. Signed in as that administrator, make the examiners' accounts under **Settings →
+   itself and `accounts` or the certificate is missing, and when the certificate and key
+   cannot be used together (a key protected by a password cannot). Keep the key file
+   readable only by the Windows account that runs the workbench; nothing checks that.
+3. Make the **first account**, on the server machine itself. It is an administrator.
+   There are two ways, and both work only while no account exists; there is no default
+   account and no default password.
+   * **By command**, with any configuration, whether the workbench runs or not:
+
+     ```
+     scripts\start-forai.bat --first-account SIGN-IN-NAME
+     ```
+
+     It asks for the examiner's name, identifier and organisation and twice for the
+     password. (`scripts/start-forai.sh` on Linux; `scripts\start-forai.ps1
+     -FirstAccount SIGN-IN-NAME` in PowerShell.) With `host` set to one network address,
+     as in the example above, **this is the only way**: nothing listens on `127.0.0.1` then.
+   * **In a browser on the server machine**, where the workbench listens on this
+     machine's own address as well: with `host = "0.0.0.0"` open
+     `https://127.0.0.1:8765/`, with `host = "::"` open `https://[::1]:8765/` (the
+     certificate is for another name, so this one browser warns; it is the machine
+     itself). From anywhere else, and through the network address also on the server
+     machine, the page says that it cannot be done there. `host = "::"` was not tried: the
+     machines this was built and tested on have no IPv6.
+4. Start the workbench. Signed in as that administrator, make the examiners' accounts under **Settings →
    Accounts**. Give each password to its owner in person: it has to be replaced at the
    first sign-in, so that nobody else knows the password an examiner acts under.
 5. Allow the port through the server's firewall for the workstations' addresses only.
@@ -303,30 +323,46 @@ turns at one workstation, each under their own name); no certificate is needed t
 
 * A sign-in name, the examiner's name and identifier as they are written into every
   audit entry, an organisation, a role, and a password of at least 12 characters (stored
-  as an scrypt hash with its own salt; never logged, never shown).
+  as an scrypt hash with its own salt; never logged, never shown). A password is
+  brought into one form first (Unicode NFKC), so that it is the same however a keyboard
+  writes its characters. Characters that cannot be seen are not kept in a name or an
+  identifier; a space stands in their place.
 * The sign-in name and the examiner identifier never change, and an account is never
   deleted, only disabled: old audit entries keep naming a person who existed.
 * Two roles. An **administrator** makes and changes accounts, sets the model settings,
   deletes cases and reads the workbench's own log. An **examiner** does everything else.
   **Every account can open every case**: there are no permissions per case.
-* A session ends when the examiner signs out, after `session_idle_minutes` without use
-  (an open page that only refreshes its status line does not count as use), after
-  `session_hours` in any case, when the password is changed, when the account is
-  disabled, and when the server is restarted. What was typed and not saved is lost then.
+* A session ends when the examiner signs out or signs in again in the same browser,
+  after `session_idle_minutes` without use, after `session_hours` in any case, when the
+  password is changed, when the account is disabled, and when the server is restarted.
+  What was typed and not saved is lost then.
+* What an open page asks by itself is not use: its status line, the progress of a job,
+  the lists it loads again because the job went on. The page marks such requests. A
+  request that somebody did ask for is use from its beginning to its end: a long upload
+  or an answer being written does not let the session idle out.
 * Six wrong passwords for one sign-in name, or from one address, within a quarter of an
   hour close that name and that address for 30 seconds, then twice as long each time, up
-  to a quarter of an hour. Sessions that exist go on.
+  to a quarter of an hour. Attempts that arrive together count as if they had come one
+  after another. When nothing failed for a quarter of an hour after the closure ended,
+  the next one is 30 seconds again. Sessions that exist go on.
+* The browser keeps which case was open and which records were pinned for the account that
+  chose them. Another account signing in there gets none of it.
 
 ### What is recorded
 
 * Every action in a case, under the examiner of the account that was signed in - as
-  before, except that the name is no longer self-declared.
+  before, except that the name is no longer self-declared. Stopping a job or an answer
+  that somebody else started is one of them.
 * The first time in a session that an examiner opens a case, as `case.accessed` in that
-  case's log, with the address the connection came from.
+  case's log, with the address the connection came from. Nothing of the case is given in
+  that session before the entry is stored. This holds for an archived case, too.
+* The export of a case's audit log, in that log, with the head that was exported.
 * In the workbench's own log (Settings → Accounts, administrators): sign-ins, sign-outs,
   failed sign-ins (the name only when it is an account's: people type passwords into the
-  wrong field), and every change to an account. That page also compares the accounts as
-  stored with what the log says was done to them and says when they differ.
+  wrong field), wrong current passwords when somebody changes their own, every change to
+  an account, and every file fetched from the exports folder (who, which file, its size;
+  logged when it is given, not when it has arrived). That page also compares the accounts
+  as stored with what the log says was done to them and says when they differ.
 * A report lists who the entries of the case's log name (`USER_GUIDE.md` §17).
 
 ### A lost password
@@ -336,12 +372,20 @@ next sign-in. If no administrator can sign in: stop the server and run, on the s
 machine,
 
 ```
-.venv\Scripts\python.exe -m forai --config forai.toml --reset-password SIGN-IN-NAME
+scripts\start-forai.bat --reset-password SIGN-IN-NAME
 ```
 
-It asks for the new password twice, refuses while the server runs, and the workbench's
-log then says that the password was set by a command on the server machine. Whoever can
-run this can already read the data directory.
+(`scripts/start-forai.sh --reset-password …` on Linux; `scripts\start-forai.ps1
+-ResetPassword …` in PowerShell.) It asks for the new password twice, refuses while the
+server runs, and the workbench's log then says that the password was set by a command on
+the server machine. Whoever can run this can already read the data directory. The plain
+line `python.exe -m forai …` does not work in an installed bundle: the script sets where
+the program is.
+
+Both commands read their answers as lines from standard input when that is not a console,
+so that a script can give them; they end with 0 when it was done and with another number
+and one sentence when it was not. Neither has been run on a Windows workstation; the
+Windows check that runs on every push starts both through `start-forai.bat`.
 
 ## Running as a service
 

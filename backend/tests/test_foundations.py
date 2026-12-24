@@ -155,11 +155,11 @@ def test_request_guard_reads_host_and_origin_exactly(env) -> None:
 
 
 def test_state_changing_requests_need_the_application_header(tmp_path: Path) -> None:
-    from conftest import BASE_URL, build_env
+    from conftest import BASE_URL, LOCAL, build_env
     from fastapi.testclient import TestClient
 
     app, _ = build_env(tmp_path)
-    with TestClient(app, base_url=BASE_URL) as bare:  # as a form on another page would send it
+    with TestClient(app, base_url=BASE_URL, client=LOCAL) as bare:  # as a form on another page would send it
         for method, url in (("POST", "/api/cases"), ("PUT", "/api/settings/examiner"),
                             ("DELETE", "/api/cases/x"), ("PATCH", "/api/cases/x")):
             response = bare.request(method, url, content=b"{}",
@@ -172,7 +172,7 @@ def test_state_changing_requests_need_the_application_header(tmp_path: Path) -> 
 
 
 def test_unexpected_errors_keep_the_security_headers_and_hide_details(tmp_path: Path, monkeypatch) -> None:
-    from conftest import BASE_URL, build_env
+    from conftest import BASE_URL, LOCAL, build_env
     from fastapi.testclient import TestClient
 
     from forai import cases
@@ -182,7 +182,7 @@ def test_unexpected_errors_keep_the_security_headers_and_hide_details(tmp_path: 
     def boom(self):
         raise RuntimeError("secret detail /some/path")
 
-    with TestClient(app, base_url=BASE_URL, raise_server_exceptions=False) as client:
+    with TestClient(app, base_url=BASE_URL, client=LOCAL, raise_server_exceptions=False) as client:
         monkeypatch.setattr(cases.CaseStore, "list_cases", boom)
         response = client.get("/api/cases")
     assert response.status_code == 500
@@ -194,11 +194,11 @@ def test_unexpected_errors_keep_the_security_headers_and_hide_details(tmp_path: 
 
 
 def test_examiner_profile_is_required(tmp_path: Path) -> None:
-    from conftest import BASE_URL, build_env
+    from conftest import BASE_URL, LOCAL, build_env
     from fastapi.testclient import TestClient
 
     app, _ = build_env(tmp_path)
-    with TestClient(app, base_url=BASE_URL, headers={"X-ForAI-Request": "1"}) as client:
+    with TestClient(app, base_url=BASE_URL, client=LOCAL, headers={"X-ForAI-Request": "1"}) as client:
         response = client.post("/api/cases", json={"case_number": "X", "name": "Y"})
         assert response.status_code == 428
         assert response.json()["error"]["code"] == "examiner_required"
@@ -206,24 +206,25 @@ def test_examiner_profile_is_required(tmp_path: Path) -> None:
 
 
 def test_only_one_application_per_data_directory(tmp_path: Path) -> None:
-    from conftest import BASE_URL, build_env
+    from conftest import BASE_URL, LOCAL, build_env
     from fastapi.testclient import TestClient
 
     from forai.instance import AlreadyRunning, InstanceLock
 
     first, cfg = build_env(tmp_path)
     second, _ = build_env(tmp_path)
-    with TestClient(first, base_url=BASE_URL) as running:
+    with TestClient(first, base_url=BASE_URL, client=LOCAL) as running:
         assert running.get("/api/health").status_code == 200
         # A second server on the same data directory refuses to start, before it touches
         # anything (it would otherwise mark the first one's running jobs as interrupted).
-        with pytest.raises(AlreadyRunning, match="already running"), TestClient(second, base_url=BASE_URL):
+        with pytest.raises(AlreadyRunning, match="already running"), \
+                TestClient(second, base_url=BASE_URL, client=LOCAL):
             pass
         with pytest.raises(AlreadyRunning):
             InstanceLock(cfg.data_dir / "forai.lock").acquire()
     # Once the first has stopped, the directory is free again; a stale file does not block.
     assert (cfg.data_dir / "forai.lock").exists()
-    with TestClient(second, base_url=BASE_URL) as later:
+    with TestClient(second, base_url=BASE_URL, client=LOCAL) as later:
         assert later.get("/api/health").status_code == 200
 
 

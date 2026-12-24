@@ -11,10 +11,11 @@ import {
   type ReactNode,
 } from "react";
 
-import { ApiError, errorMessage, get } from "../api/client";
+import { ApiError, errorMessage, get, isOnTimer, onTimer } from "../api/client";
 import type { CaseInfo, CaseListItem, IndexStatus, Status } from "../api/types";
-import { readJson, writeJson } from "../lib/storage";
+import { readOwned, writeOwned } from "../lib/storage";
 import { applyTheme, loadTheme, saveTheme, type ThemeChoice } from "../lib/theme";
+import { useSession } from "./session";
 
 export interface Toast {
   id: number;
@@ -59,10 +60,12 @@ export function useApp(): AppState {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  // Fixed for as long as this is on the page: another account gets a new AppProvider.
+  const owner = useSession().account?.id ?? null;
   const [status, setStatus] = useState<Status | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [cases, setCases] = useState<CaseListItem[]>([]);
-  const [caseUuid, setCaseUuid] = useState<string | null>(() => readJson<string | null>(CASE_KEY, null));
+  const [caseUuid, setCaseUuid] = useState<string | null>(() => readOwned<string | null>(CASE_KEY, owner, null));
   const [currentCase, setCurrentCase] = useState<CaseInfo | null>(null);
   const [caseError, setCaseError] = useState<string | null>(null);
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
@@ -108,13 +111,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshStatus = useCallback(async () => {
+    const timed = isOnTimer();
     try {
       setStatus(await get<Status>("/api/status"));
       setStatusError(null);
     } catch (err) {
       setStatusError(errorMessage(err));
     }
-    await refreshIndex();
+    await (timed ? onTimer(refreshIndex) : refreshIndex());
   }, [refreshIndex]);
 
   const refreshCases = useCallback(async () => {
@@ -145,32 +149,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (err instanceof ApiError && err.status === 404) {
         // The stored case no longer exists (deleted, or a different data directory).
         setCaseUuid(null);
-        writeJson(CASE_KEY, null);
+        writeOwned(CASE_KEY, owner, null);
         setCaseError(null);
       } else {
         setCaseError(errorMessage(err));
       }
     }
-  }, []);
+  }, [owner]);
 
   const openCase = useCallback((uuid: string | null) => {
     caseRef.current = uuid;
     setCaseUuid(uuid);
     setCurrentCase(null);
     setIndexStatus(null);
-    writeJson(CASE_KEY, uuid);
-  }, []);
+    writeOwned(CASE_KEY, owner, uuid);
+  }, [owner]);
 
   useEffect(() => {
-    setPinned(caseUuid ? readJson<number[]>(`forai.pins.${caseUuid}`, []) : []);
+    setPinned(caseUuid ? readOwned<number[]>(`forai.pins.${caseUuid}`, owner, []) : []);
     void refreshCase();
     void refreshIndex();
-  }, [caseUuid, refreshCase, refreshIndex]);
+  }, [caseUuid, owner, refreshCase, refreshIndex]);
 
   useEffect(() => {
     void refreshStatus();
     void refreshCases();
-    const timer = window.setInterval(() => void refreshStatus(), STATUS_INTERVAL_MS);
+    const timer = window.setInterval(() => onTimer(() => void refreshStatus()), STATUS_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [refreshStatus, refreshCases]);
 
@@ -199,18 +203,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
           notify(`At most ${MAX_PINS} records can be pinned for one question.`, "error");
           return current;
         } else next = [...current, artifactId];
-        writeJson(`forai.pins.${uuid}`, next);
+        writeOwned(`forai.pins.${uuid}`, owner, next);
         return next;
       });
     },
-    [notify],
+    [notify, owner],
   );
 
   const clearPins = useCallback(() => {
     const uuid = caseRef.current;
-    if (uuid) writeJson(`forai.pins.${uuid}`, []);
+    if (uuid) writeOwned(`forai.pins.${uuid}`, owner, []);
     setPinned([]);
-  }, []);
+  }, [owner]);
 
   const value = useMemo<AppState>(
     () => ({

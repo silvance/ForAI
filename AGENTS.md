@@ -322,7 +322,22 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   `Depends(get_case)` (it logs the first opening in a session). Passwords, tokens and
   what is stored about them go into no log, no answer and no error message; a change to
   an account is made in `auth/accounts.py` with its log entry, so that
-  `compared_with_log` still agrees. Do not weaken `config.start_refusal`.
+  `compared_with_log` still agrees. Do not weaken `config.start_refusal` or the guard's
+  refusal of other machines without accounts and HTTPS.
+* What changes an account or its sessions holds `AppState.account_lock` over the database
+  change and the change of the sessions together; hash before taking it, and take it
+  before a transaction, never inside one. A sign-in begins its session under it, after
+  `accounts.unchanged`. A test forces both orders of any two that can overlap
+  (`tests/test_accounts_guarantees.py::Held`).
+* A request that the page makes without anybody doing something carries `X-ForAI-Timer`,
+  or an unattended page stays signed in. `useInterval` and `onTimer` (`frontend/src/api/
+  client.ts`) add it: never call `setInterval` for a request without them, and send every
+  request through `send`/`api`/`uploadRaw`, never `fetch`. What an examiner chose is
+  stored with `writeOwned`, never `writeJson`: the next examiner uses the same browser.
+* The commands `--first-account` and `--reset-password` are run by examiners through
+  `scripts/start-forai.*`: one sentence and an exit code for every outcome, answers as
+  lines of standard input when it is not a console. A new one gets a line in
+  `start-forai.bat` (no browser, no pause) and in the Windows install check.
 * Every state-changing request must carry the `X-ForAI-Request` header
   (`forai/security.py`). The UI adds it in `frontend/src/api/client.ts`; anything else that
   calls the API (tests, scripts) must add it too. Do not exempt an endpoint.

@@ -24,6 +24,9 @@ from forai.main import create_app  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 BASE_URL = "http://127.0.0.1:8765"
+# The test client says "testclient" where a server names the address a connection came
+# from; the request guard answers this machine only (or others with accounts and HTTPS).
+LOCAL = ("127.0.0.1", 50000)
 EXAMINER = {"name": "Test Examiner", "examiner_id": "EX-001", "organization": "Synthetic Lab"}
 
 
@@ -163,7 +166,7 @@ def build_env(tmp_path: Path, **config: Any) -> tuple[Any, AppConfig]:
 @pytest.fixture()
 def env(tmp_path: Path) -> Iterator[Env]:
     app, cfg = build_env(tmp_path)
-    with TestClient(app, base_url=BASE_URL, headers={"X-ForAI-Request": "1"}) as client:
+    with TestClient(app, base_url=BASE_URL, headers={"X-ForAI-Request": "1"}, client=LOCAL) as client:
         e = Env(client=client, state=app.state.forai, config=cfg, tmp=tmp_path)
         e.ok(client.put("/api/settings/examiner", json=EXAMINER))
         yield e

@@ -5,10 +5,15 @@
     powershell -ExecutionPolicy Bypass -File scripts\start-forai.ps1
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\start-forai.ps1 -NoBrowser -Config D:\forai.toml
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\start-forai.ps1 -FirstAccount SIGN-IN-NAME
+    Makes the first account on this machine and ends. -ResetPassword SIGN-IN-NAME sets a new password.
 #>
 param(
     [string]$Config = "",
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [string]$FirstAccount = "",
+    [string]$ResetPassword = ""
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -33,11 +38,17 @@ $arguments = @("-m", "forai")
 $default = Join-Path $root "forai.toml"
 if ($Config -eq "" -and (Test-Path -LiteralPath $default)) { $Config = $default }
 if ($Config -ne "") { $arguments += @("--config", $Config) }
-if (-not $NoBrowser) { $arguments += "--open-browser" }
+$command = $true
+if ($FirstAccount -ne "") { $arguments += @("--first-account", $FirstAccount) }
+elseif ($ResetPassword -ne "") { $arguments += @("--reset-password", $ResetPassword) }
+else {
+    $command = $false
+    if (-not $NoBrowser) { $arguments += "--open-browser" }
+}
 
 Push-Location -LiteralPath $root
 try {
-    Write-Host "Starting ForAI Workbench. Press Ctrl+C to stop it."
+    if (-not $command) { Write-Host "Starting ForAI Workbench. Press Ctrl+C to stop it." }
     & $python @arguments
     exit $LASTEXITCODE
 } finally {

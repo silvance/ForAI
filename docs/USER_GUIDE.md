@@ -24,7 +24,8 @@ the importers read file formats (§4 lists them), not the layout of any tool.
 2. Open **Settings** (`g` then `t`).
    * **Examiner profile** - your name and identifier. They are written into every audit
      entry. Nothing can be created or changed until this is filled in. It is a
-     declaration, not a login: the workbench has no user accounts.
+     declaration, not a login. (Where your workbench was set up with accounts there is no
+     such form: see the next section.)
    * **Inference server** - the address of your Ollama server (default
      `http://127.0.0.1:11434`). Press **Test connection**; the models the server reports
      are then offered in the model lists. Choose a chat model and, for semantic search, an
@@ -44,11 +45,19 @@ If your workbench was set up with accounts (`DEPLOYMENT.md`), the first thing yo
   changes the name; the identifier never changes). **Settings → Your account** shows
   them and lets you change your password. There is no examiner profile to fill in.
 * **A password you were given has to be replaced** before anything else, so that nobody
-  else knows the password your work is recorded under. At least 12 characters.
+  else knows the password your work is recorded under. At least 12 characters. How your
+  keyboard writes a character does not matter ("é" as one or as two, a wide or a normal
+  letter): the password is brought into one form before it is counted and compared.
 * **Sign out** (top right) when you leave the machine. A session that is not used for a
-  while ends by itself (30 minutes unless your administrator changed it), and every
-  session ends after some hours and when the server is restarted. When a session ends,
-  everything is taken off the page, and **text you had typed and not saved is lost**.
+  while ends by itself (30 minutes unless your administrator changed it), also while the
+  page is open on a running job; a long upload or an answer being written keeps it going
+  until it is done. Every session ends after some hours and when the server is restarted.
+  When a session ends, everything is taken off the page, and **text you had typed and not
+  saved is lost**.
+* **The case you had open and the records you pinned** come back when you sign in again in
+  the same browser. Another examiner who signs in there does not get them. If somebody
+  signs in under another account in a second tab, the page in your tab is replaced by
+  theirs: one browser has one session.
 * **Every examiner with an account can open every case** and change it. What each did is
   in the case's audit log under their name; the first time you open a case in a session
   is an entry of its own (`case.accessed`).
@@ -68,7 +77,10 @@ If your workbench was set up with accounts (`DEPLOYMENT.md`), the first thing yo
 * **New case** needs a case number (unique) and a name. Each case is its own folder and
   database; nothing is shared between cases.
 * Choose the open case with the selector in the top bar.
-* **Archive** makes a case read-only until you **Reopen** it.
+* **Archive** makes a case read-only until you **Reopen** it. Its audit log still grows
+  where examiners sign in: the first time somebody opens the case in a session is an
+  entry, archived or not. The head hash you noted when archiving stays the hash of that
+  entry (compare it with the entry of the same number), but is no longer the newest.
 * **Export** writes a single archive (`.forai-case.zip`) into the exports folder and shows
   its SHA-256: record that hash in your notes. The archive holds the database, the source
   copies kept inside the case and the vector index. Sources that were registered *in
@@ -79,7 +91,8 @@ If your workbench was set up with accounts (`DEPLOYMENT.md`), the first thing yo
   already present (same identifier or number) is refused.
 * **Delete** asks you to type the case number. It removes the case folder using ordinary
   file deletion (not secure erasure). Export archives made earlier stay in the exports
-  folder; the workbench tells you when some remain.
+  folder; the workbench tells you when some remain. A case whose database is missing or
+  cannot be read can be deleted, too; the workbench's log then says so.
 
 A case cannot be archived, exported or deleted while a job is running in it or an answer
 is being generated.
@@ -939,15 +952,20 @@ passage list to see it as imported.
 * Entries are chained by hash; they cannot be edited or removed through the application.
 * Every entry names the examiner who caused it. Where examiners sign in, that is the
   account that was signed in, and `case.accessed` entries show when each examiner first
-  opened the case in a session and from which address. Without accounts it is the
+  opened the case in a session and from which address - of an archived case as well, so
+  the head of its log moves on when it is opened. Without accounts it is the
   examiner profile of the workbench, which is a declaration.
+* Stopping a job or an answer is an entry (`job.cancel_requested`,
+  `ai.run.cancel_requested`), under the name of whoever stopped it.
 * **Verify log and records** rechecks the chain, every AI run record, every stored
   record against the hash logged when its import finished, every version of your notes,
   bookmarks, findings, identity groups, conversation profiles, triage criteria and
   decisions and translations, every rating and translation by a model against its run,
   and the database structure.
   The result lists what was covered and what was not.
-* **Export (JSONL)** downloads the log as JSON Lines with the verification result.
+* **Export (JSONL)** downloads the log as JSON Lines with the verification result. That it
+  was exported, by whom and with which head is the next entry of the log
+  (`audit.exported`); it is not in the file.
 * The head hash is shown at the top. **Record it in your case notes** (or keep the
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
@@ -969,6 +987,8 @@ system) is chosen in **Settings → Appearance**.
 
 | What you see | What it means / what to do |
 | --- | --- |
+| "another task has been writing to this database…" | an import or another examiner's change is being stored; try again in a moment |
+| "Another account is signed in in this browser now" | somebody signed in under another account in a second tab; the page now shows theirs |
 | "Set the examiner profile" | fill in Settings → Examiner profile |
 | Inference server unreachable | check that Ollama is running and the address in Settings; the rest of the workbench keeps working without it |
 | "model not found" / "remote model" | the model is not on the server, or is served from elsewhere; choose a local model |

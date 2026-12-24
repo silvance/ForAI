@@ -14,13 +14,22 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from forai import __version__, audit, integrity
-from forai.api.deps import AppState, get_actor, get_case, get_open_case, get_state
+from forai.api.deps import (
+    AppState,
+    actor_or_system,
+    get_actor,
+    get_case,
+    get_examiner,
+    get_open_case,
+    get_state,
+)
 from forai.audit import Actor
 from forai.cases import CaseRef
+from forai.db import tx
 from forai.errors import Conflict, NotFound
 from forai.rag import records
 from forai.rag import service as rag
-from forai.settings import load_inference
+from forai.settings import ExaminerProfile, load_inference
 from forai.util import utc_now
 
 router = APIRouter(prefix="/api/cases/{case_uuid}")
@@ -68,10 +77,18 @@ async def chat(body: rag.ChatRequest, case: CaseRef = Depends(get_open_case),
 
 @router.post("/chat/{run_uuid}/cancel")
 async def cancel_chat(run_uuid: str, case: CaseRef = Depends(get_case),
-                      state: AppState = Depends(get_state)) -> dict[str, Any]:
+                      state: AppState = Depends(get_state),
+                      actor: Actor = Depends(get_actor)) -> dict[str, Any]:
     event = state.active_runs.get((case.case_uuid, run_uuid))  # only this case's runs
     if event is None:
         raise NotFound("no active run with this identifier")
+
+    def log() -> None:
+        with state.store.open_db(case) as conn, tx(conn):
+            audit.append(conn, case.case_uuid, actor, "ai.run.cancel_requested", object_type="ai_run",
+                         object_id=run_uuid)
+
+    await run_in_threadpool(log)
     event.set()
     return {"run_uuid": run_uuid, "cancel_requested": True}
 
@@ -162,13 +179,21 @@ def audit_verify(case: CaseRef = Depends(get_case),
 
 @router.get("/audit/export")
 def audit_export(case: CaseRef = Depends(get_case),
-                 state: AppState = Depends(get_state)) -> StreamingResponse:
+                 state: AppState = Depends(get_state),
+                 examiner: ExaminerProfile = Depends(get_examiner)) -> StreamingResponse:
     """The complete audit log as JSON Lines: a header line, every entry, and a trailer
-    holding the head hash and the verification result at export time."""
+    holding the head hash and the verification result at export time. That it was exported,
+    and with which head, is the next entry of the log and so not in the file."""
+    with state.store.open_db(case) as conn:
+        verification = integrity.verify_case(conn, case.case_uuid)
+        with tx(conn):
+            audit.append(conn, case.case_uuid, actor_or_system(examiner), "audit.exported",
+                         object_type="case", object_id=case.case_uuid,
+                         payload={"head_seq": verification["head_seq"],
+                                  "head_hash": verification["head_hash"]})
 
     def lines() -> Iterator[bytes]:
         with state.store.open_db(case) as conn:
-            verification = integrity.verify_case(conn, case.case_uuid)
             yield (json.dumps({"type": "forai-audit-export", "case_uuid": case.case_uuid,
                                "case_number": case.case_number, "exported_at": utc_now(),
                                "software_version": __version__,

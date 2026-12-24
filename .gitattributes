@@ -2,6 +2,7 @@
 *.ps1 text eol=crlf
 *.sh text eol=lf
 *.py text eol=lf
+*.pem text eol=lf
 samples/synthetic/data/** -text
 backend/tests/data/*.xlsx -text
 backend/tests/data/*.docx -text

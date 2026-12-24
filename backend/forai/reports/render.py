@@ -253,6 +253,11 @@ def _examiners(history: dict[str, Any]) -> list[Any]:
                              "log of the case names the examiner of every entry.")]
     more = history["examiners_count"] - len(people)
     rest = [("p", f"{more} more name(s) are in the log and not listed here.")] if more > 0 else []
+    present = sum(p["entries"] for p in people)
+    if more == 0 and present < history["audit_entries"]:
+        rest = [("p", f"Entries are missing from the audit log: its last entry has the number "
+                      f"{history['audit_entries']} and it holds {present}, so at least "
+                      f"{history['audit_entries'] - present} are gone. Who they named is not known.")]
     return [label,
             ("table", ["Name", "Identifier", "Entries", "First", "Last"],
              [["the workbench itself" if (p["name"], p["id"]) == ("system", "system") else p["name"],

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,7 +37,7 @@ from forai.cases import CaseStore
 from forai.comms.derive import run_derivation
 from forai.comms.summary import run_summary
 from forai.config import AppConfig, load_config, start_refusal
-from forai.db.core import SchemaError
+from forai.db.core import SchemaError, is_busy
 from forai.documents.analysis import run_analysis
 from forai.entities.names import run_name_suggestion
 from forai.entities.service import run_extraction
@@ -118,6 +119,13 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     @app.exception_handler(SchemaError)
     async def _schema_error(_: Request, exc: SchemaError) -> JSONResponse:
         return error(500, "schema_error", str(exc))
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def _database_error(_: Request, exc: sqlite3.OperationalError) -> JSONResponse:
+        if not is_busy(exc):
+            raise exc
+        return error(503, "database_busy", "another task has been writing to this database for longer "
+                                           "than this request waits; try again in a moment")
 
     @app.exception_handler(OverflowError)
     async def _too_large(_: Request, exc: OverflowError) -> JSONResponse:

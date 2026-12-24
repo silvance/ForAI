@@ -23,7 +23,14 @@ from forai import __version__, audit, integrity
 from forai.audit import Actor
 from forai.config import AppConfig
 from forai.db import connect, migrate, tx
-from forai.db.core import checkpoint, latest_version, reference_fingerprint, schema_fingerprint
+from forai.db.core import (
+    SchemaError,
+    checkpoint,
+    is_busy,
+    latest_version,
+    reference_fingerprint,
+    schema_fingerprint,
+)
 from forai.errors import Conflict, Invalid, NotFound
 from forai.settings import ExaminerProfile
 from forai.util import force_rmtree, utc_now
@@ -342,11 +349,18 @@ class CaseStore:
         if confirm_case_number != case.case_number:
             raise Invalid("confirmation does not match the case number")
         # A deletion that was interrupted (folder gone, registry entry left) can be finished.
-        head_seq, head_hash, artifacts = 0, "", 0
+        # So can that of a case whose database cannot be read, and the log then says so.
+        head_seq, head_hash, artifacts, database = 0, "", 0, "missing"
         if case.db_path.is_file():
-            with self.open_db(case) as conn:
-                head_seq, head_hash = audit.head(conn, case.case_uuid)
-                artifacts = conn.execute("SELECT COALESCE(MAX(id), 0) FROM artifacts").fetchone()[0]
+            try:
+                with self.open_db(case) as conn:
+                    head_seq, head_hash = audit.head(conn, case.case_uuid)
+                    artifacts = conn.execute("SELECT COALESCE(MAX(id), 0) FROM artifacts").fetchone()[0]
+                database = "read"
+            except (sqlite3.Error, SchemaError) as exc:
+                if isinstance(exc, sqlite3.Error) and is_busy(exc):
+                    raise                      # somebody is writing to it: it can be read
+                head_seq, head_hash, artifacts, database = 0, "", 0, "unreadable"
         if case.directory.exists():
             force_rmtree(case.directory)
         with self.registry() as reg, tx(reg):
@@ -355,7 +369,7 @@ class CaseStore:
                          object_id=case.case_uuid,
                          payload={"case_number": case.case_number, "name": case.name,
                                   "final_audit_seq": head_seq, "final_audit_hash": head_hash,
-                                  "artifacts": artifacts})
+                                  "artifacts": artifacts, "database": database})
 
     # ---- export / import ------------------------------------------------------------
 
@@ -452,6 +466,12 @@ class CaseStore:
         if not path.is_file():
             raise NotFound("export not found")
         return path
+
+    def log_export_fetched(self, path: Path, actor: Actor) -> None:
+        with self.registry() as reg, tx(reg):
+            audit.append(reg, REGISTRY_SCOPE, actor, "export.fetched", object_type="export",
+                         object_id=path.name, payload={"file_name": path.name,
+                                                       "size": path.stat().st_size})
 
     def import_archive(self, archive: Path, actor: Actor) -> dict[str, Any]:
         """Restore a case from an archive produced by :meth:`export`."""

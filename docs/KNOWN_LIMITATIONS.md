@@ -376,8 +376,9 @@ unless configured.
 * **Tried on one machine only.** The automated tests (several signed-in browsers against
   one application; a real server process with HTTPS and a certificate made for the
   tests, on Linux and on the hosted Windows machine) and one pass with Chromium on the
-  same Linux machine, over HTTP and HTTPS. **Never tried:** a second machine, a real
-  network, a Windows workstation or a browser on Windows, a certificate from a real
+  same Linux machine, over HTTP and HTTPS, before the changes made after the review of
+  this package. **Never tried:** a second machine, a real network, IPv6 (`host = "::"`;
+  the address printed at the start follows from Python's documentation), a Windows workstation or a browser on Windows, a certificate from a real
   certificate authority, more than a handful of sessions at once, a slow or lossy
   network. Nobody has attacked it but its author and the reviews recorded in the
   changelog.
@@ -388,26 +389,53 @@ unless configured.
   and signing in. The workbench's log shows the reset and the sign-in; nothing prevents
   it. Whoever can run commands on the server machine can do the same with
   `--reset-password`, and can read every case file directly.
+* **The commands `--first-account` and `--reset-password`** were run on Linux, through
+  the interpreter and through `start-forai.sh`. On Windows they are part of the check
+  that runs on a hosted machine at every push; typing at a console there, and
+  `start-forai.ps1` with `-FirstAccount` or `-ResetPassword`, were never tried.
 * **Looking is not logged.** The first time in a session that an examiner opens a case
   is logged; which records were then read, searched for or shown is not. Changes, model
-  runs, exports and reports are.
+  runs, exports, reports, and the fetching of a file from the exports folder are - the
+  last when it is given, not whether it arrived.
+* **Opening an archived case moves the head of its log.** Archived means that nothing in
+  the case changes, not that its log ends: the first opening in a session is an entry
+  there as well, and so is an export of the log. A head hash noted when the case was
+  archived is then no longer the newest; it stays the hash of the entry with the number
+  noted beside it.
+* **Unseen characters are taken out of names and identifiers**, all of the Unicode
+  categories for control, format, private and unassigned characters. That includes the
+  joiners some scripts use in names (Persian, several Indian ones); a space stands in
+  their place. Letters that look alike in two scripts are not told apart. A password made
+  before passwords were brought into one form (NFKC) and holding characters that this
+  form changes no longer matches and has to be set anew.
 * **A password is checked for its length only** (12 characters). No list of common
   passwords, no second factor, no expiry, no history. A lost password is set anew by an
   administrator; there is no recovery by the examiner alone.
 * **Sessions are kept in memory.** Restarting the server signs everyone out. When a
   session ends - by sign-out, idle time, age or restart - the page is cleared and text
   that was typed and not saved is lost; nothing warns before the idle time runs out.
-* **A page that polls keeps a session in use.** The status line does not, but a page
-  left open on a running job asks for its progress and counts as use until the job ends.
+* **What counts as use is what the page says.** Requests made by a timer, or sent when
+  nobody touched the page in the last five seconds, do not count; a request that somebody
+  asked for counts from its beginning to its end, so an upload that never ends keeps the
+  session until `session_hours`. Reading without asking the server for anything is not
+  use: it cannot be seen.
+* **The browser keeps some traces.** The open case and the pinned records stay in its
+  storage for the account that chose them until another account signs in there, and the
+  addresses visited (record ids, search text) in its own history.
+* **Many sign-ins at one moment** from one address: when more than six passwords are being
+  compared for it, the next is told to try again in a second, also with a right password.
+  Behind a proxy all examiners have one address.
 * **A known sign-in name can be kept closed** by someone on the network who fails on
   purpose (30 seconds, doubling to a quarter of an hour). The address is in the log.
 * **The address in the log is the connection's.** Behind a reverse proxy it is the
   proxy's address; forwarded-for headers are not read, and a proxy on the server machine
-  itself would make every examiner look local (the first account could then be made from
-  the network if the proxy also rewrote the Host name to a loopback one - do not put
-  such a proxy in front before the first account exists).
+  itself would make every examiner look local: the guard that answers other machines only
+  with accounts and HTTPS then sees none, and the first account could be made from the
+  network if the proxy also rewrote the Host name to a loopback one. Do not put such a
+  proxy in front before the first account exists, or without accounts at all.
 * **HTTPS is whatever the Python it runs on offers** with the certificate the site
-  supplies: no protocol or cipher settings, no client certificates, no automatic renewal
+  supplies: no protocol or cipher settings, no client certificates, no key protected by a
+  password, no warning when a certificate is about to expire or has, no automatic renewal
   (replace the files and restart). The workbench makes no certificate.
 * **One server process.** All examiners share its job limit (`max_concurrent_jobs`), its
   one model server and its one set of model settings. A long import by one examiner

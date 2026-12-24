@@ -622,14 +622,32 @@ D-34; how to set it up is in `DEPLOYMENT.md`, what it does not protect against i
 * **One switch, read at start.** `config.accounts`. Without it nothing below exists for
   a request: the account routes answer 404 and the examiner is the one profile in the
   registry. `config.start_refusal` refuses a listening address other than loopback
-  unless accounts are on and a certificate and key are named; it is asked by
-  `python -m forai` (one sentence, exit code 4) and again inside `create_app`.
+  unless accounts are on and a certificate and key are named, and a certificate and key
+  that OpenSSL does not load; it is asked by `python -m forai` (one sentence, exit code 4)
+  and again inside `create_app`. It judges the configuration only. Whatever serves the
+  application, `RequestGuard` answers a client address that is not loopback only with
+  accounts on and over HTTPS (403 `network_not_permitted`). `uvicorn` is started with
+  `proxy_headers=False`, so the client address is the connection's.
 * **Accounts** are rows of the registry (`accounts`, registry migration 2), changed
   only by `auth/accounts.py`, each change with an entry of the registry's log in the
   same transaction. Passwords are scrypt hashes (standard library; no dependency was
-  added).
+  added) of the password in the form NFKC. `accounts.sign_in_name` makes the one name
+  that is counted, looked up and logged from what was typed.
 * **Sessions** are objects in memory (`auth/sessions.py`), found by the SHA-256 of a
   random token that travels in a cookie. Nothing about a session is written to a disk.
+  A request that counts as use counts from `find(running=True)` to `finished`; a request
+  with the header `X-ForAI-Timer: 1`, `GET /api/status` and `GET /api/session` do not.
+* **One lock for accounts and sessions** (`AppState.account_lock`; there is one process
+  per data directory). A password is compared or hashed outside it. Inside it: the last
+  step of a sign-in (read the account again, refuse unless it is enabled and still has the
+  password record that was checked, log, begin the session), and every change of an
+  account with the ending or updating of its sessions. An own password change is stored
+  only while the record it checked is the stored one (409 `account_changed_meanwhile`).
+* **The throttle** is asked with `reserve` before a password is compared: it holds a place
+  among the attempts that may fail, until `release`.
+* **Commands** (`__main__.py`): `--first-account` writes the registry only, in the one
+  transaction of `create_first`, also beside a running server; `--reset-password` takes
+  the server's lock, because sessions of the account could not be ended from outside.
 * **Enforcement is in the request guard**, before routing: with accounts on, a request
   to `/api/` without a live session is answered 401 there, unless method and path are
   one of five written out in `security.py`. A route therefore cannot be added without
@@ -637,7 +655,11 @@ D-34; how to set it up is in `DEPLOYMENT.md`, what it does not protect against i
   there: `get_examiner` (who acts - the account, or without accounts the profile),
   `get_actor` (the same as the audit log's `Actor`), `require_administrator`, and
   `get_case`, which writes `case.accessed` into the case's log the first time a
-  session opens that case.
+  session opens that case (`Sessions.open_case`: requests of the session that arrive
+  meanwhile wait until the entry is committed, or fail with it). Only the deletion of a
+  case takes `get_case_entry` instead, which needs no readable case database.
+* **A database another connection writes to for longer than `db.core.BUSY_SECONDS`** is
+  answered 503 `database_busy`, on every route.
 * **Nothing else changed for several examiners.** There is still one server process
   per data directory (`instance.py`), every write is a `BEGIN IMMEDIATE` transaction
   on one case's database, and the records examiners write are versions that name the
@@ -646,9 +668,19 @@ D-34; how to set it up is in `DEPLOYMENT.md`, what it does not protect against i
   started them and run on after that examiner signs out.
 * **The page** asks `/api/session` before anything else (`state/session.tsx`). Until
   the answer says that somebody is signed in, nothing of the application is mounted;
-  when any request is answered `sign_in_required`, everything is unmounted again.
+  when any request is answered `sign_in_required`, everything is unmounted again. The
+  page sends the id of the account it is shown for (`X-ForAI-Account`); the guard refuses
+  a request meant for another account than the session's (409 `account_changed`) and
+  names the session's in every answer. `api/client.ts` hands on no answer and sends no
+  request once they differ, and the gate asks again who is signed in. What an account
+  chose is stored with its id (`lib/storage.ts::readOwned`). `client.ts` also marks what
+  nobody asked for: requests sent inside `onTimer` (every `useInterval` and the status
+  line), and any sent when nobody touched the page in the last five seconds, which covers
+  what a page loads again because a job went on.
 * **A report** lists the names and identifiers of the case's log with their number of
-  entries (`reports/build.py::_history`, content format 3).
+  entries (`reports/build.py::_history`, content format 3). When all names are listed and
+  have fewer entries than the number of the log's last entry, entries are missing from the
+  log, and the report says how many.
 
 ### 3.18 User interface
 

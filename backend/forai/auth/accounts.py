@@ -15,6 +15,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import unicodedata
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -37,14 +38,30 @@ _N, _R, _P, _LENGTH = 2**15, 8, 1, 32
 _MAX_MEMORY = 64 * 1024 * 1024
 _AT_ONCE = threading.BoundedSemaphore(4)
 _USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# Characters without a shape of their own (control and format characters), and those that
+# are no character: half a surrogate pair, private use, not assigned.
+_UNSEEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+_RESERVED = frozenset({"system", FIRST})     # identifiers the workbench itself writes
 _COLUMNS = ("id, username, examiner_name, examiner_id, organization, role, disabled,"
             " must_change_password, created_at, created_by, updated_at")
 
 
-def _line(value: str) -> str:
-    """A name as it is written into log entries: one line, nothing that cannot be seen."""
-    return " ".join(_CONTROL.sub(" ", value).split())
+def sign_in_name(value: str) -> str | None:
+    """The sign-in name that ``value`` stands for, or None when no account can have it.
+    The one place that decides it: what is counted, looked up and logged is this."""
+    name = value.strip().lower()
+    return name if _USERNAME.fullmatch(name) else None
+
+
+def _line(value: str, longest: int) -> str:
+    """A name as it is written into log entries: one line, in one Unicode form (NFC),
+    without characters that cannot be seen or are none (a space stands in their place)."""
+    seen = "".join(" " if unicodedata.category(ch) in _UNSEEN else ch
+                   for ch in unicodedata.normalize("NFC", value))
+    line = " ".join(seen.split())
+    if len(line) > longest:
+        raise ValueError(f"at most {longest} characters")
+    return line
 
 
 class _Strict(BaseModel):
@@ -66,16 +83,21 @@ class NewAccount(_Strict):
     @field_validator("username")
     @classmethod
     def _username(cls, value: str) -> str:
-        value = value.strip().lower()
-        if not _USERNAME.fullmatch(value):
+        name = sign_in_name(value)
+        if name is None:
             raise ValueError("a sign-in name is 3 to 64 of the letters a to z, digits, '.', '_' and '-', "
                              "and begins and ends with a letter or digit")
-        return value
+        return name
 
-    @field_validator("examiner_name", "examiner_id", "organization")
+    @field_validator("examiner_name", "organization")
     @classmethod
     def _one_line(cls, value: str) -> str:
-        return _line(value)
+        return _line(value, 200)
+
+    @field_validator("examiner_id")
+    @classmethod
+    def _identifier(cls, value: str) -> str:
+        return _line(value, 100)
 
 
 class AccountChange(_Strict):
@@ -87,10 +109,19 @@ class AccountChange(_Strict):
     @field_validator("examiner_name", "organization")
     @classmethod
     def _one_line(cls, value: str | None) -> str | None:
-        return None if value is None else _line(value)
+        return None if value is None else _line(value, 200)
+
+
+def same_password(password: str) -> str:
+    """One form (NFKC) for all the ways in which keyboards and systems write the same
+    characters: a password typed on another machine is the same password there."""
+    return unicodedata.normalize("NFKC", password)
 
 
 def check_password(password: str, username: str) -> None:
+    password = same_password(password)
+    if any(unicodedata.category(ch) == "Cs" for ch in password):
+        raise Invalid("the password holds something that is not a character", code="password_not_text")
     if len(password) < MIN_PASSWORD:
         raise Invalid(f"a password has at least {MIN_PASSWORD} characters", code="password_too_short")
     if len(password) > MAX_PASSWORD:
@@ -101,8 +132,8 @@ def check_password(password: str, username: str) -> None:
 
 def _derive(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     with _AT_ONCE:
-        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=_LENGTH,
-                              maxmem=_MAX_MEMORY)
+        return hashlib.scrypt(same_password(password).encode("utf-8"), salt=salt, n=n, r=r, p=p,
+                              dklen=_LENGTH, maxmem=_MAX_MEMORY)
 
 
 def hashed(password: str) -> str:
@@ -119,7 +150,7 @@ def matches(password: str, stored: str | None) -> bool:
     """Whether ``password`` is the one ``stored`` was made from. Anything about ``stored``
     that is not as this software writes it (an edited registry) matches nothing; with
     ``None`` the work is done all the same and the answer is no."""
-    if len(password) > MAX_PASSWORD:
+    if len(same_password(password)) > MAX_PASSWORD:
         return False
     known = stored is not None
     try:
@@ -146,10 +177,6 @@ def count(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0])
 
 
-def exists(conn: sqlite3.Connection, username: str) -> bool:
-    return conn.execute("SELECT 1 FROM accounts WHERE username = ?", (username,)).fetchone() is not None
-
-
 def listed(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [public(row) for row in conn.execute(f"SELECT {_COLUMNS} FROM accounts ORDER BY username")]
 
@@ -162,11 +189,11 @@ def by_id(conn: sqlite3.Connection, account_id: int) -> dict[str, Any]:
 
 
 def _insert(conn: sqlite3.Connection, new: NewAccount, by: Actor, created_by: str,
-            must_change: bool) -> dict[str, Any]:
+            must_change: bool, how: str = "") -> dict[str, Any]:
     check_password(new.password, new.username)
     if not new.examiner_name or not new.examiner_id:
         raise Invalid("the examiner's name and identifier are required")
-    if new.examiner_id.lower() in ("system", FIRST):
+    if new.examiner_id.casefold() in _RESERVED:
         raise Invalid("this examiner identifier is used by the workbench itself")
     password = hashed(new.password)          # before the write transaction: it takes a while
     now = utc_now()
@@ -194,14 +221,15 @@ def _insert(conn: sqlite3.Connection, new: NewAccount, by: Actor, created_by: st
                      payload={**{k: account[k] for k in ("username", "examiner_name", "examiner_id",
                                                          "organization", "role", "created_by")},
                               "must_change_password": must_change,
-                              "password_record_sha256": sha256_hex(password)})
+                              "password_record_sha256": sha256_hex(password),
+                              **({"how": how} if how else {})})
     return account
 
 
-def create_first(conn: sqlite3.Connection, new: NewAccount) -> dict[str, Any]:
+def create_first(conn: sqlite3.Connection, new: NewAccount, how: str = "") -> dict[str, Any]:
     """The first account: an administrator, who chose the password themselves."""
     new = new.model_copy(update={"role": "administrator"})
-    return _insert(conn, new, Actor(name=new.examiner_name, id=new.examiner_id), FIRST, False)
+    return _insert(conn, new, Actor(name=new.examiner_name, id=new.examiner_id), FIRST, False, how)
 
 
 def create(conn: sqlite3.Connection, new: NewAccount, by: Actor) -> dict[str, Any]:
@@ -244,14 +272,26 @@ def change(conn: sqlite3.Connection, account_id: int, update: AccountChange, by:
         return by_id(conn, account_id)
 
 
-def set_password(conn: sqlite3.Connection, account_id: int, password: str, by: Actor, *,
-                 own: bool, how: str = "") -> dict[str, Any]:
-    """A new password: the account's own choice (``own``), or one somebody else set,
-    which its owner then has to replace."""
-    account = by_id(conn, account_id)
-    check_password(password, account["username"])
-    stored = hashed(password)
+def prepared_password(conn: sqlite3.Connection, account_id: int, password: str) -> str:
+    """What will be stored of a new password. It takes a while, so it is done before
+    anything is held; ``store_password`` puts it into the account."""
+    check_password(password, by_id(conn, account_id)["username"])
+    return hashed(password)
+
+
+def store_password(conn: sqlite3.Connection, account_id: int, stored: str, by: Actor, *,
+                   replaces: str | None = None, how: str = "") -> dict[str, Any]:
+    """Put a prepared password into the account. ``replaces`` is for the account's own
+    choice: what was stored of the current password when it was checked. If the account
+    has another one by now, or was disabled, nothing is stored. Without it, it is a
+    password somebody else set, which its owner then has to replace."""
+    own = replaces is not None
     with tx(conn):
+        account = by_id(conn, account_id)
+        if own and conn.execute("SELECT 1 FROM accounts WHERE id = ? AND password_json = ? AND disabled = 0",
+                                (account_id, replaces)).fetchone() is None:
+            raise Conflict("the password or the state of this account was changed meanwhile; "
+                           "your new password was not stored", code="account_changed_meanwhile")
         conn.execute("UPDATE accounts SET password_json = ?, must_change_password = ?, updated_at = ?"
                      " WHERE id = ?", (stored, 0 if own else 1, utc_now(), account_id))
         audit.append(conn, REGISTRY_SCOPE, by, "account.password_changed" if own else
@@ -314,12 +354,22 @@ def compared_with_log(conn: sqlite3.Connection) -> dict[str, Any]:
             "problems_at_least": len(problems) > MAX_PROBLEMS}
 
 
-def checked(conn: sqlite3.Connection, username: str, password: str) -> dict[str, Any] | None:
-    """The account, if the name and the password are those of one that is not disabled.
-    The same work is done for a name that does not exist."""
-    row = conn.execute("SELECT * FROM accounts WHERE username = ?",
-                       (username.strip().lower()[:64],)).fetchone()
+def checked(conn: sqlite3.Connection, name: str | None, password: str) -> sqlite3.Row | None:
+    """The account's row, if the name (as ``sign_in_name`` gives it) and the password are
+    those of one that is not disabled. The same work is done for a name that no account
+    has. The row says what was the case when it was read: ``unchanged`` asks again."""
+    row = conn.execute("SELECT * FROM accounts WHERE username = ?", (name,)).fetchone()
     right = matches(password, row["password_json"] if row is not None else None)
-    if row is None or not right or row["disabled"]:
-        return None
-    return public(row)
+    return row if row is not None and right and not row["disabled"] else None
+
+
+def unchanged(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any] | None:
+    """The account as it is now, if it is still one that may sign in with the password
+    that was checked against ``row``."""
+    now = conn.execute("SELECT * FROM accounts WHERE id = ? AND disabled = 0 AND password_json = ?",
+                       (row["id"], row["password_json"])).fetchone()
+    return None if now is None else public(now)
+
+
+def known(conn: sqlite3.Connection, name: str | None) -> bool:
+    return conn.execute("SELECT 1 FROM accounts WHERE username = ?", (name,)).fetchone() is not None

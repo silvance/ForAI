@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { onTimer } from "../api/client";
+
 export interface Loadable<T> {
   data: T | null;
   error: unknown;
@@ -49,13 +51,14 @@ export function useLoad<T>(loader: (() => Promise<T>) | null, deps: unknown[]): 
   return { data, error, loading, reload, setData };
 }
 
-/** Call `fn` every `ms` while `active` is true. */
+/** Call `fn` every `ms` while `active` is true. What it asks the server is marked as asked by
+ * a timer, so that a page nobody uses does not keep its session in use. */
 export function useInterval(fn: () => void, ms: number, active: boolean): void {
   const ref = useRef(fn);
   ref.current = fn;
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => ref.current(), ms);
+    const timer = window.setInterval(() => onTimer(() => ref.current()), ms);
     return () => window.clearInterval(timer);
   }, [ms, active]);
 }

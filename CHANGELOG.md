@@ -166,13 +166,15 @@ true` the workbench is the single-examiner application it was.
   examiner's name and identifier as written into every audit entry, organisation, role
   (administrator or examiner), password as an scrypt hash. An account is disabled, never
   deleted, and its sign-in name and identifier never change. The first account is made
-  in a browser on the server machine, and only there; no default account or password.
+  on the server machine, and only there (in a browser or, since the review below, by a
+  command); no default account or password.
   An account an administrator makes, or whose password someone else set, first has to
   be given a password by its owner.
 * **Sessions** (`forai/auth/sessions.py`): in memory, a random token in a cookie that
   scripts cannot read and other sites cannot send (and, with HTTPS, that only HTTPS
   carries); ended by sign-out, idle time, age, a password change, disabling the account
-  and a restart. Failed sign-ins are slowed per name and per address.
+  and a restart. Failed sign-ins are slowed per name and per address (completely only
+  since the review below).
 * **No request to the API without a session** where accounts are on: decided in the
   request guard before any route. Who acts is the session's account in every route.
 * **Roles.** Only an administrator makes and changes accounts, changes the model
@@ -188,12 +190,13 @@ true` the workbench is the single-examiner application it was.
   1 and 2 are still shown and written, and say that they do not hold the list.
 * **HTTPS** with a certificate and key the site supplies (`tls_certificate`, `tls_key`).
   The workbench makes none.
-* **A lost administrator password**: `python -m forai --reset-password NAME` on the
-  server machine, with the server stopped; the log says that it was done this way.
+* **A lost administrator password**: `scripts\start-forai.bat --reset-password NAME` on
+  the server machine, with the server stopped; the log says that it was done this way.
 * **Pages**: sign-in, the first account, choosing a password, sign-out, Settings → Your
   account, Settings → Accounts (administrators) with the workbench's own log. Nothing of
   the application is on the page until the server says that somebody is signed in, and
-  everything is taken off it when a session ends.
+  everything is taken off the page when a session ends (what stayed in the browser's
+  storage, and who got it, is in the review below).
 * Tried: 82 tests of accounts in the backend (among them one that asks every route the
   application lists without a session, and a real server process with HTTPS; 40 changes
   made to the new code on purpose were each noticed by a test, five of them only after
@@ -201,6 +204,98 @@ true` the workbench is the single-examiner application it was.
   development machine. **Not tried:** a second machine, a network, Windows with a
   browser, a real certificate authority (`docs/KNOWN_LIMITATIONS.md`, "Use by several
   examiners").
+
+#### Fixed after an independent review of accounts and sign-in
+
+A reviewer that had not written the code: 3 findings rated high, 9 medium, 9 low, three
+suspicions, 15 sentences in the documents that were not true, and 39 of 58 changes to the
+code that no test noticed. This is about the package above, which had not been released.
+
+* **A page left open never signed out once a case was open.** The page asks for the status
+  line and for the case's index every ten seconds, and only the first was known not to be
+  use: the session lasted 12 hours, not 30 minutes. Now the page marks every request that
+  a timer makes, and every one that is sent while nobody touched the page for five
+  seconds (a list loaded again because a job went on), with `X-ForAI-Timer`, and such a
+  request is not use. The other way round, a request that somebody asked for is use until
+  it ends: a long upload or an answer being written no longer lets the session idle out.
+* **Disabling an account or resetting its password could be overtaken by a sign-in.**
+  Comparing a password takes a tenth of a second, and a sign-in used the account as it
+  was before that: 10 of 10 accounts disabled in that moment were signed in and working.
+  An own password change could likewise replace an administrator's reset. A sign-in now
+  looks at the account again and begins its session in one step with every change of an
+  account and the ending of its sessions. A password is replaced by its owner only while
+  the one that was checked is the stored one; otherwise the answer is 409
+  (`account_changed_meanwhile`).
+* **The documented network configuration had no way to its first account**: with `host`
+  set to one network address nothing listens on 127.0.0.1. New command, on the server
+  machine, for every configuration: `scripts\start-forai.bat --first-account NAME`. The
+  page and the guide name both ways. With `host = "::"` the address printed at the start
+  is `[::1]`.
+* **The documented command for a lost password did not run** in an installed bundle. It
+  is started through `start-forai.bat`, `.ps1` or `.sh` now. Both commands take their
+  answers as lines of standard input when that is no console, answer with one sentence
+  and an exit code, and are part of the Windows install check. A configuration file that
+  cannot be read is one sentence as well.
+* **Guessing was not slowed for a padded name.** "ada", 70 spaces and an "x" was counted
+  as another name and looked up as `ada`. What is counted, looked up and logged is one
+  name, made in one place; what no account can be called signs nobody in and counts for
+  the address. **A burst passed the limit** (31 and 39 guesses compared of 150 sent at
+  once): an attempt counts from before it is compared, so it is six. **The waiting time
+  never went back**: after a quarter of an hour without a failure it begins at 30 seconds
+  again. **Guesses at the current password** of an open session are logged.
+* **`X-Forwarded-For` was believed** from the server machine and, with a variable in the
+  environment, from anywhere - which allowed a first account from the network. No such
+  header is read (tested with the real process). As a second line the request guard
+  answers another machine only with accounts and HTTPS, whoever serves the application:
+  started with `uvicorn`'s own command on every address, it gave the list of cases away.
+* **The next examiner on a browser got the former one's open case and pinned records**,
+  and was logged as opening that case. Both are stored with the account now and given to
+  no other, and the address is reset when a session ends. **Two tabs**: the page says for
+  which account it is shown, the server refuses a request meant for another one (409
+  `account_changed`), and a page that gets an answer for another account is taken away
+  before the answer is shown. **Signing in again** in a browser ends the session that was
+  there.
+* **Case data was given before its opening was logged** to a second request of the same
+  session, and a locked case database was answered with an internal error. No request
+  gets anything before the entry is stored; a database that is being written to for more
+  than 30 seconds is answered 503 (`database_busy`), on every route.
+* **A case whose database is missing or damaged could not be deleted** with accounts on.
+  It can; the log says that the database could not be read. A case restored from an
+  archive in the same session is logged as opened anew.
+* **A case with entries missing from its log could not have a report**, also without
+  accounts. It can, and the report says that entries are missing and at least how many.
+  (Within content format 3: what a stored report can say is unchanged; one that says
+  fewer entries than the last number was refused before.)
+* **Three things left no trace of who did them**: fetching a file from the exports folder
+  (now `export.fetched` in the workbench's log), exporting a case's audit log
+  (`audit.exported` in that log, with the head exported), and stopping an answer
+  (`ai.run.cancel_requested`).
+* **Names and passwords**: an identifier could be another one, or the workbench's own
+  `system`, with a character in it that cannot be seen. Control, format, private and
+  unassigned characters are taken out of names and identifiers, which are kept in one
+  Unicode form (NFC). Passwords are brought into one form (NFKC) before they are counted
+  and compared. *A password made before this with characters that the form changes, such
+  as a wide letter, has to be set anew.*
+* **A certificate or key that cannot be used** ends the start with one sentence instead
+  of 50 lines. A key protected by a password is refused: nobody may be there to type it.
+* A session cookie sent in two headers is no session (in one header it was not already).
+* Said now, not changed: opening an archived case is an entry of its log, so the head of
+  that log moves on; the head hash noted at the archiving stays the hash of its entry.
+* The test client names a loopback address in every test (it said "testclient", which the
+  guard now refuses); browsers "on another machine" in the tests use HTTPS.
+* Tests: all of the 39 changes are noticed now (of the reviewer's 58, the two that are not
+  change nothing), and all of 117 further changes to the new code, nine of them only
+  after tests were added or corrected. The overlapping requests are forced in both
+  orders by tests, not hoped for.
+* Tried after these changes with two real server processes and Chromium on Linux (one
+  with HTTPS): the pass of before, and what is new - a page left alone for 25 seconds
+  marked every request it made; after a sign-out the next examiner got neither the case
+  nor the address of the one before; a tab left on one account, after another account
+  signed in in a second tab, had its first request refused (409) and showed the page of
+  the account that is signed in.
+* A second test of the Phase 3 gate: two examiners on one case (`test_phase3_gate.py`).
+* **Not tried**: a second machine, a browser on Windows, and IPv6. The start scripts'
+  two commands run on Windows only in the hosted install check.
 
 #### Fixed after an independent review of the importers
 

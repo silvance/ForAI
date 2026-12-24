@@ -419,11 +419,11 @@ def test_preconditions(env, case: str, fake) -> None:
 
 
 def test_chat_requires_an_examiner(tmp_path: Path, fake) -> None:
-    from conftest import BASE_URL, build_env
+    from conftest import BASE_URL, LOCAL, build_env
     from starlette.testclient import TestClient
 
     app, _ = build_env(tmp_path)
-    with TestClient(app, base_url=BASE_URL, headers={"X-ForAI-Request": "1"}) as client:
+    with TestClient(app, base_url=BASE_URL, client=LOCAL, headers={"X-ForAI-Request": "1"}) as client:
         created = client.post("/api/cases", json={"case_number": "C-1", "name": "n"})
         assert created.status_code == 428
         assert created.json()["error"]["code"] == "examiner_required"

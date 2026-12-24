@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Runs the Windows scripts of an offline bundle the way an examiner would: install,
-    start, try to start a second copy, stop, start again, then the demonstration.
+    make the first account and reset its password by command, start, try to start a
+    second copy, stop, start again, then the demonstration.
     Used by .github/workflows/tests.yml; it can be run by hand on a Windows machine too:
         pwsh .github\scripts\windows-install-check.ps1 -Bundle "C:\path to\offline-bundle"
     Synthetic data and the scripted fake model only.
@@ -79,6 +80,39 @@ if ($launcher) {
 } else {
     Write-Host "   SKIPPED: this machine has no Python launcher that finds Python $version. The default path of the installer was not exercised."
 }
+
+Write-Host "== 2c. the first account and a new password, made by commands on the server machine"
+# Accounts are switched on for this step alone, on a data directory of its own.
+$env:FORAI_ACCOUNTS = "true"
+$env:FORAI_DATA_DIR = Join-Path $logs "accounts data"
+$answers = Join-Path $logs "answers.txt"
+function Invoke-Command-Of-Bat($name, $option, $lines) {
+    # One line of standard input for each question, as a script gives them.
+    [System.IO.File]::WriteAllText($answers, (($lines -join "`r`n") + "`r`n"))
+    $process = Start-Logged $name "cmd.exe" @("/c", "call `"$(Join-Path $scripts 'start-forai.bat')`" $option check.admin < `"$answers`"") $Bundle
+    if (-not $process.WaitForExit(90000)) { Fail "$option did not end" }
+    $process.WaitForExit()
+    $said = @(Get-Content -LiteralPath (Join-Path $logs "$name.out.txt"), (Join-Path $logs "$name.err.txt") -ErrorAction SilentlyContinue | Where-Object { $_.Trim() -ne "" })
+    Write-Host ("   {0}: exit code {1}: {2}" -f $option, $process.ExitCode, ($said -join " / "))
+    if ($said.Count -ne 1) { Fail "$option did not say one sentence" }
+    return @{ Code = $process.ExitCode; Said = $said[0] }
+}
+$made = Invoke-Command-Of-Bat "first-account" "--first-account" @("Check Administrator", "CHK-ADMIN", "", "a synthetic password 1", "a synthetic password 1")
+if ($made.Code -ne 0 -or $made.Said -notmatch "The first account check\.admin is made") { Fail "the first account was not made" }
+$again = Invoke-Command-Of-Bat "first-account-again" "--first-account" @("Check Other", "CHK-OTHER", "", "a synthetic password 2", "a synthetic password 2")
+if ($again.Code -ne 2 -or $again.Said -notmatch "an account exists already") { Fail "a second first account was not refused" }
+$differ = Invoke-Command-Of-Bat "reset-differ" "--reset-password" @("a synthetic password 3", "a synthetic password 4")
+if ($differ.Code -ne 2 -or $differ.Said -notmatch "the two were not the same") { Fail "two different passwords were not refused" }
+$reset = Invoke-Command-Of-Bat "reset-password" "--reset-password" @("a synthetic password 3", "a synthetic password 3")
+if ($reset.Code -ne 0 -or $reset.Said -notmatch "The password of check\.admin is set") { Fail "the password was not set" }
+$withAccounts = Start-Logged "start-accounts" "cmd.exe" @("/c", "call `"$(Join-Path $scripts 'start-forai.bat')`" --no-browser < NUL") $Bundle
+if (-not (Wait-Health 8765 120 $withAccounts)) { Fail "the workbench with accounts did not answer" }
+$signedIn = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/session" -Headers @{ "X-ForAI-Request" = "1" } `
+    -ContentType "application/json" -Body '{"username":"check.admin","password":"a synthetic password 3"}'
+if ($signedIn.account.examiner_id -ne "CHK-ADMIN" -or $signedIn.must_change_password -ne $true) { Fail "the account made and changed by the commands cannot sign in as it should" }
+Stop-Tree $withAccounts
+$withAccounts.WaitForExit(30000) | Out-Null
+Remove-Item Env:FORAI_ACCOUNTS, Env:FORAI_DATA_DIR
 
 Write-Host "== 3. start-forai.ps1"
 $first = Start-Logged "start-ps1" "powershell.exe" @(

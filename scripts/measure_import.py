@@ -295,7 +295,7 @@ def main() -> int:
 
         def client(application):  # noqa: ANN001, ANN202
             return TestClient(application, base_url="http://127.0.0.1:8000",
-                              headers={"X-ForAI-Request": "1"})
+                              headers={"X-ForAI-Request": "1"}, client=("127.0.0.1", 50000))
 
         def run_import(c, number: str, every: float):  # noqa: ANN001, ANN202
             """One case, one import; the job list is asked for every ``every`` seconds,

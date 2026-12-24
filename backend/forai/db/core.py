@@ -9,6 +9,7 @@ from importlib import resources
 from pathlib import Path
 
 _MIGRATION_RE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+BUSY_SECONDS = 30.0         # how long a connection waits for another one that is writing
 _MIGRATE_LOCK = threading.Lock()  # two requests may open the same out-of-date database
 
 
@@ -35,15 +36,15 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
     """
     if readonly:
         conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None,
-                               timeout=30.0)
+                               timeout=BUSY_SECONDS)
     else:
-        conn = sqlite3.connect(str(path), isolation_level=None, timeout=30.0)
+        conn = sqlite3.connect(str(path), isolation_level=None, timeout=BUSY_SECONDS)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA trusted_schema = OFF")
     # So that INSERT OR REPLACE cannot remove a row behind the append-only triggers' back.
     conn.execute("PRAGMA recursive_triggers = ON")
-    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute(f"PRAGMA busy_timeout = {int(BUSY_SECONDS * 1000)}")
     if not readonly:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(f"PRAGMA synchronous = {'NORMAL' if bulk else 'FULL'}")
@@ -63,6 +64,12 @@ def checkpoint(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
     except sqlite3.Error:
         pass    # the log is as good a place as the database; nothing is lost
+
+
+def is_busy(error: sqlite3.Error) -> bool:
+    """Whether SQLite gave up waiting for another connection, and nothing else is wrong."""
+    code = getattr(error, "sqlite_errorcode", None) or 0
+    return code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 @contextmanager

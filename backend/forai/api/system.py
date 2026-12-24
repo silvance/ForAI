@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from forai import __version__, audit
-from forai.api.deps import AppState, get_examiner, get_state, require_administrator
+from forai.api.deps import AppState, actor_or_system, get_examiner, get_state, require_administrator
 from forai.audit import Actor
 from forai.auth import accounts
 from forai.cases import REGISTRY_SCOPE
@@ -34,10 +34,6 @@ def _public_inference(settings: InferenceSettings) -> dict[str, Any]:
     data = settings.model_dump()
     data["api_key_set"] = bool(data.pop("api_key"))
     return data
-
-
-def _actor_or_system(profile: ExaminerProfile) -> Actor:
-    return Actor(profile.name, profile.examiner_id) if profile.is_set else Actor.system()
 
 
 @router.get("/health")
@@ -163,7 +159,7 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state),
                               code="inference_model_unsuitable")
         with tx(reg):
             save(reg, "inference", settings)
-            audit.append(reg, REGISTRY_SCOPE, _actor_or_system(examiner), "settings.inference_changed",
+            audit.append(reg, REGISTRY_SCOPE, actor_or_system(examiner), "settings.inference_changed",
                          payload=_public_inference(settings))
     state.health_cache = (0.0, "", {})
     state.model_cache.clear()

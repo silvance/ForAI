@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { get } from "../api/client";
 import { AccountsAdmin, OwnAccount } from "../components/Accounts";
+import { passwordReady } from "../pages/SignInPage";
 import { AppProvider } from "../state/app";
 import { SessionGate, useSession } from "../state/session";
 
@@ -180,10 +181,22 @@ describe("signing in", () => {
     });
   });
 
+  it("counts and compares a new password in the form the server compares it in", () => {
+    // Twelve letters, each typed as a letter and a separate accent; and a wide "ａ".
+    expect(passwordReady("e\u0301".repeat(12), "\u00e9".repeat(12))).toBe(true);
+    expect(passwordReady("e\u0301".repeat(11), "e\u0301".repeat(11))).toBe(false);
+    expect(passwordReady("\uff41".repeat(12), "a".repeat(12))).toBe(true);
+    expect(passwordReady("\u{1f600}".repeat(11), "\u{1f600}".repeat(11))).toBe(false);     // characters, not halves
+    expect(passwordReady("a".repeat(12), "a".repeat(11) + "b")).toBe(false);
+  });
+
   it("offers the first account only in a browser on the server machine", async () => {
     server({ "GET /api/session": () => json(200, { ...OUT, first_account: "elsewhere" }) });
     const view = gate();
     expect(await screen.findByText(/made on the server machine itself/)).toBeInTheDocument();
+    // Both ways, because the first does not exist where the server listens on one network address only.
+    expect(screen.getByText(/under the address 127\.0\.0\.1/)).toBeInTheDocument();
+    expect(screen.getByText("scripts\\start-forai.bat --first-account SIGN-IN-NAME")).toBeInTheDocument();
     expect(screen.queryByRole("form")).toBeNull();
     view.unmount();
 

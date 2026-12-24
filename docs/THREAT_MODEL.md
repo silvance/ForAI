@@ -561,15 +561,18 @@ acts as whom, and what one examiner can do to another's work become questions.
 Controls
 * **No network address without accounts and HTTPS.** `config.start_refusal` is checked
   by `python -m forai` and again by `create_app`; before, a network address started with
-  a warning and no authentication at all.
+  a warning and no authentication at all. It can judge only what the configuration says.
+  So the request guard refuses, whoever serves the application and on whatever address,
+  every request that does not come from this machine unless accounts are on and the
+  connection is HTTPS.
 * **No request to the API without a session**, decided in the request guard before any
   route (`security.py`): a test asks every route the application lists and accepts
   nothing but 401, apart from five that are written out (is there a session, sign in,
   sign out, the health check, the first account). The interactive API description is
   not served without a session either.
 * **The first account** can be made only over a loopback connection addressed to a
-  loopback name, and only while no account exists. No default account, no default
-  password.
+  loopback name, or by a command on the server machine, and only while no account exists.
+  No default account, no default password.
 * **Passwords** are stored as scrypt hashes (N = 2^15, r = 8, p = 1, a salt per account;
   standard library). A stored record with other parameters matches nothing, so an
   edited registry cannot ask for a cheap hash or for one that holds the server. A wrong
@@ -577,18 +580,42 @@ Controls
   disabled account. At most four hashes are computed at a time. Passwords are not
   logged; what was typed as a name is logged only if it is the name of an account.
 * **Guessing** is slowed per sign-in name and per address (`auth/sessions.py::Throttle`).
+  What is counted, looked up and logged is one name, made from what was typed in one
+  place (`accounts.sign_in_name`); what no account can be called counts for the address.
+  An attempt counts from before its hash is computed, so that a burst gets no more
+  comparisons than the same attempts one after another. Guessing the current password at
+  an open session is slowed and logged the same way.
 * **Sessions.** The token is 32 random bytes in a cookie that scripts cannot read
   (`HttpOnly`), that other sites cannot cause to be sent (`SameSite=Strict`, in addition
   to the Origin and custom-header checks of T4), and that with HTTPS only HTTPS carries
   and no other host name can set (`Secure`, the `__Host-` name). The server keeps only
-  the SHA-256 of a token, in memory. A cookie sent twice is not taken. A session ends by
-  idle time, by age, at sign-out, at a password change, when the account is disabled -
-  at once, not at the next sign-in - and at a restart. With HTTPS the server sends
-  `Strict-Transport-Security`.
+  the SHA-256 of a token, in memory. A cookie sent twice, in one header or in two, is not
+  taken. A session ends by idle time, by age, at sign-out, at another sign-in in the same
+  browser, at a password change, when the account is disabled - at once, not at the next
+  sign-in - and at a restart. With HTTPS the server sends `Strict-Transport-Security`.
+* **An account that changes while somebody signs in.** Comparing a password takes a
+  while. The last step of a sign-in looks at the account again and begins the session
+  under one lock with every change of an account and what it does to sessions: no session
+  exists after a disable or a reset is answered that rests on what was before it. An own
+  password is stored only if the one that was checked is still the stored one.
+* **An unattended page.** Requests that the page makes by a timer, or while nobody has
+  touched it for five seconds, carry a header and do not count as use. Sending it can only
+  shorten one's own session; a client that leaves it out is the examiner's own machine.
+* **One browser, two examiners.** What one chose (the open case, the pinned records) is
+  stored with their account and read for no other; the address, which holds record ids
+  and search text, is reset when a session ends. Two tabs share one session: the page
+  says with each request which account it is shown for, the server refuses what is meant
+  for another (`account_changed`), and names the account in every answer, at which the
+  page of another one is taken away.
 * **Who acts** is the session's account, in every route (`api/deps.py::get_examiner`);
   the examiner profile of a workbench without accounts cannot be set and is not read.
   The examiner identifier and the sign-in name of an account cannot be changed (a
-  trigger refuses it), and an account cannot be deleted.
+  trigger refuses it), and an account cannot be deleted. Names are kept in one Unicode
+  form without characters that cannot be seen, so that no identifier passes for another,
+  or for the workbench's own, by one of these. Letters of two scripts that look alike are
+  not told apart.
+* **What leaves is logged**: who fetched which file from the exports folder (workbench
+  log), and who exported a case's audit log with which head (that log).
 * **A password someone else set** (an administrator, or the command on the server
   machine) has to be replaced by its owner before the account can do anything else.
 * **The accounts are compared with the log**: a role, a state or a password record that
@@ -607,7 +634,8 @@ Residual risk
   with its address; the owner finds that their password no longer works. Nothing
   prevents it. Whoever administers the server machine can do more (see T6).
 * **The address in a log entry** is the one the connection came from. Behind a proxy
-  that is the proxy's; no forwarded-for header is read.
+  that is the proxy's. A forwarded-for header is not read, whatever the environment of the
+  server says (tested with the real process).
 * **Someone on the network who knows a sign-in name** can keep that name closed by
   failing on purpose. Sessions that exist go on; the log shows the address.
 * **A password is checked for its length only**: no list of common passwords, no second
@@ -617,7 +645,10 @@ Residual risk
   and ciphers are those of the Python the workbench runs on; nothing is configured.
 * **A workstation left signed in** is usable by whoever sits down at it until the
   session idles out. What a page had loaded is taken off the page when the session
-  ends, not before.
+  ends, not before. The browser's own history keeps the addresses that were visited, with
+  record ids and search text in them; the workbench cannot remove them.
+* **A request that does not end keeps its session in use** until the longest time of a
+  session is reached: an upload that somebody began and left.
 * **Tried only on one machine** (`KNOWN_LIMITATIONS.md`).
 * The inference server needs its own protection: reachable only from the workbench
   server's address (host firewall); Ollama has no access control on its API.

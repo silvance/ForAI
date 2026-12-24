@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
 # Start ForAI Workbench (Linux/macOS). Windows: scripts\start-forai.bat
+#   start-forai.sh --first-account SIGN-IN-NAME    make the first account on this machine, then end
+#   start-forai.sh --reset-password SIGN-IN-NAME   set a new password for an account, then end
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

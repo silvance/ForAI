@@ -394,11 +394,10 @@ class _History3(_History):
 
     @model_validator(mode="after")
     def _counted(self) -> _History3:
-        """Who is listed, against the number of entries the report gives for the log."""
+        """Who is listed, against the number of the log's last entry. They can have fewer
+        entries than that: names left out of the list, or entries gone from the log."""
         listed = sum(person.entries for person in self.examiners)
-        whole = self.examiners_count == len(self.examiners)
-        if self.examiners_count < len(self.examiners) or listed > self.audit_entries or (
-                whole and listed != self.audit_entries):
+        if self.examiners_count < len(self.examiners) or listed > self.audit_entries:
             raise ValueError("the people of the log are not those its entries name")
         if len({(person.name, person.id) for person in self.examiners}) != len(self.examiners):
             raise ValueError("a person of the log listed twice")

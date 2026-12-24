@@ -59,6 +59,9 @@ class Site(SimpleNamespace):
     state: Any
 
     def browser(self, address: str = "127.0.0.1", url: str = BASE_URL) -> TestClient:
+        """A browser on this machine, or one on another, which is answered over HTTPS only."""
+        if not is_loopback(address):
+            url = url.replace("http://", "https://")
         return TestClient(self.app, base_url=url, headers=HEADERS, client=(address, 50000))
 
     def sign_in(self, who: dict[str, Any], password: str | None = None, **where: Any) -> TestClient:
@@ -126,7 +129,8 @@ def test_no_start_on_a_network_address_without_accounts_and_https(tmp_path: Path
     assert "belong together" in refusal(tls_certificate=cert)
     assert "belong together" in refusal(host="192.168.1.5", accounts=True, tls_key=key)
     assert "does not exist" in refusal(tls_certificate=tmp_path / "none.pem", tls_key=key)
-    # No other way of making the application passes the check by.
+    # The application itself asks it, too. (Served by another program on another address than
+    # the configuration names, it answers this machine only: test_accounts_guarantees.py.)
     with pytest.raises(RuntimeError, match="without accounts"):
         create_app(AppConfig(data_dir=tmp_path / "data", host="0.0.0.0"))  # noqa: S104
     assert not (tmp_path / "data").exists()
@@ -146,11 +150,11 @@ def test_the_refusal_to_start_is_one_sentence_and_not_a_traceback(tmp_path: Path
 class Https:
     """The real application in its own process, with accounts and HTTPS."""
 
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, **environment: str):
         self.port = free_port()
         env = {**os.environ, "FORAI_DATA_DIR": str(data_dir), "FORAI_PORT": str(self.port),
                "FORAI_ACCOUNTS": "true", "FORAI_TLS_CERTIFICATE": str(TLS / "test_only_certificate.pem"),
-               "FORAI_TLS_KEY": str(TLS / "test_only_key.pem"), "PYTHONPATH": str(BACKEND)}
+               "FORAI_TLS_KEY": str(TLS / "test_only_key.pem"), "PYTHONPATH": str(BACKEND), **environment}
         self.log = tempfile.TemporaryFile()  # noqa: SIM115 - a pipe nobody reads would fill
         self.process = subprocess.Popen([sys.executable, "-m", "forai"], env=env, cwd=BACKEND,  # noqa: S603
                                         stdout=self.log, stderr=subprocess.STDOUT)
@@ -159,11 +163,12 @@ class Https:
                                                   urllib.request.HTTPSHandler(context=context))
 
     def ask(self, method: str, path: str, body: Any = None, cookie: str = "",
-            scheme: str = "https") -> tuple[int, dict[str, str], Any]:
+            scheme: str = "https", headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], Any]:
         request = urllib.request.Request(  # noqa: S310 - this machine, the test's own server
             f"{scheme}://127.0.0.1:{self.port}{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={**HEADERS, "Content-Type": "application/json", **({"Cookie": cookie} if cookie else {})})
+            headers={**HEADERS, "Content-Type": "application/json", **({"Cookie": cookie} if cookie else {}),
+                     **(headers or {})})
         try:
             with self.opener.open(request, timeout=10) as response:
                 return response.status, dict(response.headers), json.loads(response.read())
@@ -469,7 +474,7 @@ def test_the_wait_never_grows_beyond_its_limit_and_old_failures_are_forgotten() 
     clock.now += sessions.WINDOW + 1
     assert throttle.failed(other) == 0                  # the five are older than the window
     throttle.succeeded(key)
-    assert throttle.wait(key) == 0
+    assert throttle.reserve(key) == 0
 
 
 # ---- sessions ------------------------------------------------------------------------
@@ -485,7 +490,8 @@ def test_a_session_ends_when_unused_and_in_any_case_after_its_longest_time(site:
     assert (idle, longest) == (30 * 60, 12 * 3600)
     clock.now += idle
     assert ada.get("/api/cases").status_code == 200       # used at the last moment: goes on
-    # What the page asks by itself does not count as use.
+    # What the page asks by itself does not count as use (these two without a header, and what
+    # carries the header of a timer: test_accounts_guarantees.py).
     clock.now += idle - 10
     assert ada.get("/api/status").status_code == 200 and ada.get("/api/session").status_code == 200
     clock.now += 11
@@ -742,6 +748,7 @@ def test_a_password_is_set_on_the_server_machine_only_while_the_server_is_stoppe
 
     typed: list[str] = []
     monkeypatch.setattr(getpass, "getpass", lambda prompt="": typed.pop(0))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))      # somebody at a terminal
     app, cfg = build_env(tmp_path, accounts=True)
 
     def stopped(*passwords: str, name: str = "ada") -> tuple[int | None, str]:

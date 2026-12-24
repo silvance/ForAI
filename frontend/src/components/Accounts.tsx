@@ -343,6 +343,7 @@ function detail(entry: LogEntry): string {
   }
   if (payload["after"] && typeof payload["after"] === "object") parts.push(`now ${JSON.stringify(payload["after"])}`);
   if (text("how")) parts.push(text("how"));
+  if (text("file_name")) parts.push(text("file_name"));
   if (text("case_number")) parts.push(`case ${text("case_number")}`);
   return parts.join(" · ");
 }
@@ -413,7 +414,7 @@ export function WorkbenchLog() {
       )}
       <span className="faint">
         The newest {LOG_SHOWN} entries: sign-ins and failed sign-ins, changes to accounts and settings, cases made,
-        imported and deleted. What is done inside a case is in that case's own audit log.
+        imported and deleted, files fetched from the exports folder. What is done inside a case is in that case's own audit log.
         {log?.accounts?.ok ? " The stored accounts agree with what this log says was done to them." : ""}
       </span>
     </div>
