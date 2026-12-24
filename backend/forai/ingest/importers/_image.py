@@ -21,19 +21,24 @@ from typing import Any
 
 MAX_BLOCKS = 200_000                 # segments, chunks or blocks walked in one file
 _MAX_SUB_BLOCKS = 5_000_000          # GIF data sub-blocks (255 bytes each at most)
-_MAX_TEXT = 1024 * 1024              # characters of one text value
-_MAX_TEXTS = 1000                    # text values of one file
+_MAX_TEXT = 256 * 1024               # characters of one value
+MAX_VALUES_TEXT = 1024 * 1024        # characters of all values of one file together
+_MAX_TEXTS = 1000                    # named values of one file
+_MAX_WARNINGS = 100                  # different warnings about one file
 _MAX_EXIF_VALUE = 64 * 1024          # bytes of one Exif value
+_MAX_EXIF_NUMBERS = 16               # numbers in one Exif value that is read (a position has three)
 _MAX_EXIF_ENTRIES = 512              # entries of one Exif directory
-_MAX_DIRECTORIES = 64                # directories of one TIFF structure (pages included)
+_MAX_PAGES = 100_000                 # directories of a TIFF file counted as its pages
 
 _SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF87a", "gif"),
                (b"GIF89a", "gif"), (b"II*\x00", "tiff"), (b"MM\x00*", "tiff"),
                (b"II+\x00", "tiff"), (b"MM\x00+", "tiff"))
 _NEXT_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]", re.S)
 _NOT_FILL = re.compile(rb"[^\xff]", re.S)
-_EXIF_DATE = re.compile(r"^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$")
-_OFFSET = re.compile(r"^[+-]\d{2}:\d{2}$")
+# (``\d`` would take the digits of every script; Exif defines these values as ASCII.)
+_EXIF_DATE = re.compile(r"^([0-9]{4}):([0-9]{2}):([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})$")
+_EXIF_DAY = re.compile(r"^([0-9]{4}):([0-9]{2}):([0-9]{2})$")
+_OFFSET = re.compile(r"^[+-][0-9]{2}:[0-9]{2}$")
 
 _TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
 _IFD0 = {0x010E: "ImageDescription", 0x010F: "Make", 0x0110: "Model", 0x0112: "Orientation",
@@ -73,27 +78,69 @@ class Picture:
     format: str
     width: int | None = None
     height: int | None = None
+    # The largest width times height that any structure of the file declares. A decoder
+    # is not bound to the header this reader took the size from: a frame larger than the
+    # screen of a GIF file, or a second header, can make one allocate that much.
+    elements: int = 0
+    # The file holds, or says it holds, more than one picture: which of them a decoder
+    # shows is then not established.
+    several: bool = False
     fields: dict[str, str] = field(default_factory=dict)
     stored: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    room: int = 0                          # characters of values this record still takes
+    exif_blocks: int = 0
+    _numbers: dict[str, int] = field(default_factory=dict)
+    _warned: set[str] = field(default_factory=set)
+    _more_warnings: int = 0
+    _not_listed: int = 0
+    _not_kept: int = 0
 
-    def put(self, key: str, value: str) -> None:
-        """A named value; a second one of the same name is kept under ``name[2]``."""
-        value = value[:_MAX_TEXT]
-        if key in self.fields:
-            number = 2
-            while f"{key}[{number}]" in self.fields:
-                number += 1
-            key = f"{key}[{number}]"
-        if len(self.fields) < _MAX_TEXTS:
-            self.fields[key] = value
-        elif not self.stored.get("values_not_listed"):
-            self.stored["values_not_listed"] = True
-            self.warnings.append(f"holds more than {_MAX_TEXTS} named values; the rest are not listed")
+    def put(self, key: str, value: str, whole: str = "") -> None:
+        """A named value; a second one of the same name is kept under ``name[2]``. What
+        is kept of it is limited, and whatever is not kept is said on the record.
+        ``whole``: the size of the value in the file, when the caller holds only its start."""
+        if len(self.fields) >= _MAX_TEXTS:        # (first, so that one more value costs nothing)
+            self._not_listed += 1
+            return
+        count = self._numbers.get(key, 0) + 1
+        self._numbers[key] = count
+        name = key if count == 1 else f"{key}[{count}]"
+        while name in self.fields:                # a file can name a value "comment[2]" itself
+            name += "+"
+        if len(value) > _MAX_TEXT or whole:
+            self.warn(f"the value {name[:100]!r} is longer than is kept of one value "
+                      f"({whole or f'{len(value):,} characters'}): its first "
+                      f"{min(len(value), _MAX_TEXT):,} characters are kept")
+            value = value[:_MAX_TEXT]
+        if len(value) > self.room:
+            if not self.room:
+                self._not_kept += 1
+                return
+            self.warn(f"the values of this file are longer together than one record holds "
+                      f"({MAX_VALUES_TEXT:,} characters): of {name[:100]!r} the first {self.room:,} "
+                      "characters are kept")
+            value = value[:self.room]
+        self.room -= len(value)
+        self.fields[name] = value
 
     def warn(self, text: str) -> None:
-        if text not in self.warnings:
-            self.warnings.append(text)
+        if text in self._warned:
+            return
+        if len(self.warnings) >= _MAX_WARNINGS:
+            self._more_warnings += 1
+            return
+        self._warned.add(text)
+        self.warnings.append(text)
+
+    def size(self, width: int, height: int) -> None:
+        """A size that a header of the file declares: the first is the picture's size."""
+        if self.width is None or self.height is None:
+            self.width, self.height = width, height
+        self.declares(width, height)
+
+    def declares(self, width: int, height: int) -> None:
+        self.elements = max(self.elements, width * height)
 
     def after_end(self, count: int) -> None:
         if count > 0:
@@ -102,18 +149,41 @@ class Picture:
             self.warn(f"{count:,} byte(s) follow the end of the picture; they are not part of it "
                       "and are not read")
 
+    def finish(self) -> None:
+        """What only the whole file shows: said on the record once, as counts."""
+        if self.width is not None and self.height is not None and self.elements > self.width * self.height:
+            self.stored["declared_elements"] = self.elements
+            self.warnings.append(
+                f"another part of the file declares a larger picture than the {self.width:,} x "
+                f"{self.height:,} of its header: {self.elements:,} picture elements")
+        if self.several:
+            self.stored["more_than_one_picture"] = True
+        if self._not_listed:
+            self.stored["values_not_listed"] = self._not_listed
+            self.warnings.append(f"holds more than {_MAX_TEXTS} named values; {self._not_listed:,} "
+                                 "further value(s) are not kept")
+        if self._not_kept:
+            self.stored["values_not_kept"] = self._not_kept
+            self.warnings.append(
+                f"{self._not_kept:,} value(s) are not kept: the values before them fill the "
+                f"{MAX_VALUES_TEXT:,} characters one record holds")
+        if self._more_warnings:
+            self.warnings.append(f"{self._more_warnings:,} further warning(s) about this file are not listed")
+
 
 def read(data: bytes) -> Picture | None:
     """Describe a picture file from its bytes; None if they do not start like a picture."""
     name = kind(data[:32])
     if name is None:
         return None
-    picture = Picture(format=name)
+    picture = Picture(format=name, room=MAX_VALUES_TEXT)
     try:
         _READERS[name](data, picture)
-    except (IndexError, ValueError) as exc:
-        # A reader ran off the end of a damaged file: what was found before is kept.
+    except Exception as exc:  # noqa: BLE001 - a file is not to end the reading of an archive
+        # A reader ran off the end of a damaged file, or met a value it was not written
+        # for: what was found before is kept, and the record says so.
         picture.warn(f"damaged: not read to its end ({type(exc).__name__})")
+    picture.finish()
     return picture
 
 
@@ -126,15 +196,12 @@ def _text(raw: bytes) -> tuple[str, bool]:
         return raw.decode("cp1252", errors="replace"), False
 
 
-def _xmp(picture: Picture, raw: bytes) -> None:
+def _xmp(picture: Picture, raw: bytes, whole: str = "") -> None:
     """The XMP packet is XML text; it is kept as the text it is and not interpreted."""
     text, clean = _text(raw.strip(b"\x00"))
-    if len(text) > _MAX_TEXT:
-        picture.warn(f"holds an XMP packet of {len(raw):,} bytes, of which the first "
-                     f"{_MAX_TEXT:,} characters are kept")
     if not clean:
         picture.warn("the XMP packet is not UTF-8; read as Windows-1252")
-    picture.put("xmp", text)
+    picture.put("xmp", text, whole)
 
 
 # ---- Exif (a TIFF structure) --------------------------------------------------------------
@@ -157,8 +224,8 @@ class _Tiff:
     def directory(self, at: int, names: dict[int, str]) -> tuple[dict[int, tuple[int, int, bytes]], int]:
         """Entries of the directory at ``at`` (tag -> type, count, value bytes) and the
         offset of the directory that follows. Named values are decoded on the way."""
-        if at in self.seen or len(self.seen) >= _MAX_DIRECTORIES:
-            raise ValueError("directories that refer to each other, or too many")
+        if at in self.seen:
+            raise ValueError("directories that refer to each other")
         self.seen.add(at)
         count = self.number(at, 2)
         if count > _MAX_EXIF_ENTRIES:
@@ -184,7 +251,21 @@ class _Tiff:
                 self.keep(names[tag], kind_, items, value)
             else:
                 self.other += 1
-        return entries, self.number(at + 2 + 12 * count, 4) if count <= _MAX_EXIF_ENTRIES else 0
+        return entries, self.number(at + 2 + 12 * count, 4)
+
+    def after(self, at: int) -> int:
+        """Where the directory after the one at ``at`` lies, without reading its entries."""
+        if at in self.seen:
+            raise ValueError("directories that refer to each other")
+        self.seen.add(at)
+        return self.number(at + 2 + 12 * self.number(at, 2), 4)
+
+    def one(self, entries: dict[int, tuple[int, int, bytes]], tag: int, kinds: tuple[int, ...]) -> int | None:
+        """The single whole number an entry holds, or None: a value of another kind is
+        not a number to compute with, whatever the tag says it should be."""
+        if tag in entries and entries[tag][0] in kinds and entries[tag][1] == 1:
+            return self.numbers(*entries[tag])[0]
+        return None
 
     def numbers(self, kind_: int, items: int, value: bytes) -> list[Any]:
         size = _TYPE_SIZE[kind_]
@@ -216,12 +297,21 @@ class _Tiff:
         elif kind_ in (2, 7) and name not in ("GPSTimeStamp",):
             if name == "GPSProcessingMethod" and value[:8] == b"ASCII\x00\x00\x00":
                 value = value[8:]
-            text, clean = _text(value.split(b"\x00", 1)[0] if kind_ == 2 else value)
+            if kind_ == 2 and b"\x00" in value.rstrip(b"\x00 "):
+                # Text ends at a NUL byte, by the format; what a file holds behind one is
+                # kept all the same, on lines of its own.
+                value = b"\n".join(part for part in value.split(b"\x00") if part.strip())
+                self.picture.warn(f"the Exif value {name} holds text behind its end mark (a NUL byte); "
+                                  "it is kept, each part on a line of its own")
+            text, clean = _text(value)
             if not clean:
                 self.picture.warn(f"the Exif value {name} is not ASCII or UTF-8; read as Windows-1252")
             self.named[name] = text
         elif kind_ in (11, 12):
             self.picture.warn(f"the Exif value {name} is a floating-point number, which is not read")
+        elif items > _MAX_EXIF_NUMBERS:
+            self.picture.warn(f"the Exif value {name} lists {items:,} numbers, more than the "
+                              f"{_MAX_EXIF_NUMBERS} that are read; it is not read")
         else:
             numbers = self.numbers(kind_, items, value)
             self.named[name] = numbers[0] if items == 1 else numbers
@@ -233,21 +323,28 @@ def _ratio(pair: Any) -> Fraction | None:
     return None
 
 
-def _angle(value: Any, reference: Any, negative: str, limit: int) -> str | None:
+def _angle(value: Any, reference: Any, positive: str, negative: str, limit: int) -> str | None:
     if not isinstance(value, list) or len(value) != 3:
         return None
     parts = [_ratio(pair) for pair in value]
     if any(part is None or part < 0 for part in parts):
         return None
     degrees = parts[0] + parts[1] / 60 + parts[2] / 3600        # type: ignore[operator]
-    if degrees > limit or not isinstance(reference, str) or reference.upper() not in ("N", "S", "E", "W"):
+    # (Only the letters of its own axis: a latitude said to be "W" is not a latitude.)
+    letter = reference.strip().upper() if isinstance(reference, str) else ""
+    if degrees > limit or letter not in (positive, negative):
         return None
-    return f"{float(-degrees if reference.upper() == negative else degrees):.6f}"
+    return f"{float(-degrees if letter == negative else degrees):.6f}"
 
 
 def _exif(block: bytes, picture: Picture, *, whole_file: bool = False) -> None:
     """Read an Exif block into named fields. With ``whole_file`` the block is a TIFF file
     and its first directory also gives the picture's size."""
+    if not whole_file:
+        picture.exif_blocks += 1
+        if picture.exif_blocks > 1:
+            picture.warn("holds more than one Exif block; the first is read")
+            return
     if block[:4] not in (b"II*\x00", b"MM\x00*"):
         if block[:4] in (b"II+\x00", b"MM\x00+"):
             picture.warn("this is the BigTIFF variant, which is not read")
@@ -257,33 +354,46 @@ def _exif(block: bytes, picture: Picture, *, whole_file: bool = False) -> None:
     tiff = _Tiff(block, picture)
     what = "file's directory of values" if whole_file else "Exif block"
     thumbnail: dict[str, Any] = {}
-    pages = 1
+    pages, all_counted = 1, True
     try:
         first, following = tiff.directory(tiff.number(4, 4), _IFD0)
         if whole_file:
-            for tag, target in ((0x0100, "width"), (0x0101, "height")):
-                if tag in first and first[tag][0] in (3, 4) and first[tag][1] == 1:
-                    setattr(picture, target, tiff.numbers(*first[tag])[0])
+            width, height = tiff.one(first, 0x0100, (3, 4)), tiff.one(first, 0x0101, (3, 4))
+            if width is not None and height is not None:
+                picture.size(width, height)
+            if block[8:11] == b"CR\x02" or 0x014A in first or 0xC612 in first:
+                picture.warn("this looks like a camera's raw file: such a file keeps its picture in a "
+                             "part that is not read, and the size stated here is that of the first "
+                             "directory, which may be a small copy")
         for pointer, table in ((0x8769, _EXIF), (0x8825, _GPS)):
-            if pointer in first and first[pointer][0] in (4, 13):
-                tiff.directory(tiff.numbers(*first[pointer])[0], table)
+            at = tiff.one(first, pointer, (4, 13))
+            if at is not None:
+                tiff.directory(at, table)
         if whole_file:
             while following:
-                _, following = tiff.directory(following, {})
+                if pages >= _MAX_PAGES:
+                    all_counted = False
+                    break
+                following = tiff.after(following)
                 pages += 1
         elif following:
             # The second directory describes a small copy of the picture kept in the block.
             second, _ = tiff.directory(following, {})
-            if 0x0201 in second and 0x0202 in second:
-                start, length = tiff.numbers(*second[0x0201])[0], tiff.numbers(*second[0x0202])[0]
+            start, length = tiff.one(second, 0x0201, (3, 4)), tiff.one(second, 0x0202, (3, 4))
+            if start is not None and length:
                 small = block[start:start + length]
-                if length and len(small) == length:
+                if len(small) == length:
                     thumbnail = {"bytes": length, "sha256": hashlib.sha256(small).hexdigest()}
     except ValueError:
         picture.warn(f"the {what} is damaged; what could be read of it is kept")
+        all_counted = False
     if pages > 1:
+        picture.several = True
         picture.stored["pages"] = pages
-        picture.put("pages", str(pages))
+        if not all_counted:
+            picture.stored["pages_not_all_counted"] = True
+            picture.warn(f"the pages of this file were not counted to the last: it holds at least {pages:,}")
+        picture.put("pages", str(pages) if all_counted else f"at least {pages}")
     named = tiff.named
     if not named and not tiff.other:
         return
@@ -309,8 +419,8 @@ def _exif(block: bytes, picture: Picture, *, whole_file: bool = False) -> None:
             used.add(offset)
         picture.put(date, text)
         used.add(date)
-    latitude = _angle(named.get("GPSLatitude"), named.get("GPSLatitudeRef"), "S", 90)
-    longitude = _angle(named.get("GPSLongitude"), named.get("GPSLongitudeRef"), "W", 180)
+    latitude = _angle(named.get("GPSLatitude"), named.get("GPSLatitudeRef"), "N", "S", 90)
+    longitude = _angle(named.get("GPSLongitude"), named.get("GPSLongitudeRef"), "E", "W", 180)
     for name, value in named.items():
         if name in used or name.startswith("GPS") and name not in ("GPSMapDatum", "GPSProcessingMethod"):
             continue
@@ -327,12 +437,22 @@ def _exif(block: bytes, picture: Picture, *, whole_file: bool = False) -> None:
         picture.put("GPSAltitude", f"{float(-height if below else height):.1f}")
     stamp, day = named.get("GPSTimeStamp"), named.get("GPSDateStamp")
     clock = [_ratio(pair) for pair in stamp] if isinstance(stamp, list) and len(stamp) == 3 else []
-    date = re.match(r"^(\d{4}):(\d{2}):(\d{2})$", day) if isinstance(day, str) else None
-    if date and clock and all(part is not None and part >= 0 for part in clock) \
-            and clock[0] < 24 and clock[1] < 60 and clock[2] < 61:         # type: ignore[operator]
-        seconds = float(clock[2])                                           # type: ignore[arg-type]
-        picture.put("GPSTime", "{}-{}-{}".format(*date.groups())
-                    + f"T{int(clock[0]):02d}:{int(clock[1]):02d}:{seconds:06.3f}Z")   # type: ignore[arg-type]
+    date = _EXIF_DAY.match(day) if isinstance(day, str) else None
+    written = False
+    if date and clock and all(part is not None and part >= 0 for part in clock):
+        # Hours, minutes and seconds may each be a fraction: they are added up, so that
+        # half an hour is not lost, and cut (not rounded) to the thousandth of a second.
+        whole_ms = int((clock[0] * 3600 + clock[1] * 60 + clock[2]) * 1000)   # type: ignore[operator]
+        year, month, day_ = (int(part) for part in date.groups())
+        if whole_ms < 86_400_000 and 1 <= month <= 12 and 1 <= day_ <= 31:
+            hours, rest = divmod(whole_ms, 3_600_000)
+            minutes, rest = divmod(rest, 60_000)
+            picture.put("GPSTime", f"{year:04d}-{month:02d}-{day_:02d}T{hours:02d}:{minutes:02d}:"
+                                   f"{rest // 1000:02d}.{rest % 1000:03d}Z")
+            written = True
+    if not written and (stamp is not None or day is not None):
+        picture.warn("holds a GPS time that is incomplete or not written as Exif defines it; see the "
+                     "original record")
     if thumbnail:
         picture.put("embedded_thumbnail", f"{thumbnail['bytes']} bytes | SHA-256 {thumbnail['sha256']}")
 
@@ -341,7 +461,7 @@ def _exif(block: bytes, picture: Picture, *, whole_file: bool = False) -> None:
 
 def _jpeg(data: bytes, picture: Picture) -> None:
     size, position, blocks = len(data), 2, 0
-    exif = other = 0
+    other = 0
     while True:
         if position + 2 > size:
             picture.warn("ends before the end of the picture: it is cut short")
@@ -370,16 +490,14 @@ def _jpeg(data: bytes, picture: Picture) -> None:
             return
         body = data[position + 4:position + 2 + length]
         if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            if picture.width is None and len(body) >= 5:
-                picture.height, picture.width = (int.from_bytes(body[1:3], "big"),
-                                                 int.from_bytes(body[3:5], "big"))
+            if len(body) >= 5:
+                picture.size(int.from_bytes(body[3:5], "big"), int.from_bytes(body[1:3], "big"))
         elif marker == 0xE1 and body[:6] == b"Exif\x00\x00":
-            exif += 1
-            if exif == 1:
-                _exif(body[6:], picture)
+            _exif(body[6:], picture)
         elif marker == 0xE1 and b"ns.adobe.com/xap/1.0/\x00" in body[:40]:
             _xmp(picture, body.split(b"\x00", 1)[1])
         elif marker == 0xE2 and body[:4] == b"MPF\x00":
+            picture.several = True
             picture.warn("the file says it holds more than one picture; only the first is described")
         elif marker == 0xED:
             other += len(body)
@@ -390,9 +508,6 @@ def _jpeg(data: bytes, picture: Picture) -> None:
             picture.put("comment", text)
         position += 2 + length
         if marker == 0xDA:              # compressed picture data follows, up to the next marker
-            if exif > 1:
-                picture.warn(f"holds {exif} Exif blocks; the first is read")
-                exif = 1
             if other:
                 picture.warn(f"holds a block of an image editor's data (IPTC, {other:,} bytes), "
                              "which is not read")
@@ -424,7 +539,10 @@ def _png(data: bytes, picture: Picture) -> None:
         if name == b"IEND":
             picture.after_end(size - end)
             return
-        if name in (b"IHDR", b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME", b"acTL"):
+        if name in (b"fcTL", b"fdAT"):
+            # Parts of an animation: the file holds more than the one picture of its header.
+            picture.several = True
+        if name in (b"IHDR", b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME", b"acTL", b"fcTL"):
             body = data[position + 8:position + 8 + length]
             if zlib.crc32(name + body) != int.from_bytes(data[end - 4:end], "big"):
                 picture.warn(f"the checksum of a {name.decode('ascii')} chunk is wrong; the chunk is "
@@ -435,12 +553,19 @@ def _png(data: bytes, picture: Picture) -> None:
 
 def _png_chunk(name: bytes, body: bytes, picture: Picture) -> None:
     if name == b"IHDR" and len(body) >= 8:
-        picture.width, picture.height = int.from_bytes(body[:4], "big"), int.from_bytes(body[4:8], "big")
+        picture.size(int.from_bytes(body[:4], "big"), int.from_bytes(body[4:8], "big"))
+    elif name == b"fcTL" and len(body) >= 20:      # a frame: its size, and where it is put
+        picture.declares(int.from_bytes(body[12:16], "big") + int.from_bytes(body[4:8], "big"),
+                         int.from_bytes(body[16:20], "big") + int.from_bytes(body[8:12], "big"))
     elif name == b"eXIf":
         _exif(body, picture)
     elif name == b"acTL" and len(body) >= 4:
-        picture.stored["frames"] = int.from_bytes(body[:4], "big")
-        picture.put("frames", str(picture.stored["frames"]))
+        # The count is what the file says. Whether its first picture is one of the frames
+        # the file does not have to say, so any animation counts as more than one picture.
+        picture.several = True
+        if "frames" not in picture.stored:
+            picture.stored["frames"] = int.from_bytes(body[:4], "big")
+            picture.put("frames", str(picture.stored["frames"]))
     elif name == b"tIME" and len(body) == 7:
         year, (month, day, hour, minute, second) = int.from_bytes(body[:2], "big"), body[2:]
         if 1 <= month <= 12 and 1 <= day <= 31 and hour < 24 and minute < 60 and second < 61:
@@ -452,50 +577,53 @@ def _png_chunk(name: bytes, body: bytes, picture: Picture) -> None:
         key, _, rest = body.partition(b"\x00")
         keyword = key.decode("latin-1")[:79]
         packed = False
-        if name == b"tEXt":
-            text = rest.decode("latin-1")
-        elif name == b"zTXt":
+        if name == b"zTXt":
             packed, rest = True, rest[1:]
-            text = ""
-        else:
+        elif name == b"iTXt":
             packed, rest = rest[:1] == b"\x01", rest[2:]
             _language, _, rest = rest.partition(b"\x00")
             _translated, _, rest = rest.partition(b"\x00")
-            text = ""
+        whole = ""
         if packed:
             unpacker = zlib.decompressobj()
             try:
-                rest = unpacker.decompress(rest, _MAX_TEXT * 4 + 1)
+                unpacked = unpacker.decompress(rest, _MAX_TEXT * 4 + 1)
             except zlib.error:
                 picture.warn(f"the text {keyword!r} cannot be unpacked; it is not read")
                 return
-            if len(rest) > _MAX_TEXT * 4 or unpacker.unconsumed_tail:
-                picture.warn(f"the text {keyword!r} unpacks to more than is read; its beginning is kept")
-                rest = rest[:_MAX_TEXT * 4]
-        if name != b"tEXt":
-            text = rest.decode("latin-1") if name == b"zTXt" else rest.decode("utf-8", errors="replace")
+            if len(unpacked) > _MAX_TEXT * 4 or unpacker.unconsumed_tail:
+                whole = f"packed into {len(rest):,} bytes; it unpacks to more than is read"
+            elif not unpacker.eof:
+                picture.warn(f"the text {keyword!r} is packed and ends before its end; what could be "
+                             "unpacked is kept")
+            rest = unpacked[:_MAX_TEXT * 4]
+        elif len(rest) > _MAX_TEXT * 4:
+            whole, rest = f"{len(rest):,} bytes", rest[:_MAX_TEXT * 4]
+        text = rest.decode("utf-8", errors="replace") if name == b"iTXt" else rest.decode("latin-1")
         if keyword == "XML:com.adobe.xmp":
-            _xmp(picture, text.encode("utf-8"))
+            _xmp(picture, text.encode("utf-8"), whole)
         else:
-            picture.put(f"text:{keyword}", text)
+            picture.put(f"text:{keyword}", text, whole)
 
 
 def _gif(data: bytes, picture: Picture) -> None:
-    picture.width, picture.height = int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    picture.size(int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little"))
     flags = data[10]
     position = 13 + (3 * 2 ** ((flags & 7) + 1) if flags & 0x80 else 0)
     frames = blocks = budget = 0
 
-    def sub_blocks(at: int, keep: bool) -> tuple[int, bytes]:
+    def sub_blocks(at: int, keep: bool) -> tuple[int, bytes, int]:
+        """Where the blocks end, the first of their bytes if wanted, and how many they hold."""
         nonlocal budget
-        kept = bytearray()
+        kept, held = bytearray(), 0
         while True:
             budget += 1
             if budget > _MAX_SUB_BLOCKS:
                 raise ValueError("too many blocks")
             length = data[at]
             if length == 0:
-                return at + 1, bytes(kept)
+                return at + 1, bytes(kept), held
+            held += length
             if keep and len(kept) < _MAX_TEXT:
                 kept += data[at + 1:at + 1 + length]
             at += 1 + length
@@ -504,23 +632,30 @@ def _gif(data: bytes, picture: Picture) -> None:
         while True:
             introducer = data[position]
             blocks += 1
+            if blocks > MAX_BLOCKS:
+                picture.warn(f"holds more than {MAX_BLOCKS:,} blocks; not read further")
+                break
             if introducer == 0x3B:
                 picture.after_end(len(data) - position - 1)
                 break
             if introducer == 0x21:
                 label = data[position + 1]
-                position, kept = sub_blocks(position + 2, label in (0xFE, 0xFF))
+                position, kept, held = sub_blocks(position + 2, label in (0xFE, 0xFF))
                 if label == 0xFE:
-                    text, clean = _text(kept)
+                    text, clean = _text(kept[:_MAX_TEXT])
                     if not clean:
                         picture.warn("a comment is not UTF-8; read as Windows-1252")
-                    picture.put("comment", text)
+                    picture.put("comment", text, f"{held:,} bytes" if held > _MAX_TEXT else "")
                 elif label == 0xFF and kept[:11] == b"XMP DataXMP":
                     picture.warn("holds an XMP packet, which is not read from a GIF file")
             elif introducer == 0x2C:
                 flags = data[position + 9]
+                # A frame states its own size and place; a decoder may follow it, not the screen.
+                left, top, wide, high = (int.from_bytes(data[position + at:position + at + 2], "little")
+                                         for at in (1, 3, 5, 7))
+                picture.declares(left + wide, top + high)
                 position += 10 + (3 * 2 ** ((flags & 7) + 1) if flags & 0x80 else 0)
-                position, _ = sub_blocks(position + 1, False)
+                position, _, _ = sub_blocks(position + 1, False)
                 frames += 1
             else:
                 picture.warn(f"damaged at byte {position:,}: not read further")
@@ -530,6 +665,7 @@ def _gif(data: bytes, picture: Picture) -> None:
     except ValueError:
         picture.warn("holds more blocks than are walked; not read to its end")
     if frames != 1:
+        picture.several = frames > 1
         picture.stored["frames"] = frames
         picture.put("frames", str(frames))
 
@@ -537,11 +673,10 @@ def _gif(data: bytes, picture: Picture) -> None:
 def _bmp(data: bytes, picture: Picture) -> None:
     header = int.from_bytes(data[14:18], "little")
     if header == 12:
-        picture.width = int.from_bytes(data[18:20], "little")
-        picture.height = int.from_bytes(data[20:22], "little")
+        picture.size(int.from_bytes(data[18:20], "little"), int.from_bytes(data[20:22], "little"))
     else:
-        picture.width = abs(int.from_bytes(data[18:22], "little", signed=True))
-        picture.height = abs(int.from_bytes(data[22:26], "little", signed=True))
+        picture.size(abs(int.from_bytes(data[18:22], "little", signed=True)),
+                     abs(int.from_bytes(data[22:26], "little", signed=True)))
     declared = int.from_bytes(data[2:6], "little")
     if 0 < declared < len(data):
         picture.after_end(len(data) - declared)
@@ -562,28 +697,35 @@ def _webp(data: bytes, picture: Picture) -> None:
             picture.warn(f"holds more than {MAX_BLOCKS:,} chunks; not read further")
             return
         name, length = data[position:position + 4], int.from_bytes(data[position + 4:position + 8], "little")
-        body = b""
-        if name in (b"VP8X", b"VP8 ", b"VP8L"):
+        body, whole = b"", ""
+        if name in (b"VP8X", b"VP8 ", b"VP8L", b"ANMF"):
             body = data[position + 8:position + 8 + min(length, 32)]
         elif name in (b"EXIF", b"XMP "):
             body = data[position + 8:position + 8 + min(length, _MAX_TEXT * 4)]
+            whole = f"{length:,} bytes" if length > _MAX_TEXT * 4 else ""
+        # Every size the file states counts: the first is the picture's, and the largest
+        # is what a decoder may go by, whichever part it reads.
         if name == b"VP8X" and len(body) >= 10:
-            picture.width = 1 + int.from_bytes(body[4:7], "little")
-            picture.height = 1 + int.from_bytes(body[7:10], "little")
-        elif name == b"VP8 " and picture.width is None and body[3:6] == b"\x9d\x01\x2a":
-            picture.width = int.from_bytes(body[6:8], "little") & 0x3FFF
-            picture.height = int.from_bytes(body[8:10], "little") & 0x3FFF
-        elif name == b"VP8L" and picture.width is None and body[:1] == b"\x2f" and len(body) >= 5:
+            picture.size(1 + int.from_bytes(body[4:7], "little"), 1 + int.from_bytes(body[7:10], "little"))
+        elif name == b"VP8 " and body[3:6] == b"\x9d\x01\x2a" and len(body) >= 10:
+            picture.size(int.from_bytes(body[6:8], "little") & 0x3FFF,
+                         int.from_bytes(body[8:10], "little") & 0x3FFF)
+        elif name == b"VP8L" and body[:1] == b"\x2f" and len(body) >= 5:
             bits = int.from_bytes(body[1:5], "little")
-            picture.width, picture.height = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+            picture.size((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
         elif name == b"EXIF":
             _exif(body[6:] if body[:6] == b"Exif\x00\x00" else body, picture)
         elif name == b"XMP ":
-            _xmp(picture, body)
+            _xmp(picture, body, whole)
         elif name == b"ANMF":
             frames += 1
+            if len(body) >= 12:           # a frame: where it is put (in twos), and its size
+                left, top, wide, high = (int.from_bytes(body[at:at + 3], "little") for at in (0, 3, 6, 9))
+                picture.declares(2 * left + wide + 1, 2 * top + high + 1)
+            # (The frame's own picture follows inside this chunk; its header is not read.)
         position += 8 + length + (length & 1)
     if frames:
+        picture.several = frames > 1
         picture.stored["frames"] = frames
         picture.put("frames", str(frames))
     if len(data) > end:

@@ -97,11 +97,7 @@ def describe_picture(conn: sqlite3.Connection, case: CaseRef, actor: Actor,
     """Give one picture to the model and record the run, whatever comes back. Raises
     (and records nothing, because nothing was sent) when the picture is not to be given."""
     row = service.row_of(conn, artifact_id)
-    reason = service.not_given(service.stated(row["original_json"]))
-    if reason:
-        raise Invalid(reason, code="picture_not_used")
-    picture = service.load(conn, case, artifact_id, formats=service.SENT,
-                           max_bytes=service.MAX_SENT_BYTES, use="given to a model")
+    picture = service.load(conn, case, artifact_id, for_model=True)
     named = {"sha256": picture.sha256, "bytes": len(picture.data), "format": picture.format,
              "width": picture.width, "height": picture.height}
     messages = [{"role": "user", "content": QUESTION}]
@@ -200,7 +196,7 @@ def waiting(request: DescribeRequest) -> tuple[str, list[Any]]:
 def check_request(conn: sqlite3.Connection, request: DescribeRequest) -> None:
     """Refuses, before a job exists, what no job could do."""
     if request.artifact_id is not None:
-        reason = service.not_given(service.stated(service.row_of(conn, request.artifact_id)["original_json"]))
+        reason = service.refusal_for_model(service.row_of(conn, request.artifact_id))
         if reason:
             raise Invalid(reason, code="picture_not_used")
     elif request.dataset_id is not None:
@@ -232,7 +228,12 @@ def run_descriptions(ctx: JobContext) -> None:
                 conn, sql, params, structured.given_before(conn, KIND, runs_before), phase, last, _ID)
         left = request.max_pictures - totals["asked"]
         total = totals["asked"] + min(left, len(order))
-        ctx.set_progress(totals["asked"], total, "giving pictures to the model")
+        def so_far() -> str:
+            # Kept as the job's message all along: a job that is stopped ends with it.
+            return (f"{totals['asked']} picture(s) given to the model so far, one request each; "
+                    f"{totals['described']} description(s) recorded")
+
+        ctx.set_progress(totals["asked"], total, so_far())
         failed_in_a_row = 0
         first_reason = str(ctx.checkpoint.get("first_reason", ""))
         for phase, artifact_id in order:
@@ -263,7 +264,7 @@ def run_descriptions(ctx: JobContext) -> None:
             with tx(conn):
                 ctx.save(conn, {"last_artifact_id": last, "phase": phase, "runs_before": runs_before,
                                 "first_reason": first_reason, **totals})
-            ctx.set_progress(totals["asked"], total)
+            ctx.set_progress(totals["asked"], total, so_far())
             if result is not None and result["status"] != "completed" and (
                     not result["answered_with_error"] or failed_in_a_row >= _FAILED_IN_A_ROW
                     or request.artifact_id is not None):

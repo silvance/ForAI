@@ -681,8 +681,8 @@ you press **Show picture**: showing it means that your browser decodes a file th
 from evidence. What you then see is the file as it is in the stored source - read again
 and compared with the SHA-256 in the record, and refused if it differs. A TIFF picture,
 a picture of more than 64 MiB and one that declares more than 50 million picture
-elements are not shown; the section says which and why, and the record still holds their
-metadata. Use a picture viewer on a machine meant for it for those.
+elements (in its header or in any frame or part) are not shown; the section says which
+and why, and the record still holds their metadata. Use a picture viewer on a machine meant for it for those.
 
 ### Descriptions by a model
 
@@ -705,13 +705,20 @@ number, as many as you allow.
   model to write. Text in a description that reads like an instruction is pointed out.
 * **A description is not part of the evidence.** Search does not find it and the model
   that answers questions (§8) is never given it. The Pictures page can filter by words
-  in descriptions; it says each time that it looked at what a model wrote, and how many
-  pictures have no description and so could not match.
+  in descriptions; it says each time that it looked at what a model wrote, how many
+  descriptions it compared (the latest of each picture), and how many pictures have no
+  description and so could not match. Pictures of a withdrawn dataset are not listed,
+  and the page says how many those are.
 * **Which model.** Only a model that the Ollama server reports as taking pictures can
-  be chosen, and a picture is never sent to another model. A picture of several frames,
-  a TIFF picture, a picture of more than 20 MiB and one that declares more than 50
-  million picture elements are not given to a model; they are counted, and the page
-  says why for each.
+  be chosen, and a picture is never sent to another model. A file that holds more than
+  one picture (an animation, a TIFF file of several pages), a TIFF picture, a picture
+  of more than 20 MiB, one that declares more than 50 million picture elements and any
+  picture of a withdrawn dataset are not given to a model; they are counted, and the
+  page says why for each.
+* **One job at a time.** While a job gives the pictures of a dataset or of the case to
+  the model, asking about a single picture is refused; wait for the job or stop it. A
+  job that is stopped says how many pictures it had given by then. A job does not ask
+  again about a picture whose description you rejected: ask from its record view.
 * A picture that the server will not take (a damaged or cut-short file, usually) is a
   recorded failed run; the job goes on with the next.
 

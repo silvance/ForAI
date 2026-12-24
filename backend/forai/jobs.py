@@ -97,6 +97,11 @@ class JobManager:
         return any(cu == case_uuid and ctx.params.get("_exclusive") == key
                    for (cu, _), ctx in self._active.items())
 
+    def running(self, case: CaseRef, exclusive: str) -> bool:
+        """Whether a job with this exclusive key is queued or running for the case."""
+        with self._lock:
+            return self._exclusive_clash(case.case_uuid, exclusive)
+
     def submit(self, case: CaseRef, kind: str, params: dict[str, Any], actor: Actor, *,
                exclusive: str | None = None) -> int:
         if kind not in self._handlers:

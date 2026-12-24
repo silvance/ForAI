@@ -38,6 +38,12 @@ export function PictureView({
   const [jobId, setJobId] = useState<number | null>(null);
   const [jobNote, setJobNote] = useState<{ kind: "error" | "info"; text: string } | null>(null);
   const [older, setOlder] = useState(false);
+  // A job is asked for one record and its answer arrives later: by then the section may
+  // show another record, and that record has no job. What comes back is taken only if
+  // the record it was asked for is still the one shown.
+  const key = `${caseUuid}/${artifactId}`;
+  const shownKey = useRef(key);
+  shownKey.current = key;
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -56,10 +62,12 @@ export function PictureView({
   // The job that asks the model about this one picture.
   useInterval(
     () => {
+      const askedFor = key;
       void get<{ jobs: Job[] }>(`${base}/jobs`)
         .then(({ jobs }) => {
           const job = jobs.find((j) => j.id === jobId);
-          if (!mounted.current || !job || job.status === "queued" || job.status === "running") return;
+          if (!mounted.current || shownKey.current !== askedFor) return;
+          if (!job || job.status === "queued" || job.status === "running") return;
           setJobId(null);
           if (job.status !== "complete") setJobNote({ kind: "error", text: job.error || `The job ended as ${job.status}.` });
           else setJobNote({ kind: "info", text: job.message });
@@ -78,9 +86,10 @@ export function PictureView({
 
   const ask = async () => {
     setJobNote(null);
+    const askedFor = key;
     try {
       const started = await post<{ job_id: number }>(`${base}/pictures/describe`, { artifact_id: artifactId });
-      setJobId(started.job_id);
+      if (mounted.current && shownKey.current === askedFor) setJobId(started.job_id);
     } catch (err) {
       notifyError(err);
     }

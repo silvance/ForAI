@@ -3,6 +3,7 @@ about one, as a recorded run; and what is never done with either."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import struct
@@ -110,13 +111,12 @@ def test_a_picture_is_shown_from_the_source_and_only_as_what_it_is(
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "picture_not_used"
     archive = env.ok(env.client.post(f"/api/cases/{case}/search", json={"query": "Thumbs"}))["hits"][0]
     assert archive["source_locator"] == "archive"
-    env.ingest(case, synthetic_dir / "locations.tsv")
+    places = env.ingest(case, synthetic_dir / "locations.tsv")
     other = env.ok(
-        env.client.post(
-            f"/api/cases/{case}/artifacts/query", json={"scope": {"artifact_types": ["location"]}}
-        )
+        env.client.post(f"/api/cases/{case}/artifacts/query", json={"scope": {"dataset_ids": [places["id"]]}})
     )["items"]
-    for number in (archive["id"], other[0]["id"] if other else archive["id"]):
+    assert other and other[0]["id"] != archive["id"]
+    for number in (archive["id"], other[0]["id"]):
         refused = env.client.get(f"/api/cases/{case}/pictures/{number}/file")
         assert refused.status_code == 422 and refused.json()["error"]["code"] == "not_a_picture"
         assert env.client.get(f"/api/cases/{case}/pictures/{number}").status_code == 422
@@ -132,8 +132,8 @@ def test_a_picture_is_shown_from_the_source_and_only_as_what_it_is(
     (tmp_path / "bomb.png").write_bytes(bomb)
     env.ingest(case, tmp_path / "bomb.png")
     bomb_item = by_name(env, case)["bomb.png"]
-    assert "declares 30,000 x 30,000 picture elements" in bomb_item["not_shown"]
-    assert "declares 30,000 x 30,000 picture elements" in bomb_item["not_given"]
+    assert "declares 900,000,000 picture elements (its header: 30,000 x 30,000)" in bomb_item["not_shown"]
+    assert "declares 900,000,000 picture elements (its header: 30,000 x 30,000)" in bomb_item["not_given"]
     refused = env.client.get(f"/api/cases/{case}/pictures/{bomb_item['artifact_id']}/file")
     assert refused.status_code == 422 and "no more than 50,000,000" in refused.json()["error"]["message"]
     error = describe_job(env, case, expect=422, artifact_id=bomb_item["artifact_id"])
@@ -221,7 +221,7 @@ def test_one_picture_one_request_one_recorded_run(env, fake, case: str, syntheti
         stored_run = conn.execute(
             "SELECT messages_json FROM ai_runs WHERE id = ?", (described["run_id"],)
         ).fetchone()[0]
-    assert len(stored_run) < 2000
+    assert base64.b64encode(gate_bytes).decode()[:60] not in stored_run and len(stored_run) < len(gate_bytes)
     # The examiner decides about it like about any run.
     env.ok(
         env.client.post(
@@ -256,7 +256,7 @@ def test_one_picture_one_request_one_recorded_run(env, fake, case: str, syntheti
 def test_a_job_goes_through_the_pictures_and_says_what_it_did_not_give(env, fake, case: str) -> None:
     items = by_name(env, case)
     assert items["Scans/scan.tif"]["not_given"] == "a picture in the format 'tiff' is not given to a model"
-    assert "several frames" in items["Stickers/anim.gif"]["not_given"]
+    assert "holds more than one picture" in items["Stickers/anim.gif"]["not_given"]
     listed = pictures(env, case)
     assert listed["coverage_statement"] == "8 picture record(s); a model's description exists for 0."
 
@@ -273,8 +273,8 @@ def test_a_job_goes_through_the_pictures_and_says_what_it_did_not_give(env, fake
     assert second["message"] == (
         "4 picture(s) given to the model, one request each; 3 description(s) recorded; for 1 the server "
         "answered with an error (each is a recorded failed run); 2 not given to the model (the first: a "
-        "picture of several frames is not given to a model: which of them a model is shown has not been "
-        "established)"
+        "file that holds more than one picture (frames, pages, a second picture) is not given to a model: "
+        "which of them a model is shown has not been established)"
     )
     after = by_name(env, case)
     assert {name for name, item in after.items() if item["description"]} == {
@@ -302,9 +302,9 @@ def test_a_job_goes_through_the_pictures_and_says_what_it_did_not_give(env, fake
     found = pictures(env, case, text="pallets  bay")
     assert [item["file_name"] for item in found["items"]] == ["icon.bmp"]
     assert found["coverage_statement"] == (
-        "8 picture record(s); a model's description exists for 5. The filter looked at those 5 "
-        "description(s) - at what a model wrote, not at the pictures - and 1 hold all the words. The 3 "
-        "picture(s) without a description could not match."
+        "8 picture record(s); a model's description exists for 5. The words were compared with 5 "
+        "description(s) - the latest of each picture, not earlier ones; what a model wrote, not the "
+        "pictures - and 1 hold all the words. The 3 picture(s) without a description could not match."
     )
     assert [i["file_name"] for i in pictures(env, case, described=False)["items"]] == [
         "Screenshots/cut.png",
@@ -412,4 +412,277 @@ def test_a_picture_the_server_gives_up_on_does_not_end_a_job(env, fake, case: st
     assert [d["error"] for d in shown["descriptions"]] == [
         "prediction aborted, token repeat limit reached"
     ] * 2
+    assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"] is True
+
+
+# ---- what an independent review found -------------------------------------------------------
+
+
+def withdraw(env, case: str, dataset_id: int) -> None:
+    env.ok(
+        env.client.post(
+            f"/api/cases/{case}/datasets/{dataset_id}/withdraw", json={"withdrawn": True, "reason": "test"}
+        )
+    )
+
+
+def test_nothing_of_a_withdrawn_dataset_is_given_to_a_model_and_the_list_says_what_it_leaves_out(
+    env, fake, case: str, tmp_path: Path, generator
+) -> None:
+    (tmp_path / "single.png").write_bytes(generator.png_bytes(generator.canvas(4, 4, (200, 10, 10))))
+    single = env.ingest(case, tmp_path / "single.png")
+    before = pictures(env, case, limit=200)
+    assert before["total"] == 9 and before["withdrawn"] == 0
+    archive_dataset = next(i["dataset_id"] for i in before["items"] if i["file_name"] == "icon.bmp")
+    icon = next(i for i in before["items"] if i["file_name"] == "icon.bmp")
+    withdraw(env, case, archive_dataset)
+
+    after = pictures(env, case, limit=200)
+    assert [i["file_name"] for i in after["items"]] == ["single.png"]
+    assert after["coverage_statement"] == (
+        "1 picture record(s); a model's description exists for 0. 8 picture record(s) of withdrawn "
+        "datasets are not listed and not counted."
+    )
+    assert pictures(env, case, dataset_id=archive_dataset)["coverage_statement"] == (
+        "0 picture record(s) in this dataset; a model's description exists for 0. 8 picture record(s) of "
+        "this dataset, which is withdrawn, are not listed and not counted."
+    )
+    # The one record, the dataset, the case: no path gives a picture of it to the model.
+    error = describe_job(env, case, expect=422, artifact_id=icon["artifact_id"])
+    assert error["code"] == "picture_not_used" and error["message"] == service.WITHDRAWN
+    assert describe_job(env, case, expect=422, dataset_id=archive_dataset)["code"] == "not_a_picture"
+    shown = env.ok(env.client.get(f"/api/cases/{case}/pictures/{icon['artifact_id']}"))
+    assert shown["not_given"] == service.WITHDRAWN and shown["not_shown"] == ""
+    job = describe_job(env, case)
+    assert job["message"] == "1 picture(s) given to the model, one request each; 1 description(s) recorded"
+    assert len(fake.pictures) == 1 and single["record_count"] == 1
+    # (Withdrawn between the request and the job's turn: the job's own look refuses it.)
+    with env.state.store.open_db(env.state.store.get(case)) as conn:
+        with pytest.raises(Exception, match="withdrawn dataset"):
+            service.load(conn, env.state.store.get(case), icon["artifact_id"], for_model=True)
+        assert (
+            service.load(conn, env.state.store.get(case), icon["artifact_id"], for_model=False).format
+            == "bmp"
+        )
+
+
+def test_the_statement_about_the_list_counts_what_was_compared(env, fake, case: str) -> None:
+    items = by_name(env, case)
+    gate, camera = items["Screenshots/gate.png"], items["DCIM/IMG_0001.jpg"]
+    fake.picture_reply = lambda data: "A harbour at dusk."
+    describe_job(env, case, artifact_id=gate["artifact_id"])
+    fake.picture_reply = lambda data: "A machine."
+    describe_job(env, case, artifact_id=camera["artifact_id"])
+
+    both = pictures(env, case, text="harbour")
+    assert [i["file_name"] for i in both["items"]] == ["Screenshots/gate.png"]
+    assert both["compared"] == 2 and both["coverage_statement"] == (
+        "8 picture record(s); a model's description exists for 2. The words were compared with 2 "
+        "description(s) - the latest of each picture, not earlier ones; what a model wrote, not the "
+        "pictures - and 1 hold all the words. The 6 picture(s) without a description could not match."
+    )
+    # "Without a description" and words: nothing was compared, and the statement says that -
+    # it said "looked at those 2 description(s) and 0 hold all the words".
+    none = pictures(env, case, described=False, text="harbour")
+    assert none["items"] == [] and none["compared"] == 0 and none["matching"] == 0
+    assert none["coverage_statement"] == (
+        "8 picture record(s); a model's description exists for 2. Only pictures without a description "
+        "were looked at, so no description was compared with the words. The words were compared with 0 "
+        "description(s) - the latest of each picture, not earlier ones; what a model wrote, not the "
+        "pictures - and 0 hold all the words."
+    )
+    only = pictures(env, case, described=True, text="machine")
+    assert only["compared"] == 2 and only["matching"] == 1
+    assert " Only pictures with a description were looked at." in only["coverage_statement"]
+    # Asked again, the picture's latest description is the one compared.
+    describe_job(env, case, artifact_id=gate["artifact_id"])
+    assert pictures(env, case, text="harbour")["matching"] == 0
+    # A description the examiner rejected is still a description, and counted as rejected.
+    run_id = by_name(env, case)["DCIM/IMG_0001.jpg"]["description"]["run_id"]
+    env.ok(
+        env.client.post(
+            f"/api/cases/{case}/ai-runs/{run_id}/review", json={"status": "rejected", "note": "no"}
+        )
+    )
+    listed = pictures(env, case)
+    assert listed["rejected"] == 1 and listed["coverage_statement"] == (
+        "8 picture record(s); a model's description exists for 2, of which the examiner rejected 1."
+    )
+    env.ok(
+        env.client.post(
+            f"/api/cases/{case}/ai-runs/{run_id}/review", json={"status": "confirmed", "note": ""}
+        )
+    )
+    assert pictures(env, case)["rejected"] == 0
+
+
+def test_what_is_handed_on_is_decided_by_the_bytes_not_by_what_a_record_says(
+    env, fake, case: str, tmp_path: Path, generator, monkeypatch
+) -> None:
+    """A record of an imported case can state any size. A PNG that declares 30000 x 30000
+    under a record that said 1 x 1 was served and given to the model."""
+    # Files whose header is small and whose other parts are not.
+    gif = (
+        b"GIF89a"
+        + struct.pack("<HHBBB", 1, 1, 0, 0, 0)
+        + b"\x2c"
+        + struct.pack("<HHHHB", 0, 0, 20000, 20000, 0)
+        + b"\x02\x02\x4c\x01\x00\x3b"
+    )
+    lossless = (
+        b"VP8L"
+        + struct.pack("<I", 5)
+        + b"\x2f"
+        + struct.pack("<I", (16384 - 1) | ((3100 - 1) << 14))
+        + b"\x00"
+    )
+    canvas = b"VP8X" + struct.pack("<I", 10) + b"\x00" * 10
+    webp = b"RIFF" + struct.pack("<I", 4 + len(lossless) + len(canvas)) + b"WEBP" + canvas + lossless
+    plain = generator.png_bytes(generator.canvas(3, 2, (9, 9, 9)))
+    control = struct.pack(">IIIII", 0, 3, 2, 0, 0) + b"\x00" * 6
+    apng = plain[:33] + chunk(b"acTL", struct.pack(">II", 1, 0)) + chunk(b"fcTL", control) + plain[33:]
+    for name, data in (
+        ("frame.gif", gif),
+        ("second.webp", webp),
+        ("anim.png", apng),
+        ("none.jpg", b"\xff\xd8\xff\xd9"),
+    ):
+        (tmp_path / name).write_bytes(data)
+        env.ingest(case, tmp_path / name)
+    items = by_name(env, case)
+    for name, said in (
+        ("frame.gif", "declares 400,000,000 picture elements (its header: 1 x 1)"),
+        ("second.webp", "declares 50,790,400 picture elements (its header: 1 x 1)"),
+        ("none.jpg", "the size of this picture could not be read from its file"),
+    ):
+        assert said in items[name]["not_shown"] and said in items[name]["not_given"], name
+        refused = env.client.get(f"/api/cases/{case}/pictures/{items[name]['artifact_id']}/file")
+        assert refused.status_code == 422 and refused.json()["error"]["code"] == "picture_not_used", name
+        assert (
+            describe_job(env, case, expect=422, artifact_id=items[name]["artifact_id"])["code"]
+            == "picture_not_used"
+        )
+    # One picture by its header, two by its parts: shown, and not given.
+    assert (
+        items["anim.png"]["not_shown"] == ""
+        and "holds more than one picture" in items["anim.png"]["not_given"]
+    )
+    assert (
+        describe_job(env, case, expect=422, artifact_id=items["anim.png"]["artifact_id"])["code"]
+        == "picture_not_used"
+    )
+    assert fake.pictures == []
+
+    # The record says something else than the file: as in a case that was imported.
+    truthful = service.stated
+    lie: dict[str, Any] = {}
+    monkeypatch.setattr(service, "stated", lambda original: {**truthful(original), **lie})
+    bomb = items["frame.gif"]
+    lie.update(width=1, height=1, elements=1, bytes=10, several=False, frames=1)
+    assert env.ok(env.client.get(f"/api/cases/{case}/pictures/{bomb['artifact_id']}"))["not_shown"] == ""
+    refused = env.client.get(f"/api/cases/{case}/pictures/{bomb['artifact_id']}/file")
+    assert (
+        refused.status_code == 422
+        and "declares 400,000,000 picture elements" in refused.json()["error"]["message"]
+    )
+    job = describe_job(env, case, artifact_id=bomb["artifact_id"])
+    assert job["status"] == "failed" and "declares 400,000,000 picture elements" in job["error"]
+    job = describe_job(env, case, artifact_id=items["anim.png"]["artifact_id"])
+    assert job["status"] == "failed" and "holds more than one picture" in job["error"]
+    # The length: of the bytes read, whatever the record says of them.
+    gate = items["Screenshots/gate.png"]
+    lie.clear()
+    # (At the limit as it is: a picture of a little more than 20 MiB is shown, not given.)
+    (tmp_path / "heavy.png").write_bytes(plain + b"\x00" * (20 * 1024 * 1024))
+    env.ingest(case, tmp_path / "heavy.png")
+    heavy = by_name(env, case)["heavy.png"]
+    assert heavy["not_shown"] == "" and heavy["not_given"] == (
+        f"this picture has {len(plain) + 20 * 1024 * 1024:,} bytes, and no more than 20,971,520 bytes of one "
+        "picture are given to a model"
+    )
+    lie.update(bytes=10)
+    job = describe_job(env, case, artifact_id=heavy["artifact_id"])
+    assert job["status"] == "failed" and "no more than 20,971,520 bytes" in job["error"]
+    monkeypatch.setattr(service, "MAX_SENT_BYTES", 500)
+    job = describe_job(env, case, artifact_id=gate["artifact_id"])
+    assert (
+        job["status"] == "failed"
+        and "no more than 500 bytes of one picture are given to a model" in job["error"]
+    )
+    monkeypatch.setattr(service, "MAX_SENT_BYTES", 20 * 1024 * 1024)
+    monkeypatch.setattr(service, "MAX_SHOWN_BYTES", 500)
+    refused = env.client.get(f"/api/cases/{case}/pictures/{gate['artifact_id']}/file")
+    assert refused.status_code == 422 and "no more than 500 bytes" in refused.json()["error"]["message"]
+    monkeypatch.setattr(service, "MAX_SHOWN_BYTES", 64 * 1024 * 1024)
+    # The format: a record that names another one than the bytes have is not that picture.
+    lie.clear()
+    lie.update(format="jpeg")
+    changed = env.client.get(f"/api/cases/{case}/pictures/{gate['artifact_id']}/file")
+    assert changed.status_code == 409 and changed.json()["error"]["code"] == "picture_changed"
+    assert fake.pictures == []
+    lie.clear()
+    assert env.client.get(f"/api/cases/{case}/pictures/{gate['artifact_id']}/file").status_code == 200
+
+    # A stored record of another shape than this software writes states nothing.
+    for text in ("[]", '"x"', "{", '{"width": "1", "sha256": 5, "bytes": true}'):
+        nothing = truthful(text)
+        assert nothing["sha256"] == "" and nothing["width"] is None and nothing["several"] is False
+        assert service.not_shown(nothing) == "this record does not say which picture it is of"
+    odd = truthful(
+        json.dumps(
+            {
+                "sha256": "a" * 64,
+                "bytes": 5,
+                "format": "png",
+                "width": 1,
+                "height": 1,
+                "declared_elements": "many",
+                "more_than_one_picture": 0,
+            }
+        )
+    )
+    assert "picture elements" in service.not_shown(odd) and odd["several"] is True
+
+
+def test_the_model_is_looked_up_for_every_picture(env, fake, case: str) -> None:
+    """Checked at the request too, not only when the setting is saved: the model behind a
+    name can change, and a setting can be written behind the page."""
+    gate = by_name(env, case)["Screenshots/gate.png"]["artifact_id"]
+    fake.vision_capabilities = ["vision"]  # an encoder of pictures that writes nothing
+    error = describe_job(env, case, expect=422, artifact_id=gate)
+    assert error["code"] == "inference_model_unsuitable" and "it reports: vision" in error["message"]
+    fake.vision_capabilities = ["completion", "vision"]
+    env.force_inference(provider="openai_compatible")
+    error = describe_job(env, case, expect=422, artifact_id=gate)
+    assert error["code"] == "inference_no_pictures"
+    assert fake.pictures == []
+
+
+def test_one_job_at_a_time_and_a_stopped_job_says_what_it_did(env, fake, case: str) -> None:
+    import threading
+
+    gate = by_name(env, case)["Screenshots/gate.png"]["artifact_id"]
+    waiting, go_on = threading.Event(), threading.Event()
+
+    def slow(data: bytes) -> str:
+        waiting.set()
+        assert go_on.wait(60)
+        return "A picture."
+
+    fake.picture_reply = slow
+    started = env.ok(env.client.post(f"/api/cases/{case}/pictures/describe", json={}), 202)
+    assert waiting.wait(60)
+    # While it runs, no other job gives pictures to the model - not for one record either:
+    # the same picture went to the model twice.
+    clash = env.client.post(f"/api/cases/{case}/pictures/describe", json={"artifact_id": gate})
+    assert clash.status_code == 409 and clash.json()["error"]["code"] == "job_running", clash.text
+    env.ok(env.client.post(f"/api/cases/{case}/jobs/{started['job_id']}/cancel"))
+    go_on.set()
+    job = next(j for j in env.wait_jobs(case, timeout=120) if j["id"] == started["job_id"])
+    assert job["status"] == "cancelled"
+    assert (
+        job["message"]
+        == "1 picture(s) given to the model so far, one request each; 1 description(s) recorded"
+    )
+    assert len(fake.pictures) == 1
     assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"] is True

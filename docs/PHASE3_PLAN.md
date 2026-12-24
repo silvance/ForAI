@@ -55,8 +55,11 @@ forensic tool, by Microsoft Excel or by a mail program (see `KNOWN_LIMITATIONS.m
 The six importers of package 3 were then reviewed by an independent reviewer that ran
 what it claimed: 31 findings, fixed before package 5 was finished (`CHANGELOG.md`,
 "Fixed after an independent review of the importers"; what the findings have in common
-is in `IMPORTER_DEVELOPMENT.md`). The importers of packages 4 and 5 (DOCX, PDF,
-pictures) have not had such a review yet: it belongs to the end-of-phase gate.
+is in `IMPORTER_DEVELOPMENT.md`). The picture importer and the picture feature of package 5 had the same kind of review
+afterwards (4 findings rated high, 7 medium, 6 low, and 13 of 30 one-line changes that no
+test noticed), fixed with tests (`CHANGELOG.md`, "Fixed after an independent review of
+the pictures"). The DOCX and PDF importers of package 4 are being reviewed in the same
+way as part of the end-of-phase gate.
 Package 2 ended up in the Entities page and in the record
 view (which the Timeline page shows too), not in a view of its own on the Timeline page:
 the question "what is near this record" starts from a record.

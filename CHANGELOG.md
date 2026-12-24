@@ -193,6 +193,66 @@ fails without it.
   document whose parts are named with backslashes was read on Windows and refused on
   Linux. Names are now taken as the archive holds them, on every machine.
 
+#### Fixed after an independent review of the pictures
+
+A second reviewer was given the picture importer, the serving of pictures, the
+descriptions and the page: 17 findings, and a run that changed one line at a time and
+found 13 of 30 such changes unnoticed by the tests. The importer is now version 2.
+
+* **A value could be in no row of the case.** A picture's text values were in the search
+  text only, which is cut at a length: behind a value of a million characters a comment
+  was lost, under a warning that the original record was intact. Every value read is
+  now in the stored record. What is kept is limited (256 KiB of a value, 1 MiB of a
+  picture's values) and a record says what was left out and how much.
+* **One member of 215 bytes ended the import of an archive.** A number of another kind
+  than its tag calls for raised `TypeError`; the members behind it never became
+  records. Values are checked for their kind, and a member that a reader was not
+  written for is a record that says so.
+* **240 KB of empty comments took 18 seconds**, and a GIF file's blocks had no limit:
+  every value after the thousandth cost a thousand attempts at a name. One more value,
+  and one more warning, now cost the same as the first.
+* **A picture was shown, and given to the model, past the limit on its size.** The
+  limit of 50 million picture elements was taken from one header: a GIF file of 35
+  bytes with a 1 x 1 screen and a 20000 x 20000 frame passed, as did a WebP file with
+  two headers, and - in an imported case - any file under a record that stated a small
+  size. The limit now applies to the largest size any part of the file states, and it
+  and the limit on bytes are decided from the bytes just read.
+* **A picture of a withdrawn dataset was given to the model** when asked for by its
+  record. Refused on every path now.
+* **A file with two pictures counted as one**: an animated PNG whose first picture is
+  not part of the animation said "1 frame". Any animation part, a second picture in a
+  JPEG file, frames and pages now mean: not given to a model.
+* **The list's statement was not what was compared**: withdrawn datasets were left out
+  without a word, and "without a description" together with words said that
+  descriptions had been compared. It now counts what was compared, says what it left
+  out, and counts descriptions the examiner rejected.
+* **Wrong or silently shortened values**: a TIFF file of 100 pages was "64 pages" and
+  "damaged"; a latitude with the reference "W" was accepted; a GPS time lost a fraction
+  of an hour and could show a 60th second; dates in the digits of another script were
+  placed on the timeline; text behind a NUL byte, a value cut at its limit, a packed
+  text that ends early and a member named like a folder that holds a picture were
+  dropped without a word. Each is now stated as the file has it or said on the record.
+* **The page showed one record's job on the next record** when the examiner moved on
+  before the answer came.
+* **Two jobs could give the same picture to the model at once**; a stopped job did not
+  say what it had done. One job at a time in a case; a stopped job ends with its counts.
+* Smaller: a second Exif block in a PNG or WebP file replaced the first without a
+  warning; a note that begins "GIF89a" was proposed as a picture first; errors of the
+  standard library on an odd archive left the importer; a record whose stored original
+  is not an object gave a 500. The import pipeline writes a batch when it holds 32
+  million characters, not only when it holds 1,000 records (400 small members of an
+  archive had needed 1.2 GiB of memory).
+* **Stopping an import** (found by the review of the document importers, below): a
+  cancellation was looked at after every 1,000 records, so an import of few records
+  with much work between them ran to its end after it was cancelled and ended
+  "complete". It is now looked at before every record and whenever an importer reports
+  progress, and an importer that is left in the middle is closed at once.
+
+#### Fixed after an independent review of the document importers
+
+A third reviewer was given the DOCX and PDF importers of package 4: 6 findings rated
+high, 12 medium, 9 low, and 25 of 27 one-line changes that no test noticed.
+
 Not fixed, and listed in `docs/KNOWN_LIMITATIONS.md`: a message over 64 MiB still ends a
 mailbox; a legitimate SQLite row near the limit costs two and a half times its size; a
 workbook's small parts may each be 64 MiB and slow to read; HTML dense in markup reads

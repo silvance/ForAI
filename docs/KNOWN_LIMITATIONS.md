@@ -499,6 +499,14 @@ Not shown by any of this: anything listed in the table above.
   inside an archive is not opened, and a member is read whole into memory (limit 256
   MiB each). Bytes after the end of a picture are counted, not kept as a field and not
   examined: a file hidden behind a picture is noticed by its size, not read.
+  **What is kept of a picture's values is limited**: 256 KiB of one value, 1 MiB of all
+  values of one picture together, 1,000 values, 16 numbers in one Exif value, 64 KiB of
+  one Exif value. A record says when a limit was met and how much was left out; the
+  file in the stored source is the whole. A value that is longer than the search index
+  takes is in the stored record all the same. A TIFF file that is a camera's raw file
+  is read as a TIFF file - size of its first directory, which may be a small copy - and
+  the record says that it looks like one. A PowerPoint or Android package is offered
+  as "a ZIP archive of pictures", which it also is.
 * **The PDF reader runs as a separate process** which the import ends if it is silent
   for 180 seconds. A very slow machine or an enormous single page can reach that limit
   on a harmless file. The process is limited in time, not in memory: a file that makes
@@ -980,17 +988,31 @@ Not shown by any of this: anything listed in the table above.
   goes into another prompt or into the search index.
 * **Descriptions are not searchable** with the search page, on purpose. The Pictures
   page filters by words in the latest usable description of each picture and says how
-  many pictures had none. That filter reads the recorded runs one by one: fine for
-  thousands of pictures, not measured beyond.
+  many descriptions were compared and how many pictures had none. An earlier
+  description of a picture is not compared (it is in the record view). That filter
+  reads the recorded runs one by one: a reviewer measured 0.15 seconds a page with
+  20,000 picture records (before rejected descriptions were counted); nothing beyond.
+* **A description the examiner rejected is still the picture's description** for the
+  list and for a job: the list counts it as rejected, the filter still compares it, and
+  a job for a dataset or the case does not ask about that picture again. Ask again
+  from the record view.
+* **One job at a time gives pictures to the model in a case.** While a job for a
+  dataset runs, a single picture cannot be asked about; the request is refused and
+  says why.
 * **Only through Ollama, and only to a model that reports `vision`.** A vision model
   behind an OpenAI-compatible endpoint cannot be used: such an endpoint does not say
   what its models can do, and a picture sent to a model that cannot take one ended the
   real server that was tried.
 * Not shown in the page and not given to a model: TIFF, pictures of more than 64 MiB
   (shown) or 20 MiB (given), pictures that declare more than 50 million picture
-  elements. Not given to a model: pictures of several frames (animations), because
-  which frame a model sees was not established. The record of each such picture is
-  kept and says so.
+  elements - by the largest size any part of the file states, which for an animation
+  can be more than its header says. Not given to a model: a file that holds more than
+  one picture (frames of a GIF or WebP file, any animation part of a PNG file, pages of
+  a TIFF file, a JPEG file that says it holds a second picture), because which of them
+  a model is shown was not established; and any picture of a withdrawn dataset. The
+  record of each such picture is kept and says so. What a browser or a model server
+  really does with such a file was not tried: the rule was written against what the
+  files declare, checked with an independent reader (Pillow).
 * A picture is shown as the browser decodes it: at most as large as the pane, without
   zoom, rotation by the Exif orientation as the browser applies it, no histogram, no
   comparison side by side. It is a look at the picture, not a picture examination tool.

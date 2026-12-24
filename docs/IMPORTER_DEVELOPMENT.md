@@ -20,7 +20,7 @@ of any named tool. All but the PDF importer use the Python standard library only
 | `email_message` | 2+python-*n* | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
 | `docx_paragraphs` | 1 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
 | `pdf_pages` | 1+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
-| `image_files` | 1 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
+| `image_files` | 2 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
 
 A version that ends in the version of a library (`+sqlite-3.45.1`, `+python-3.12.10`,
 `+pypdf-7.4.2`) belongs to an importer whose reading is done by that library and has
@@ -116,11 +116,15 @@ What the built-in importers do, as a reference for a new one:
 * **`image_files`** does not decode a picture: it walks the blocks of the file (chunks,
   segments, directories) and reads the ones that describe it - size, text values, Exif
   with position and clock, comments - with a limit on the number of blocks walked, on
-  the length of a value and on what a compressed text may unpack to. A value is stored
-  as the file writes it (`original`) and shown in a form that can be read (`fields`):
+  the length of a value, on all values of one picture together and on what a compressed
+  text may unpack to. Every value it reads is in the stored record
+  (`original["values"]`; Exif values also as the file writes them, `original["exif"]`)
+  and shown in a form that can be read (`fields`):
   a date with its fraction and offset only where the file states them, a position as
   decimal degrees only when both halves are there. Bytes after the end of a picture
-  are counted and not read. One record per picture; for a ZIP archive a last record
+  are counted and not read. It records the largest size any part of the file declares
+  (`declared_elements`, when that is more than the header's) and whether the file holds
+  more than one picture. One record per picture; for a ZIP archive a last record
   that lists what was not read and why. `picture_bytes(path, locator)` gives the
   bytes of a record's picture again - the only way the rest of the software gets at
   one (`forai/pictures/service.py`).
@@ -208,6 +212,37 @@ questions to put to a new one.
   importer's version names the library's, and what is known to differ is said on the
   record.
 * **A test names one outcome.** "Either refused or read" passes whatever the code does.
+
+The seventh importer (pictures) was written after this list and reviewed too. What that
+review added:
+
+* **Is everything that is read in the stored record?** The picture importer put a file's
+  text values into `fields` only. The search text is cut at a length, so a long value
+  pushed a comment behind it out of the case, under a warning that the original record
+  was intact. `original` is the record; `fields` is a view of it.
+* **Does one more of something cost the same as the first?** Naming a repeated value
+  (`comment[2]`, `comment[3]`...) by trying names in turn made every value after the
+  thousandth cost a thousand attempts, and a list of warnings searched for each new
+  warning is the same mistake. Count; do not search.
+* **Is a value of the kind its name calls for?** A tag that should hold a whole number
+  held a fraction, and arithmetic on it raised `TypeError` - out of the importer, ending
+  an archive at its fourth member. Check the kind before computing with a value, and
+  let one member that cannot be described be a record that says so.
+* **Which statement of a file will the next program believe?** A size was read from one
+  header; a decoder may go by a frame or a second header. Where a limit protects
+  another program, apply it to the largest thing any part of the file states, and to
+  the bytes that are handed on, not to a record of them.
+* **Does a count say that it stopped?** "64 pages" for a file of 100, because the walk
+  had a limit: a count that was not taken to the end is "at least".
+* **Can it be stopped while it gives no record?** The pipeline looks for a cancellation
+  before every record and inside the progress function, which raises. Work that gives
+  no record - a part without text, files that are hashed, a wait for another process -
+  must report progress at least every second or so, must not catch what the progress
+  function raises, and must end what it started in a `finally`. A preview has no
+  progress function and must be bounded by itself.
+* **Is a limit one that a test meets?** A mutation run (each limit set to a billion, each
+  check removed, one at a time) found 13 changes of 30 that no test noticed. Do that run
+  before calling an importer tested.
 
 ## The interface
 

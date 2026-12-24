@@ -283,20 +283,30 @@ Controls
 
 **Picture files.** The importer walks a picture's blocks and reads its metadata; it does
 not decode picture data, and no imaging library is installed. Limits (blocks walked,
-length of a value, what a compressed text unpacks to, bytes of one picture, bytes
-unpacked out of one archive, members of an archive) are constants with a test each. A
-ZIP archive is read member by member into memory, never extracted to disk, and a
-member's name is only ever text. What remains is that pictures are decoded by two other
+length of a value, of all values of one picture together, their number, the warnings
+about one file, what a compressed text unpacks to, entries of an Exif directory, numbers
+in one Exif value, pages counted, bytes of one picture, bytes unpacked out of one
+archive, members of an archive) are constants with a test each; one more value or
+warning costs the same however many came before. A value of another kind than its name
+calls for is not computed with, and whatever else a reader was not written for makes a
+record that says so, not the end of an archive. A ZIP archive is read member by member
+into memory, never extracted to disk, and a member's name is only ever text. What remains is that pictures are decoded by two other
 programs. *The browser*, when the examiner asks to see one: the file is served only for
 a record of the picture importer, only if it still has the record's SHA-256, under a
 content type from a fixed list chosen by its first bytes (`nosniff` set, SVG and
 anything else never served), with `Content-Security-Policy: default-src 'none';
 sandbox` for the case that it is opened as a page, and not at all if it declares more
-than 50 million picture elements or exceeds 64 MiB. A flaw in the browser's decoder is
+than 50 million picture elements or exceeds 64 MiB. Both are decided from the bytes that
+were just read, and "declares" means the largest size any part of the file states - a
+frame of a GIF, WebP or animated PNG file, a second header - because a decoder is not
+bound to the header a record's size was taken from (a GIF file of 35 bytes with a screen
+of 1 x 1 and a frame of 20000 x 20000 was served, and so was a file whose record, in an
+imported case, stated a size the file does not have). A flaw in the browser's decoder is
 not something this software can contain: that is why a picture is not loaded until
 asked for, and why the workstation's browser should be kept current. *The model
-server*, when a picture is described: the same checks, 20 MiB, and only formats that
-the server was seen to take. A picture that crashes the model server stops inference
+server*, when a picture is described: the same checks, 20 MiB, only formats that
+the server was seen to take, no file that holds more than one picture (frames, pages,
+animation parts, a second picture), and nothing of a withdrawn dataset. A picture that crashes the model server stops inference
 until the server is started again; it cannot reach the case.
 
 ### T3 Cross-case data exposure

@@ -239,6 +239,11 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   review found in six importers that had tests; read it before writing a seventh.
   Where a library does the reading and its versions differ (`sqlite3`, `html.parser`,
   `pypdf`), the importer's `version` names the library's.
+* An import is stopped where its importer gives a record or reports progress: the
+  progress function raises when the examiner cancelled. An importer therefore reports
+  progress during any work that gives no record (a long part, hashing, waiting for
+  another process), does not catch that exception, and ends what it started in a
+  `finally` (the pipeline closes the generator).
 * The one importer with a third-party parser is `pdf_pages` (`docs/DECISIONS.md` D-30).
   The parser stays in `_pdf_child.py`, which is run as a separate process, imports
   nothing of `forai`, and is never imported by it; whatever it writes back is checked
@@ -246,9 +251,13 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   such parser without the same separation.
 * A picture is never decoded by this software: the importer reads what a file says about
   itself, block by block. Whatever does decode one - the browser, the model server - gets
-  it only through `pictures/service.py::load`, which checks the record's SHA-256, the
-  format and the limits on bytes and on declared width times height; the page shows one
-  only when the examiner asks.
+  it only through `pictures/service.py::load`, which checks the record's SHA-256 and then
+  decides from the bytes it read, not from what the record says of them (an imported
+  case's record can say anything): the format, the length, the largest width times
+  height that any part of the file declares, and for a model whether the file holds more
+  than one picture. The page shows one only when the examiner asks. Every value the
+  importer reads from a picture is in the stored record (`original["values"]`), within
+  limits that are said on the record when they are met.
 * A picture goes only to a model that reports `vision` (`pictures/describe.py::
   vision_context`, looked up before every request) and only through a provider with
   `takes_pictures`. A real server ended when one reached a model without vision. The

@@ -30,7 +30,7 @@ from typing import Any
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
 from forai.ingest.importers import _image
-from forai.ingest.importers._ooxml import DAMAGED, stored_name
+from forai.ingest.importers._ooxml import UNREADABLE, stored_name
 from forai.ingest.registry import register
 
 MAX_PICTURE = 256 * 1024 * 1024            # bytes of one picture file
@@ -53,10 +53,24 @@ def _record(locator: str, name: str, data: bytes, picture: _image.Picture) -> Ra
     stored: dict[str, Any] = {"file_name": name, "format": picture.format, "width": picture.width,
                               "height": picture.height, "bytes": len(data), "sha256": digest}
     stored.update((key, value) for key, value in picture.stored.items() if key not in stored)
+    # Every value read from the file, as the record gives it: the stored record is the
+    # whole record, and the search text (which is cut at a length) is made from it.
+    stored["values"] = dict(picture.fields)
     warnings = list(picture.warnings)
     if picture.width is None or picture.height is None:
         warnings.append("the size of the picture could not be read")
     return RawRecord(locator=locator, fields=fields, original=stored, warnings=warnings)
+
+
+def _begins_like(found: str, head: bytes) -> bool:
+    """Whether the bytes after the signature can be the start of that picture format."""
+    if found == "gif" and len(head) > 13:
+        flags = head[10]
+        first = 13 + (3 * 2 ** ((flags & 7) + 1) if flags & 0x80 else 0)
+        return first >= len(head) or head[first] in (0x21, 0x2C, 0x3B)
+    if found == "bmp" and len(head) >= 14:
+        return head[6:10] == b"\x00\x00\x00\x00"        # two reserved numbers, zero
+    return True
 
 
 def _member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
@@ -91,7 +105,7 @@ def picture_bytes(path: Path, locator: str) -> bytes:
                 if number > len(members):
                     raise ImportError_("the archive no longer has this member")
                 data = _member(archive, members[number - 1], MAX_PICTURE)
-        except (*DAMAGED, NotImplementedError, RuntimeError) as exc:
+        except UNREADABLE as exc:
             raise ImportError_(f"the picture cannot be read out of the archive: {exc}") from exc
     if len(data) > MAX_PICTURE:
         raise ImportError_("the picture is larger than this software reads")
@@ -100,20 +114,21 @@ def picture_bytes(path: Path, locator: str) -> bytes:
 
 class ImageFilesImporter(Importer):
     name = "image_files"
-    version = "1"
+    version = "2"
     label = "Pictures (a picture file, or a ZIP archive of pictures): what each file says about itself"
     extensions = (*_NAMES, ".zip")
 
     def sniff(self, path: Path, head: bytes) -> SniffResult | None:
         found = _image.kind(head[:32])
         if found:
-            return SniffResult(confidence=0.95, format=found)
+            # "GIF89a" and "BM" are also how a note can begin: what follows has to fit.
+            return SniffResult(confidence=0.95 if _begins_like(found, head) else 0.3, format=found)
         if not head.startswith(b"PK\x03\x04"):
             return None
         try:
             with zipfile.ZipFile(path) as archive:
                 names = [stored_name(info).lower() for info in archive.infolist()[:5000]]
-        except (*DAMAGED, NotImplementedError):
+        except UNREADABLE:
             return None
         if any(name.endswith(_NAMES) for name in names):
             return SniffResult(confidence=0.6, format="zip of pictures")
@@ -134,7 +149,7 @@ class ImageFilesImporter(Importer):
     def _archive(self, path: Path, progress: ProgressFn | None, limit: int | None) -> Iterator[RawRecord]:
         try:
             archive = zipfile.ZipFile(path)
-        except (zipfile.BadZipFile, OSError) as exc:
+        except UNREADABLE as exc:
             raise ImportError_(f"the file cannot be opened as a ZIP archive: {exc}") from exc
         with archive:
             members = archive.infolist()
@@ -148,7 +163,9 @@ class ImageFilesImporter(Importer):
             others = encrypted = folders = 0
             for number, info in enumerate(members, start=1):
                 done += info.compress_size
-                if stored_name(info).endswith("/"):   # (is_dir() answers by the machine's separator)
+                # (is_dir() answers by the machine's separator. A member named like a folder
+                # that holds bytes is a member, and is read or listed like any other.)
+                if stored_name(info).endswith("/") and not info.file_size:
                     folders += 1
                     continue
                 if limit is not None and pictures >= limit:
@@ -169,7 +186,7 @@ class ImageFilesImporter(Importer):
                             data = _member(archive, info, MAX_PICTURE)
                             if len(data) > MAX_PICTURE:
                                 reason = f"a picture of more than {MAX_PICTURE:,} bytes"
-                    except (*DAMAGED, NotImplementedError, RuntimeError) as exc:
+                    except UNREADABLE as exc:
                         reason = f"cannot be unpacked ({type(exc).__name__})"
                 if reason:
                     others += 1

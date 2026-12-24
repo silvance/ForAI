@@ -235,7 +235,10 @@ def test_hostile_and_broken_pictures(generator, tmp_path: Path, monkeypatch) -> 
     assert len(bomb) < 60_000
     record = one(tmp_path, bomb)
     assert len(record.fields["text:big"]) == 1000
-    assert "the text 'big' unpacks to more than is read; its beginning is kept" in record.warnings
+    assert record.warnings == [
+        "the value 'text:big' is longer than is kept of one value (packed into 48,611 bytes; it unpacks "
+        "to more than is read): its first 1,000 characters are kept"
+    ]
     record = one(
         tmp_path, head + _chunk(b"zTXt", b"bad\x00\x00not zlib") + _chunk(b"tEXt", b"after\x00kept") + tail
     )
@@ -248,7 +251,11 @@ def test_hostile_and_broken_pictures(generator, tmp_path: Path, monkeypatch) -> 
     # More named values than are listed.
     monkeypatch.setattr(_image, "_MAX_TEXTS", 5)
     record = one(tmp_path, head + b"".join(_chunk(b"tEXt", b"k\x00v") for _ in range(50)) + tail)
-    assert len(record.fields) <= 11 and any("more than 5 named values" in w for w in record.warnings)
+    assert [k for k in record.fields if k.startswith("text:")] == ["text:k"] + [
+        f"text:k[{n}]" for n in (2, 3, 4, 5)
+    ]
+    assert record.warnings == ["holds more than 5 named values; 45 further value(s) are not kept"]
+    assert record.original["values_not_listed"] == 45
     monkeypatch.undo()
 
     # A file made of very many empty blocks is walked up to a limit, not to its end.
@@ -537,3 +544,502 @@ def test_a_member_has_the_name_the_archive_holds_on_every_machine(
             assert archive.namelist()[0] == "DCIM/a.png"
         assert [(r.locator, r.fields.get("file_name")) for r in read(path)] == here
         assert image_files.picture_bytes(path, "member:1") == png
+
+
+# ---- what an independent review of the picture reader found --------------------------------
+
+
+def _png_with(generator, *chunks: tuple[bytes, bytes]) -> bytes:
+    png = generator.png_bytes(generator.canvas(3, 2, (9, 9, 9)))
+    return png[:33] + b"".join(_chunk(name, body) for name, body in chunks) + png[33:]
+
+
+def test_every_value_read_is_in_the_stored_record_and_what_is_not_kept_is_said(
+    generator, tmp_path: Path, monkeypatch
+) -> None:
+    """The values were only in the search text, which is cut at a length: a long value
+    pushed a comment behind it out of the case, under a warning that the original record
+    was intact."""
+    record = one(tmp_path, _png_with(generator, (b"tEXt", b"Comment\x00MEET AT PIER NINE")))
+    assert record.original["values"] == {"text:Comment": "MEET AT PIER NINE"}
+    assert record.fields["text:Comment"] == "MEET AT PIER NINE"
+
+    monkeypatch.setattr(_image, "_MAX_TEXT", 1000)
+    monkeypatch.setattr(_image, "MAX_VALUES_TEXT", 2500)
+    record = one(
+        tmp_path,
+        _png_with(
+            generator,
+            (b"tEXt", b"long\x00" + b"L" * 5000),
+            (b"tEXt", b"second\x00" + b"S" * 1000),
+            (b"tEXt", b"third\x00" + b"T" * 900),
+            (b"tEXt", b"fourth\x00not kept"),
+            (b"tEXt", b"empty\x00"),
+        ),
+    )
+    kept = record.original["values"]
+    assert {name: len(value) for name, value in kept.items()} == {
+        "text:long": 1000,
+        "text:second": 1000,
+        "text:third": 500,
+        "text:empty": 0,
+    }
+    assert record.original["values_not_kept"] == 1
+    assert record.warnings == [
+        "the value 'text:long' is longer than is kept of one value (5,000 bytes): its first 1,000 "
+        "characters are kept",
+        "the values of this file are longer together than one record holds (2,500 characters): of "
+        "'text:third' the first 500 characters are kept",
+        "1 value(s) are not kept: the values before them fill the 2,500 characters one record holds",
+    ]
+    # A comment in a GIF file that is longer than is kept: how long it is, is said.
+    gif = generator.gif_bytes(2, 2, comment="c" * 3000 + "THE-END")
+    record = one(tmp_path, gif)
+    assert record.fields["comment"] == "c" * 1000
+    assert record.warnings == [
+        "the value 'comment' is longer than is kept of one value (3,007 bytes): its first 1,000 "
+        "characters are kept"
+    ]
+    # A name a file gives a value cannot stand in for the number of a repeated one.
+    record = one(
+        tmp_path,
+        _png_with(
+            generator, (b"tEXt", b"k[2]\x00named so"), (b"tEXt", b"k\x00first"), (b"tEXt", b"k\x00second")
+        ),
+    )
+    assert record.original["values"] == {"text:k[2]": "named so", "text:k": "first", "text:k[2]+": "second"}
+
+
+def test_a_value_of_another_kind_than_its_name_says_does_not_end_an_archive(
+    generator, tmp_path: Path, monkeypatch
+) -> None:
+    """A 215-byte picture whose small copy was described by a fraction where a whole
+    number belongs raised TypeError: the import of the archive ended at that member."""
+    block = generator.exif_bytes([(0x010F, 2, "Maker")], thumbnail=b"\x01" * 16)
+    for tag in (0x0201, 0x0202):
+        whole = struct.pack("<HHI", tag, 4, 1)
+        assert block.count(whole) == 1
+        block = block.replace(whole, struct.pack("<HHI", tag, 5, 1))
+    odd = generator.jpeg_bytes(8, 8, [(0xE1, b"Exif\x00\x00" + block)])
+    record = one(tmp_path, odd)
+    assert record.fields["Make"] == "Maker" and "embedded_thumbnail" not in record.fields
+    assert record.fields["width"] == "8" and record.warnings == []
+    # A pointer to the camera's values that is no whole number is no pointer.
+    block = generator.exif_bytes([(0x010F, 2, "Maker")], exif=[(0x9286, 7, b"ASCII\x00\x00\x00said")])
+    pointer = struct.pack("<HHI", 0x8769, 4, 1)
+    assert block.count(pointer) == 1
+    record = one(
+        tmp_path,
+        generator.jpeg_bytes(
+            8, 8, [(0xE1, b"Exif\x00\x00" + block.replace(pointer, pointer[:2] + b"\x02\x00" + pointer[4:]))]
+        ),
+    )
+    assert record.fields["Make"] == "Maker" and "UserComment" not in record.fields
+
+    # Whatever else a reader was not written for: the member is a record that says so, and
+    # the members behind it are read.
+    png = generator.png_bytes(generator.canvas(2, 2, (1, 2, 3)))
+
+    def unforeseen(data: bytes, picture: _image.Picture) -> None:
+        picture.size(2, 2)
+        raise TypeError("not foreseen")
+
+    path = tmp_path / "three.zip"
+    generator.write_zip(path, {"a.png": png, "b.gif": generator.gif_bytes(2, 2), "c.png": png})
+    monkeypatch.setitem(_image._READERS, "gif", unforeseen)
+    got = read(path)
+    assert [r.locator for r in got] == ["member:1", "member:2", "member:3", "archive"]
+    assert got[1].warnings == ["damaged: not read to its end (TypeError)"]
+    assert got[1].fields["sha256"] == hashlib.sha256(generator.gif_bytes(2, 2)).hexdigest()
+
+
+def test_one_more_value_costs_the_same_however_many_came_before(
+    generator, tmp_path: Path, monkeypatch
+) -> None:
+    """Every value after the thousandth cost a thousand attempts at a name: 240 KB of
+    empty comments took 18 seconds, and a GIF file's blocks had no limit at all."""
+    import time
+
+    def seconds(data: bytes) -> float:
+        started = time.perf_counter()
+        picture = _image.read(data)
+        assert picture is not None and len(picture.fields) <= 1001
+        return time.perf_counter() - started
+
+    jpeg = generator.jpeg_bytes(8, 8)
+    png = generator.png_bytes(generator.canvas(2, 2, (0, 0, 0)))
+    gif = generator.gif_bytes(2, 2)
+    for name, make in (
+        ("jpeg", lambda n: jpeg[:2] + b"\xff\xfe\x00\x02" * n + jpeg[2:]),
+        ("png", lambda n: png[:33] + _chunk(b"tEXt", b"k\x00") * n + png[33:]),
+        ("gif", lambda n: gif[:19] + b"\x21\xfe\x00" * n + gif[19:]),
+    ):
+        seconds(make(100))
+        small, large = seconds(make(20_000)), seconds(make(80_000))
+        # (Measured before the change: 4 and 18 seconds. Linear, with room for a busy machine.)
+        assert large < 2.0 and large < max(12 * small, 0.5), (name, small, large)
+    record = one(tmp_path, gif[:19] + b"\x21\xfe\x00" * 3000 + gif[19:])
+    assert record.warnings == ["holds more than 1000 named values; 2,000 further value(s) are not kept"]
+    # (The limits as they are, not lowered ones: a limit that no test meets can be lost.)
+    record = one(tmp_path, gif[:19] + b"\x21\xf9\x04\x00\x00\x00\x00\x00" * 200_050 + gif[19:])
+    assert record.warnings == ["holds more than 200,000 blocks; not read further"]
+    record = one(tmp_path, jpeg[:2] + b"\xff\xe5\x00\x02" * 200_050 + jpeg[2:])
+    assert record.warnings == [
+        "holds more than 200,000 segments; not read further",
+        "the size of the picture could not be read",  # (its header lies behind them)
+    ]
+    # Warnings are limited too, and looked up, not searched: each of these has its own.
+    bad = b"".join(_chunk(b"zTXt", f"k{n}".encode() + b"\x00\x00not zlib") for n in range(130))
+    record = one(tmp_path, png[:33] + bad + png[33:])
+    assert record.warnings[:100] == [
+        f"the text 'k{n}' cannot be unpacked; it is not read" for n in range(100)
+    ]
+    assert record.warnings[100:] == ["30 further warning(s) about this file are not listed"]
+    # And all the values of one file together, at the limit as it is.
+    full = b"".join(_chunk(b"tEXt", f"v{n}".encode() + b"\x00" + b"x" * 262_144) for n in range(5))
+    record = one(tmp_path, png[:33] + full + png[33:])
+    assert [len(v) for v in record.original["values"].values()] == [262_144] * 4
+    assert record.warnings == [
+        "1 value(s) are not kept: the values before them fill the 1,048,576 characters one record holds"
+    ]
+
+
+def test_the_largest_size_any_part_of_a_file_declares_is_recorded(generator, tmp_path: Path) -> None:
+    """The size was taken from one header. A decoder is not bound to that one: 35 bytes
+    of GIF with a screen of 1 x 1 and a frame of 20000 x 20000 were recorded as 1 x 1."""
+    gif = (
+        b"GIF89a"
+        + struct.pack("<HHBBB", 1, 1, 0, 0, 0)
+        + b"\x2c"
+        + struct.pack("<HHHHB", 0, 0, 20000, 20000, 0)
+        + b"\x02\x02\x4c\x01\x00\x3b"
+    )
+    record = one(tmp_path, gif)
+    assert (record.fields["width"], record.fields["height"]) == ("1", "1")
+    assert record.original["declared_elements"] == 400_000_000
+    assert record.warnings == [
+        "another part of the file declares a larger picture than the 1 x 1 of its header: 400,000,000 "
+        "picture elements"
+    ]
+    # A frame is placed: where it ends is what counts.
+    placed = gif.replace(
+        struct.pack("<HHHHB", 0, 0, 20000, 20000, 0), struct.pack("<HHHHB", 30000, 30000, 2, 2, 0)
+    )
+    assert one(tmp_path, placed).original["declared_elements"] == 30002 * 30002
+
+    def webp(*chunks: tuple[bytes, bytes]) -> bytes:
+        body = b"WEBP" + b"".join(
+            name + struct.pack("<I", len(data)) + data + b"\x00" * (len(data) & 1) for name, data in chunks
+        )
+        return b"RIFF" + struct.pack("<I", len(body)) + body
+
+    lossless = b"\x2f" + struct.pack("<I", (16384 - 1) | ((3100 - 1) << 14))
+    canvas = b"\x00\x00\x00\x00" + (0).to_bytes(3, "little") + (0).to_bytes(3, "little")
+    for chunks, size in (
+        (((b"VP8L", lossless), (b"VP8X", canvas)), ("16384", "3100")),
+        (((b"VP8X", canvas), (b"VP8L", lossless)), ("1", "1")),
+    ):
+        record = one(tmp_path, webp(*chunks))
+        assert (record.fields["width"], record.fields["height"]) == size
+        picture = _image.read(webp(*chunks))
+        assert picture is not None and picture.elements == 16384 * 3100
+    frame = (5).to_bytes(3, "little") + (0).to_bytes(3, "little") + (9999).to_bytes(3, "little") * 2
+    picture = _image.read(webp((b"VP8X", canvas), (b"ANMF", frame + b"\x00" * 8)))
+    assert picture is not None and picture.elements == (10 + 10000) * 10000 and not picture.several
+    # PNG: a frame of an animation; JPEG: a second frame header.
+    control = struct.pack(">IIIII", 0, 9000, 9000, 0, 0) + b"\x00" * 6
+    record = one(tmp_path, _png_with(generator, (b"acTL", struct.pack(">II", 1, 0)), (b"fcTL", control)))
+    assert record.original["declared_elements"] == 81_000_000 and record.fields["width"] == "3"
+    jpeg = generator.jpeg_bytes(
+        8, 8, [(0xC0, b"\x08" + struct.pack(">HH", 9000, 8000) + b"\x01\x01\x11\x00")]
+    )
+    picture = _image.read(jpeg)
+    assert picture is not None and picture.elements == 72_000_000
+
+
+def test_more_than_one_picture_in_a_file_is_said_whatever_the_file_counts(generator, tmp_path: Path) -> None:
+    """An animated PNG said "1 frame" and held two pictures: the one of its header, which a
+    decoder without animation shows, and the frame, which one with animation shows."""
+    control = struct.pack(">IIIII", 0, 3, 2, 0, 0) + b"\x00" * 6
+    apng = _png_with(
+        generator, (b"acTL", struct.pack(">II", 1, 0)), (b"fcTL", control), (b"fdAT", b"\x00\x00\x00\x01xx")
+    )
+    record = one(tmp_path, apng)
+    assert record.fields["frames"] == "1" and record.original["more_than_one_picture"] is True
+    assert (
+        "more_than_one_picture"
+        not in one(tmp_path, generator.png_bytes(generator.canvas(2, 2, (0, 0, 0)))).original
+    )
+    only_data = _png_with(generator, (b"fdAT", b"\x00\x00\x00\x01xx"))
+    assert one(tmp_path, only_data).original["more_than_one_picture"] is True
+    several = generator.jpeg_bytes(8, 8, [(0xE2, b"MPF\x00" + b"\x00" * 8)])
+    record = one(tmp_path, several)
+    assert record.original["more_than_one_picture"] is True
+    assert record.warnings == ["the file says it holds more than one picture; only the first is described"]
+    assert one(tmp_path, generator.gif_bytes(2, 2, frames=2)).original["more_than_one_picture"] is True
+    assert "more_than_one_picture" not in one(tmp_path, generator.gif_bytes(2, 2)).original
+
+
+def _tiff_of(pages: int, *, loop: bool = False) -> bytes:
+    """A TIFF structure of so many directories: the first states a size, the others nothing."""
+    first = (
+        struct.pack("<H", 2) + struct.pack("<HHII", 0x0100, 4, 1, 7) + struct.pack("<HHII", 0x0101, 4, 1, 5)
+    )
+    out = b"II*\x00" + struct.pack("<I", 8)
+    at = 8 + len(first) + 4
+    out += first + struct.pack("<I", at if pages > 1 else 0)
+    for page in range(2, pages + 1):
+        following = at + 6 if page < pages else (8 if loop else 0)
+        out += struct.pack("<H", 0) + struct.pack("<I", following)
+        at += 6
+    return out
+
+
+def test_values_are_stated_as_the_file_has_them_or_not_at_all(generator, tmp_path: Path, monkeypatch) -> None:
+    # Pages: counted to the last (a file of 100 was "64 pages" and "damaged").
+    record = one(tmp_path, _tiff_of(100))
+    assert record.fields["pages"] == "100" and record.original["pages"] == 100
+    assert (record.fields["width"], record.fields["height"]) == ("7", "5") and record.warnings == []
+    assert record.original["more_than_one_picture"] is True
+    assert "pages" not in one(tmp_path, _tiff_of(1)).fields
+    looped = one(tmp_path, _tiff_of(5, loop=True))
+    assert looped.fields["pages"] == "at least 5" and looped.warnings == [
+        "the file's directory of values is damaged; what could be read of it is kept",
+        "the pages of this file were not counted to the last: it holds at least 5",
+    ]
+    record = one(tmp_path, _tiff_of(100_050))  # (the limit as it is, not a lowered one)
+    assert record.fields["pages"] == "at least 100000" and record.original["pages_not_all_counted"] is True
+    assert record.warnings == [
+        "the pages of this file were not counted to the last: it holds at least 100,000"
+    ]
+
+    def with_gps(gps: list, first: list | None = None, exif: list | None = None) -> RawRecord:
+        block = generator.exif_bytes(first or [(0x010F, 2, "M")], exif=exif, gps=gps)
+        return one(tmp_path, generator.jpeg_bytes(8, 8, [(0xE1, b"Exif\x00\x00" + block)]))
+
+    angle = [(40, 1), (41, 1), (0, 1)]
+    wrong = "holds a position that is incomplete or not written as Exif defines it; see the original record"
+    # A reference letter of the other axis is not a reference.
+    record = with_gps([(1, 2, "W"), (2, 5, angle), (3, 2, "S"), (4, 5, [(74, 1), (0, 1), (0, 1)])])
+    assert "GPSLatitude" not in record.fields and record.warnings == [wrong]
+    record = with_gps([(1, 2, "S"), (2, 5, angle), (3, 2, "W"), (4, 5, [(74, 1), (0, 1), (0, 1)])])
+    assert (record.fields["GPSLatitude"], record.fields["GPSLongitude"]) == ("-40.683333", "-74.000000")
+    # The time: a fraction of an hour is not lost, and no sixtieth second is written.
+    record = with_gps([(7, 5, [(21, 2), (59, 1), (599996, 10000)]), (0x1D, 2, "2025:03:14")])
+    assert record.fields["GPSTime"] == "2025-03-14T11:29:59.999Z" and record.warnings == []
+    no_time = "holds a GPS time that is incomplete or not written as Exif defines it; see the original record"
+    for stamp, day in (
+        ([(10, 1), (0, 1), (0, 1)], "2025:13:99"),
+        ([(25, 1), (0, 1), (0, 1)], "2025:03:14"),
+        ([(10, 1), (0, 1), (0, 1)], "٢٠٢٥:٠٣:١٤"),
+        ([(10, 1), (0, 0), (0, 1)], "2025:03:14"),
+    ):
+        record = with_gps([(7, 5, stamp), (0x1D, 2, day)])
+        assert "GPSTime" not in record.fields and record.warnings == [no_time], (stamp, day)
+        assert record.original["exif"]["GPSDateStamp"] == day
+    # Digits of another script are not the digits Exif defines: the value stays as it is
+    # written, and no zone is taken from such an offset.
+    record = with_gps(
+        [],
+        first=[(0x0132, 2, "٢٠٢٥:٠٣:١٤ ١٥:٤٠:٥٨")],
+        exif=[(0x9003, 2, "2025:03:14 15:40:58"), (0x9011, 2, "+٠٤:٠٠")],
+    )
+    assert record.fields["DateTime"] == "٢٠٢٥:٠٣:١٤ ١٥:٤٠:٥٨"
+    assert record.fields["DateTimeOriginal"] == "2025-03-14T15:40:58"
+    assert record.fields["OffsetTimeOriginal"] == "+٠٤:٠٠"
+    # Text behind the end mark of a text value is kept, and said.
+    record = with_gps([], first=[(0x010E, 2, "seen\x00HIDDEN-TEXT-AFTER-NUL")])
+    assert record.fields["ImageDescription"] == "seen\nHIDDEN-TEXT-AFTER-NUL"
+    assert record.original["exif"]["ImageDescription"] == "seen\nHIDDEN-TEXT-AFTER-NUL"
+    assert record.warnings == [
+        "the Exif value ImageDescription holds text behind its end mark (a NUL byte); it is kept, each "
+        "part on a line of its own"
+    ]
+    # The limits of a directory: its entries, and the numbers of one value.
+    record = with_gps([], first=[(0x0112, 3, list(range(17)))])
+    assert "Orientation" not in record.fields and record.warnings == [
+        "the Exif value Orientation lists 17 numbers, more than the 16 that are read; it is not read"
+    ]
+    many = (
+        [(0x010F, 2, "Maker")] + [(0x2000 + n, 3, n) for n in range(600)] + [(0x8298, 2, "behind the limit")]
+    )
+    record = with_gps([], first=many)  # (the limit as it is, not a lowered one)
+    assert record.warnings == ["an Exif directory lists 602 entries; the first 512 are read"]
+    assert record.original["exif"] == {"Make": "Maker"} and record.original["exif_values_not_listed"] == 511
+
+
+def test_parts_of_a_file_that_are_counted_or_named_not_read(generator, tmp_path: Path) -> None:
+    maker = generator.exif_bytes([(0x010F, 2, "First Maker")])
+    other = generator.exif_bytes([(0x010F, 2, "Second Maker")])
+    twice = "holds more than one Exif block; the first is read"
+    record = one(tmp_path, _png_with(generator, (b"eXIf", maker), (b"eXIf", other)))
+    assert record.original["exif"] == {"Make": "First Maker"} and record.warnings == [twice]
+    assert record.original["values"] == {"Make": "First Maker"}
+    record = one(
+        tmp_path,
+        generator.jpeg_bytes(8, 8, [(0xE1, b"Exif\x00\x00" + maker), (0xE1, b"Exif\x00\x00" + other)]),
+    )
+    assert record.original["exif"] == {"Make": "First Maker"} and record.warnings == [twice]
+    record = one(tmp_path, generator.jpeg_bytes(8, 8, [(0xED, b"Photoshop 3.0\x00" + b"8BIM" * 10)]))
+    assert record.warnings == ["holds a block of an image editor's data (IPTC, 54 bytes), which is not read"]
+    # The time a PNG file states for its last change: only a date that can be one.
+    stated = one(tmp_path, _png_with(generator, (b"tIME", struct.pack(">HBBBBB", 2025, 3, 14, 15, 40, 58))))
+    assert stated.fields["png_modified"] == "2025-03-14T15:40:58Z"
+    impossible = one(
+        tmp_path, _png_with(generator, (b"tIME", struct.pack(">HBBBBB", 2025, 13, 14, 15, 40, 58)))
+    )
+    assert "png_modified" not in impossible.fields and impossible.original["png_time"] == [
+        7,
+        233,
+        13,
+        14,
+        15,
+        40,
+        58,
+    ]
+    # Packed text that ends in the middle.
+    import zlib
+
+    half = zlib.compress(b"0123456789" * 500, 0)[:2500]
+    record = one(tmp_path, _png_with(generator, (b"zTXt", b"half\x00\x00" + half)))
+    assert 2000 < len(record.fields["text:half"]) < 5000
+    assert record.warnings == [
+        "the text 'half' is packed and ends before its end; what could be unpacked is kept"
+    ]
+    # A file that ends early, and one with something behind its end.
+    cut = one(tmp_path, generator.WEBP_BASE[:-40])
+    assert cut.warnings == ["ends before the end of the picture: it is cut short"]
+    bmp = generator.bmp_bytes(generator.canvas(2, 2, (1, 1, 1)))
+    longer = one(tmp_path, bmp + b"xyz")
+    assert longer.fields["bytes_after_end"] == "3" and longer.original["bytes_after_end"] == 3
+    # A camera's raw file begins like a TIFF file: it is read as one, and that is said.
+    raw = one(tmp_path, generator.tiff_bytes(generator.canvas(4, 3, (0, 0, 0)), extra=[(0x014A, 4, 8)]))
+    assert raw.fields["width"] == "4" and "looks like a camera's raw file" in raw.warnings[0]
+    assert (
+        generator.tiff_bytes(generator.canvas(4, 3, (0, 0, 0)))
+        and not one(tmp_path, generator.tiff_bytes(generator.canvas(4, 3, (0, 0, 0)))).warnings
+    )
+
+
+def test_archive_members_are_all_read_or_listed_and_no_error_is_the_librarys(
+    generator, tmp_path: Path
+) -> None:
+    png = generator.png_bytes(generator.canvas(2, 2, (5, 5, 5)))
+    # A member named like a folder that holds a picture is a member.
+    path = tmp_path / "folderlike.zip"
+    generator.write_zip(path, {"a.png": png, "hidden.png/": png, "really/": b"", "note.txt/": b"words"})
+    got = read(path)
+    assert [(r.locator, r.fields["file_name"]) for r in got[:-1]] == [
+        ("member:1", "a.png"),
+        ("member:2", "hidden.png/"),
+    ]
+    assert got[-1].original == {
+        "members": 3, "pictures": 2, "not_read": 1, "encrypted": 0,
+        "members_not_read": ["note.txt/ | 5 bytes | not a picture in a format that is read"],
+    }  # fmt: skip
+    # A member name that is not the text its entry says it is: the standard library
+    # refuses the archive with UnicodeDecodeError, the importer with its own sentence.
+    path = tmp_path / "name.zip"
+    generator.write_zip(path, {"ab.png": png})
+    held = bytearray(path.read_bytes())
+    local, central = held.find(b"PK\x03\x04"), held.find(b"PK\x01\x02")
+    held[local + 6 : local + 8] = struct.pack(
+        "<H", struct.unpack("<H", held[local + 6 : local + 8])[0] | 0x800
+    )
+    held[central + 8 : central + 10] = struct.pack(
+        "<H", struct.unpack("<H", held[central + 8 : central + 10])[0] | 0x800
+    )
+    path.write_bytes(bytes(held).replace(b"ab.png", b"\xff\xfe.png"))
+    with pytest.raises(UnicodeDecodeError):
+        zipfile.ZipFile(path).close()
+    with pytest.raises(ImportError_, match="cannot be opened as a ZIP archive"):
+        read(path)
+    assert IMAGES.sniff(path, path.read_bytes()[:64]) is None
+    with pytest.raises(ImportError_, match="cannot be read out of the archive"):
+        picture_bytes(path, "member:1")
+    # An archive that asks for a newer program than this one is refused in the importer's
+    # words; a member packed in a way this Python does not have is listed as not read.
+    for at_local, at_central, whole in ((4, 6, True), (8, 10, False)):
+        path = tmp_path / f"newer{at_local}.zip"
+        generator.write_zip(path, {"ab.png": png, "cd.png": png})
+        held = bytearray(path.read_bytes())
+        local, central = held.find(b"PK\x03\x04"), held.find(b"PK\x01\x02")
+        held[local + at_local : local + at_local + 2] = struct.pack("<H", 99)
+        held[central + at_central : central + at_central + 2] = struct.pack("<H", 99)
+        path.write_bytes(bytes(held))
+        if whole:
+            with pytest.raises(ImportError_, match="cannot be opened as a ZIP archive: zip file version 9.9"):
+                read(path)
+            assert IMAGES.sniff(path, path.read_bytes()[:64]) is None
+        else:
+            got = read(path)
+            assert [r.locator for r in got] == ["member:2", "archive"]
+            assert got[-1].original["members_not_read"] == [
+                f"ab.png | {len(png)} bytes | cannot be unpacked (NotImplementedError)"
+            ]
+
+
+def test_a_note_that_begins_like_a_picture_is_not_proposed_as_one_first(tmp_path: Path) -> None:
+    note = tmp_path / "note.txt"
+    note.write_text(
+        "GIF89a is how such a file begins.\nThe rest of this note is about something else.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    found = [
+        (importer.name, result.confidence) for importer, result in registry.detect(note, note.read_bytes())
+    ]
+    assert found[0][0] != "image_files" and ("image_files", 0.3) in found
+
+
+def test_a_long_value_does_not_push_another_out_of_the_case(
+    env, generator, tmp_path: Path, monkeypatch
+) -> None:
+    """Through the whole import: a value of more than a million characters, then a
+    comment. The comment was in no row of the case, and nothing said so."""
+    import zlib
+
+    from forai.ingest import pipeline
+
+    long = zlib.compress(b"filler " * 160_000, 9)
+    png = _png_with(
+        generator,
+        (b"zTXt", b"Padding\x00\x00" + long),
+        (b"tEXt", b"Comment\x00MEET AT PIER NINE ZEBRAFISH 0417"),
+    )
+    assert len(png) < 5000
+    (tmp_path / "padded.png").write_bytes(png)
+    batches: list[int] = []
+    insert = pipeline._insert_batch
+    monkeypatch.setattr(
+        pipeline,
+        "_insert_batch",
+        lambda conn, dataset, batch, counters: (
+            batches.append(len(batch)),
+            insert(conn, dataset, batch, counters),
+        )[1],
+    )
+    case = env.make_case()
+    env.ingest(case, tmp_path / "padded.png")
+    hits = env.ok(env.client.post(f"/api/cases/{case}/search", json={"query": "ZEBRAFISH"}))["hits"]
+    assert len(hits) == 1
+    record = env.ok(env.client.get(f"/api/cases/{case}/artifacts/{hits[0]['id']}"))
+    assert record["original"]["values"]["text:Comment"] == "MEET AT PIER NINE ZEBRAFISH 0417"
+    assert len(record["original"]["values"]["text:Padding"]) == 256 * 1024
+    assert record["parse_warnings"] == [
+        "the value 'text:Padding' is longer than is kept of one value (packed into "
+        f"{len(long):,} bytes; it unpacks to more than is read): its first 262,144 characters are kept"
+    ]
+    assert batches == [1]
+
+    # Records are written when a batch holds so many characters, not only so many records:
+    # a thousand records of a megabyte each were held in memory before the first was written.
+    monkeypatch.setattr(pipeline, "BATCH_CHARS", 200_000)
+    batches.clear()
+    path = tmp_path / "many.zip"
+    generator.write_zip(
+        path,
+        {f"p{n}.png": _png_with(generator, (b"tEXt", b"k\x00" + bytes([65 + n]) * 60_000)) for n in range(6)},
+    )
+    env.ingest(case, path)
+    assert sum(batches) == 7 and len(batches) >= 3 and max(batches) <= 2

@@ -302,7 +302,10 @@ this software, which would be another file - and only after it has been compared
 the SHA-256 in the record. The page shows a picture when the examiner asks for that one,
 not while a list is scrolled, under a content type that the file's first bytes chose from
 a fixed list, with a content policy of its own. What a few bytes can declare is limited
-before either decoder sees them (bytes; width times height). TIFF is recorded but not
+before either decoder sees them (bytes; width times height). Those limits are applied to
+the bytes that were just read, not to what the record says about them, and to the
+largest size any part of the file states: the record of an imported case can say
+anything, and a decoder is not bound to the one header the record's size came from. TIFF is recorded but not
 shown (browsers do not show it) and not given to a model (the server that was tried
 refused it). HEIC, AVIF and camera RAW formats are not read at all: their metadata sits
 in container formats that would each need a reader of their own.

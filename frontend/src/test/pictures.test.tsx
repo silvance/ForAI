@@ -40,6 +40,8 @@ function description(extra: Partial<PictureDescription> = {}): PictureDescriptio
 
 let record: PictureRecord;
 let jobs: Record<string, unknown>[];
+// When set, the answer to "describe" waits for it: the page can move on in between.
+let describeGate: Promise<void> | null = null;
 
 function install() {
   const calls: Call[] = [];
@@ -50,7 +52,10 @@ function install() {
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       calls.push({ url, method, body });
-      if (url.endsWith("/pictures/describe")) return json(202, { job_id: 4, model: "fake-vision:latest" });
+      if (url.endsWith("/pictures/describe")) {
+        if (describeGate) await describeGate;
+        return json(202, { job_id: 4, model: "fake-vision:latest" });
+      }
       if (url.endsWith("/pictures/list")) {
         return json(200, {
           items: [],
@@ -61,7 +66,7 @@ function install() {
           coverage_statement: "8 picture record(s); a model's description exists for 5.",
         });
       }
-      if (/\/pictures\/\d+$/.test(url)) return json(200, record);
+      if (/\/pictures\/\d+$/.test(url)) return json(200, { ...record, artifact_id: Number(url.split("/").pop()) });
       if (/\/ai-runs\/7\/review$/.test(url)) return json(200, {});
       if (url.endsWith("/jobs")) return json(200, { jobs });
       if (url.endsWith("/datasets")) {
@@ -89,6 +94,7 @@ describe("PictureView", () => {
   beforeEach(() => {
     localStorage.clear();
     jobs = [];
+    describeGate = null;
     record = { artifact_id: 5, format: "png", width: 320, height: 120, bytes: 804, sha256: "ab".repeat(32), frames: 1, not_shown: "", not_given: "", descriptions: [] };
   });
   afterEach(() => {
@@ -140,6 +146,44 @@ describe("PictureView", () => {
     expect(screen.getByText(/Not given to a model: a picture in the format 'tiff'/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Show picture/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Ask the model/ })).toBeNull();
+  });
+});
+
+describe("PictureView, when the record changes", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    record = { artifact_id: 5, format: "png", width: 320, height: 120, bytes: 804, sha256: "ab".repeat(32), frames: 1, not_shown: "", not_given: "", descriptions: [] };
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    describeGate = null;
+  });
+
+  it("does not show one record's job on the record shown next", async () => {
+    // Found by a review: asked about record 5, moved to record 6 before the answer came -
+    // record 6 then said the model was looking at it, and showed record 5's result.
+    let release: () => void = () => undefined;
+    describeGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    jobs = [{ id: 4, kind: "picture_descriptions", status: "complete", error: "", message: "1 picture(s) given to the model, one request each; 1 description(s) recorded" }];
+    const calls = install();
+    const view = show();
+    await userEvent.click(await screen.findByRole("button", { name: /Ask the model to describe it/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/pictures/describe"))).toBe(true));
+    view.rerender(
+      <AppProvider>
+        <PictureView caseUuid="c1" artifactId={6} />
+      </AppProvider>,
+    );
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/pictures/6"))).toBe(true));
+    await screen.findByRole("button", { name: /Ask the model to describe it/ });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 1400)); // longer than one look at the jobs
+    expect(screen.queryByRole("button", { name: /The model is looking at it/ })).toBeNull();
+    expect(screen.queryByText(/1 picture\(s\) given to the model/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Ask the model to describe it/ }).hasAttribute("disabled")).toBe(false);
   });
 });
 

@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -526,3 +527,71 @@ def test_what_an_importer_did_not_foresee_does_not_cost_the_records_before_it(
     kept = [a["source_locator"] for a in artifacts(env, case) if a["dataset_id"] == dataset["id"]]
     assert kept == ["line:1", "line:2", "line:3"]
     assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"] is True
+
+
+def test_an_import_that_gives_no_records_can_be_stopped_and_ends_what_it_started(
+        env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancellation was looked at after every 1,000 records: a source with few records
+    and much work between them (a document of slow pages, a long part without text) ran
+    to its end after it was cancelled, and ended "complete"."""
+    events: list[str] = []
+    working = threading.Event()
+
+    def at_work(self, path, opts, progress):
+        try:
+            yield RawRecord(locator="line:1", fields={"line": "first"}, original={"line": "first"})
+            yield RawRecord(locator="line:2", fields={"line": "second"}, original={"line": "second"})
+            working.set()
+            for step in range(3000):        # work that gives no record, reported as progress
+                time.sleep(0.01)
+                progress(step)
+            yield RawRecord(locator="line:3", fields={"line": "never"}, original={"line": "never"})
+        finally:
+            if progress is not None:        # (the import, not the look at its first records)
+                events.append("ended")
+
+    monkeypatch.setattr(CsvImporter, "_read", at_work)
+    (tmp_path / "few.csv").write_text("line\nfirst\n", encoding="utf-8", newline="\n")
+    case = env.make_case()
+    source = env.upload(case, tmp_path / "few.csv")
+    started = env.ok(env.client.post(
+        f"/api/cases/{case}/sources/{source['id']}/ingest",
+        json={"importer": "csv_generic", "options": {}, "mapping": {}}), 202)
+    assert working.wait(20)
+    asked = time.time()
+    env.ok(env.client.post(f"/api/cases/{case}/jobs/{started['job_id']}/cancel"))
+    job = env.wait_jobs(case)[0]
+    assert job["status"] == "cancelled" and time.time() - asked < 10
+    assert events == ["ended"]
+    dataset = env.ok(env.client.get(f"/api/cases/{case}/datasets"))["datasets"][0]
+    # What was read before the stop is kept.
+    assert dataset["status"] == "cancelled" and dataset["record_count"] == 2
+
+    # Stopped between two records too, when the importer reports nothing.
+    events.clear()
+    working.clear()
+
+    def silent(self, path, opts, progress):
+        try:
+            for number in range(1, 3000):
+                if number == 3:
+                    working.set()
+                time.sleep(0.01)
+                yield RawRecord(locator=f"line:{number}", fields={"line": "x"}, original={"line": "x"})
+        finally:
+            if progress is not None:        # (the import, not the look at its first records)
+                events.append("ended")
+
+    monkeypatch.setattr(CsvImporter, "_read", silent)
+    (tmp_path / "more.csv").write_text("line\nother\n", encoding="utf-8", newline="\n")
+    source = env.upload(case, tmp_path / "more.csv")
+    started = env.ok(env.client.post(
+        f"/api/cases/{case}/sources/{source['id']}/ingest",
+        json={"importer": "csv_generic", "options": {}, "mapping": {}}), 202)
+    assert working.wait(20)
+    env.ok(env.client.post(f"/api/cases/{case}/jobs/{started['job_id']}/cancel"))
+    job = next(j for j in env.wait_jobs(case) if j["id"] == started["job_id"])
+    assert job["status"] == "cancelled" and events == ["ended"]
+    dataset = next(d for d in env.ok(env.client.get(f"/api/cases/{case}/datasets"))["datasets"]
+                   if d["name"] != "few.csv")
+    assert 2 <= dataset["record_count"] < 1000

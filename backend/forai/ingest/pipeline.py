@@ -29,6 +29,9 @@ from forai.rag import guard
 from forai.util import dumps_preserving, has_surrogate, replace_surrogates, sha256_hex, utc_now
 
 BATCH_SIZE = 1000
+# Characters of record text held before they are written: a thousand records of a megabyte
+# each (a picture's text values can be that) were more than a gigabyte of memory.
+BATCH_CHARS = 32 * 1024 * 1024
 log = logging.getLogger("forai.ingest")
 CHUNK_CHARS = 1200
 CHUNK_OVERLAP = 150
@@ -555,6 +558,8 @@ def _insert_batch(conn: sqlite3.Connection, dataset: sqlite3.Row, batch: list[tu
 
 def run_ingest(ctx: JobContext) -> None:
     """Job handler: stream a source file into artifacts, committing a checkpoint per batch."""
+    from forai.jobs import JobCancelled, JobInterrupted
+
     dataset_id = int(ctx.params["dataset_id"])
     with ctx.store.open_db(ctx.case, bulk=True) as conn:
         dataset = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
@@ -611,31 +616,48 @@ def run_ingest(ctx: JobContext) -> None:
                 counters.update(updated)
 
             batch: list[tuple[int, dict[str, Any]]] = []
-            records = importer.iter_records(path, config["importer_options"],
-                                            lambda n: ctx.set_progress(current=n))
+            held = 0
+            def progress(position: int) -> None:
+                # Also where a cancellation reaches an importer that is at work without
+                # giving records (a long part with no text, a reader it waits for): the
+                # importer reports progress, and this ends it there.
+                ctx.set_progress(current=position)
+                ctx.check()
+
+            records = importer.iter_records(path, config["importer_options"], progress)
             numbered = enumerate(records)
-            while True:
-                try:
-                    seq, record = next(numbered)
-                except StopIteration:
-                    break
-                except Exception as exc:
-                    # The source stopped being readable part-way - with the importer's own
-                    # reason, or with something the importer did not foresee. What was read
-                    # before that point is kept, and the dataset is marked failed (never
-                    # complete).
-                    if batch:
+            try:
+                while True:
+                    try:
+                        # Looked at before every record, not after every batch: a source
+                        # with few records and much work between them could not be stopped.
+                        ctx.check()
+                        seq, record = next(numbered)
+                    except StopIteration:
+                        break
+                    except Exception as exc:
+                        # The source stopped being readable part-way - with the importer's
+                        # own reason, or with something the importer did not foresee - or
+                        # the import was stopped. What was read before that point is kept,
+                        # and the dataset is marked failed or cancelled (never complete).
+                        if batch:
+                            flush(batch)
+                        if isinstance(exc, (ImportError_, JobCancelled, JobInterrupted)):
+                            raise
+                        raise _unforeseen(exc) from exc
+                    if seq < next_seq:
+                        continue  # committed before the interruption
+                    batch.append((seq, normalise(storable(record), mapping)))
+                    held += len(batch[-1][1]["original_json"]) + len(batch[-1][1]["search_text"])
+                    if len(batch) >= BATCH_SIZE or held >= BATCH_CHARS:
                         flush(batch)
-                    if isinstance(exc, ImportError_):
-                        raise
-                    raise _unforeseen(exc) from exc
-                if seq < next_seq:
-                    continue  # committed before the interruption
-                batch.append((seq, normalise(storable(record), mapping)))
-                if len(batch) >= BATCH_SIZE:
-                    flush(batch)
-                    batch = []
-                    ctx.check()
+                        batch, held = [], 0
+            finally:
+                # An importer that was left in the middle ends what it started (a file it
+                # holds open, a process it reads from) now, not when memory is tidied.
+                close = getattr(records, "close", None)
+                if close is not None:
+                    close()
             if batch:
                 flush(batch)
             ctx.set_progress(source["size_bytes"], source["size_bytes"], "verifying source file hash")
@@ -646,8 +668,6 @@ def run_ingest(ctx: JobContext) -> None:
                              f"{counters['records']} records ingested")
             finish("complete", "dataset.ingested", {"source_sha256": source["sha256"]})
         except Exception as exc:
-            from forai.jobs import JobCancelled, JobInterrupted
-
             if isinstance(exc, JobCancelled):
                 finish("cancelled", "dataset.ingest_cancelled", {})
             elif isinstance(exc, JobInterrupted):
