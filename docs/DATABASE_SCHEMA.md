@@ -13,7 +13,7 @@ migration files are never edited; changes are new files.
 | Database | Migrations | Current version |
 |----------|------------|-----------------|
 | registry | `0001_initial.sql` | 1 |
-| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups) | 6 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups), `0007_communications.sql` (conversation profiles and the conversations built from them), `0008_triage.sql` (criteria, ratings, decisions), `0009_translation.sql` (translations; letters counted by writing system) | 9 |
 
 The registry is migrated at start-up. A case database is checked every time it is opened:
 an older one is migrated forward before use (also when it arrives in an imported archive),
@@ -83,11 +83,14 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `triage_criteria` | the examiner's description of what they are looking for: one row per **version** (`status` active or removed, name, description, `wording_sha256` of the description alone, reason, content hash) | append-only (triggers) |
 | `triage_assessments` | a model's rating of one record under one wording of one criterion: priority (`high`, `medium`, `low`), reason, quotation and whether it stands in the record (`found`, `not_found`, `none`), how much of the record the model was given, and the AI run it came from. One row per (criterion, wording, record) | append-only (triggers) |
 | `triage_decisions` | the examiner's decision on one record under one criterion: one row per **version** (`relevant`, `not_relevant`, `follow_up`, `undecided`), note, the criterion version it was made under, content hash | append-only (triggers) |
+| `translations` | the translation of one field of one record into one language: one row per **version** - origin `model` (with the AI run it came from and the provider) or `examiner`, status `active` or `withdrawn`, the text, the hash and length of the field text it translates, how many characters of it a model was given, the source language as guessed or stated, what the server-side checks found (`checks_json`), note, content hash. The original text is not stored here | append-only (triggers) |
+| `artifact_scripts` | letters of each record's text counted by writing system (`artifact_id`, `script`, `letters`); a record without letters has no row | derived, **not** protected |
+| `script_detector_state` | single row: the detector version and the last record examined | derived, **not** protected |
 | `audit_log` | hash-chained case audit log | append-only (triggers) |
 
 `annotations_current`, `identity_groups_current`, `comm_profiles_current`,
-`triage_criteria_current` and `triage_decisions_current` are views: the highest version of
-every item.
+`triage_criteria_current`, `triage_decisions_current` and `translations_current` are views:
+the highest version of every item.
 
 Schema 7 (migration `0007_communications.sql`) added the `comm_*` tables. A model's
 summary of a conversation has no table: it is an `ai_runs` row of kind
@@ -97,6 +100,10 @@ thread key.
 Schema 8 (migration `0008_triage.sql`) added the three `triage_*` tables. A record without
 a row in `triage_assessments` for the current wording is "not assessed"; there is no row
 that says so, and nothing is ever written to mark a record as excluded.
+
+Schema 9 (migration `0009_translation.sql`) added `translations` with its view, and the
+two derived tables for writing systems. A model's translation exists twice on purpose:
+as the row an examiner reads, and by hash in the run that produced it.
 
 ### `annotations`
 
@@ -171,13 +178,18 @@ stored carry a hash of what was stored, and verification recomputes it from the 
 * every `triage_assessments` row against the rating recorded in the validation record of
   the AI run it names, and every rating recorded in a run against the table: a changed,
   added or missing rating is reported (the run itself is covered by the first item);
+* every `translations` row against its own `content_sha256` and against the hash in its
+  `translation.saved` entry; every version made by a model against the translation
+  recorded (by hash) in the validation record of the AI run it names, and every
+  translation a run recorded as stored against the table; that no version is missing;
 * the schema (tables, indexes, triggers) against the one this software creates for the
   database's version.
 
 The result lists what was covered (`covers`), what verification does not look at
 (`does_not_cover`: source files on disk, the full-text and vector indexes, the list of
 identifiers found in records (`entities`, `entity_mentions`), the conversations built
-from profiles (`comm_threads`, `comm_messages`, `comm_participants`), case details,
+from profiles (`comm_threads`, `comm_messages`, `comm_participants`), the count of letters
+by writing system (`artifact_scripts`), files written to the exports directory, case details,
 evidence item descriptions, the grouping of AI questions, job history, and replacement of the whole
 database together with its log) and what could not be checked this time (`not_checked`,
 for example a dataset whose import is unfinished or was written before content hashes
@@ -199,11 +211,10 @@ database and `SHA-256("forai-audit-genesis:registry")` in the registry.
 | Path | Content |
 |------|---------|
 | `sources/<sha256>/<filename>` | source files copied into the case (uploads, and path imports registered with the copy option), marked read-only in the file system. Files registered by path without copying stay where they are; only their path, size and hash are stored |
+| `<data dir>/exports/<case>_<time>_<id>.translation.html` | a side-by-side file of originals and translations, written on request; not part of the case, not read back. Its SHA-256 is in the `translation.exported` audit entry |
 | `vectors/index_<id>.f32` | row-major `float32` matrix, L2-normalised, `row_count × dimensions`; derived data, recomputed if lost |
 
 ## Planned additions (later phases)
 
-Reports; conversation threads and participants;
-translations with review history; triage criteria and decisions; entities, identifiers and
-examiner-approved merges; attachments and extracted media text. Each arrives as its own
+Reports; attachments and extracted media text. Each arrives as its own
 migration when its phase is implemented.

@@ -403,6 +403,7 @@ export interface ArtifactDetail extends ArtifactSummary {
   };
   evidence_item: { id: number; evidence_number: string; description: string } | null;
   same_content: number[];
+  translations?: { field: string; target_language: string; origin: "model" | "examiner"; status: "active" | "withdrawn"; version: number }[];
 }
 
 export interface Facets {
@@ -1071,4 +1072,147 @@ export interface TriageRecord {
     criteria_version: number | null;
   }[];
   decisions: TriageDecisionVersion[];
+}
+
+// --- translation --------------------------------------------------------------------
+
+export type TranslationState = "none" | "model" | "examiner" | "withdrawn";
+
+export interface ScriptDetection {
+  detector_version: string;
+  in_scope: number;
+  examined: number;
+  complete: boolean;
+  scripts: { script: string; records: number; letters: number }[];
+  no_letters: number;
+  statement: string;
+}
+
+export interface TranslationSet {
+  dataset_id: number;
+  dataset: string;
+  field: string;
+  target_language: string;
+  model: number;
+  examiner: number;
+  withdrawn: number;
+}
+
+export interface TranslationOverview {
+  detection: ScriptDetection;
+  sets: TranslationSet[];
+}
+
+export interface TranslationFields {
+  dataset_id: number;
+  name: string;
+  sampled: number;
+  fields: { name: string; records: number; example: string }[];
+}
+
+export interface TranslationCounts {
+  in_scope: number;
+  none: number;
+  model: number;
+  examiner: number;
+  withdrawn: number;
+  numbers_differ: number;
+  in_part: number;
+}
+
+export interface TranslationItem {
+  artifact_id: number;
+  artifact_type: string;
+  title: string | null;
+  ts_utc: string | null;
+  ts_status: string;
+  dataset: string;
+  withdrawn: boolean;
+  injection_flags: string[];
+  has_field: boolean;
+  source: string;
+  source_chars: number;
+  scripts: string[];
+  state: TranslationState;
+  translation: string;
+  version: number;
+  source_language: string;
+  numbers_differ: boolean;
+  in_part: boolean;
+  unchanged: boolean;
+  by: string;
+  at: string | null;
+  ai_run_id: number | null;
+}
+
+export interface TranslationQueue {
+  items: TranslationItem[];
+  total: number;
+  next_offset: number | null;
+  counts: TranslationCounts;
+  coverage_statement: string;
+  target_language: string;
+  not_examined: number;
+  order: string;
+}
+
+export interface TranslationChecks {
+  numbers_missing: string[];
+  numbers_added: string[];
+  numbers_differ: boolean;
+  unchanged: boolean;
+  in_part: boolean;
+}
+
+export interface TranslationVersion {
+  id: number;
+  version: number;
+  origin: "model" | "examiner";
+  status: "active" | "withdrawn";
+  text: string;
+  source_chars: number;
+  chars_given: number;
+  source_language: string;
+  provider: string;
+  ai_run_id: number | null;
+  run_uuid: string | null;
+  model: string;
+  checks: TranslationChecks;
+  note: string;
+  created_at: string;
+  created_by_name: string;
+}
+
+export interface TranslationRecord {
+  artifact_id: number;
+  dataset_id: number;
+  injection_flags: string[];
+  fields: { name: string; chars: number }[];
+  existing: { field: string; target_language: string; state: TranslationState; version: number }[];
+  field?: string;
+  target_language?: string;
+  source?: string;
+  source_chars?: number;
+  detection?: {
+    letters: number;
+    scripts: { script: string; letters: number }[];
+    language: string;
+    language_basis: string;
+    truncated: boolean;
+  };
+  current?: TranslationVersion | null;
+  history?: TranslationVersion[];
+}
+
+export interface TranslationExport {
+  file_name: string;
+  download_url: string;
+  directory: string;
+  sha256: string;
+  size_bytes: number;
+  records: number;
+  by_model: number;
+  by_examiner: number;
+  capped: boolean;
+  coverage_statement: string;
 }

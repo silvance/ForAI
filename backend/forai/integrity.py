@@ -18,6 +18,7 @@ from forai import annotations, audit
 from forai.comms import profiles as comm_profiles
 from forai.db.core import SchemaError, reference_fingerprint, schema_fingerprint
 from forai.entities import identities
+from forai.translation import records as translation_records
 from forai.triage import criteria as triage_criteria
 from forai.triage import ratings as triage_ratings
 from forai.util import canonical_json
@@ -102,13 +103,14 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     profile_hashes: dict[tuple[str, int], str] = {}
     criteria_hashes: dict[tuple[str, int], str] = {}
     decision_hashes: dict[tuple[str, int, int], str] = {}
+    translation_hashes: dict[int, str] = {}
     reviews: dict[str, list[list[str]]] = {}
     for entry in conn.execute(
             "SELECT seq, action, object_id, payload_json FROM audit_log WHERE action IN"
             " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
             "  'dataset.withdrawn','dataset.restored','source.registered','ai.run.reviewed',"
             "  'annotation.saved','identity.saved','comms.profile.saved',"
-            "  'triage.criteria.saved','triage.decision.saved')"
+            "  'triage.criteria.saved','triage.decision.saved','translation.saved')"
             " AND seq <= ? ORDER BY seq", (result["head_seq"],)):
         payload = _payload(entry)
         action = entry["action"]
@@ -128,6 +130,9 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             if isinstance(payload.get("version"), int):
                 profile_hashes[(str(payload.get("dataset_id")), payload["version"])] = str(
                     payload.get("content_sha256"))
+        elif action == "translation.saved":
+            if str(entry["object_id"]).isdigit():
+                translation_hashes[int(entry["object_id"])] = str(payload.get("content_sha256"))
         elif action == "triage.criteria.saved":
             if isinstance(payload.get("version"), int):
                 criteria_hashes[(str(payload.get("item_uuid")), payload["version"])] = str(
@@ -218,12 +223,19 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     for found in (*triage_problems, *rating_problems):
         problem(**found)
 
+    # 8. Translations: every version against the log, and every version by a model against
+    # the AI run it came from.
+    translation_problems, translations_checked = translation_records.verify(conn, translation_hashes)
+    for found in translation_problems:
+        problem(**found)
+
     result.update({
         "ok": not problems,
         "conversation_profiles_checked": profiles_checked,
         "triage_criteria_checked": criteria_checked,
         "triage_decisions_checked": decisions_checked,
         "triage_ratings_checked": ratings_checked,
+        "translations_checked": translations_checked,
         "annotations_checked": annotations_checked,
         "identity_groups_checked": identities_checked,
         "datasets_checked": datasets_checked,
@@ -236,9 +248,9 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "content hash logged when its import finished",
             "source file hashes, dataset withdrawals and review decisions against their log entries",
             "every version of every bookmark, note, finding, identity group, conversation "
-            "profile, triage criterion and triage decision against the content hash logged when it "
-            "was written",
-            "every triage rating by a model against the AI run it came from",
+            "profile, triage criterion, triage decision and translation against the content hash "
+            "logged when it was written",
+            "every triage rating and every translation by a model against the AI run it came from",
             "the database structure, including the triggers that refuse changes",
         ],
         "does_not_cover": [
@@ -250,6 +262,10 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "entity_mentions), which is derived, can be rebuilt, and whose extent every result states",
             "the conversations built from records under a profile (comm_threads, comm_messages, "
             "comm_participants), which are derived and rebuilt when the profile changes",
+            "the count of letters by writing system (artifact_scripts), which is derived and can be "
+            "rebuilt",
+            "files written to the exports directory, such as a translation file: its hash is in the "
+            "log entry made when it was written, and the file is yours to keep and compare",
             "case details, evidence item descriptions, the grouping of AI questions and job history",
             "replacement of the whole database together with its log, or removal of the newest "
             "entries: compare the head hash with a copy recorded outside this system",

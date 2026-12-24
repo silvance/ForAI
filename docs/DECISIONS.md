@@ -186,6 +186,36 @@ answers a question nobody is asking. Ratings are therefore keyed by the hash of 
 description they were made under; a reworded criterion starts unrated, and the earlier
 ratings remain visible on each record as made under an earlier wording.
 
+### D-24 A writing system is reported, a language is not guessed
+
+"Language detection" without a model and without a dictionary can honestly tell which
+letters a text uses, and nothing more for most of the world's text. The detector
+therefore counts letters by script and names a language only for scripts that are used
+for one language in practice. Statistical language identification was left out: it
+would need a model or word lists per language, is unreliable on the short, mixed,
+slang-heavy text of chat exports, and a wrong label would look like a fact. A model's
+guess of the source language is stored with its translation and shown as a guess.
+*Cost*: foreign text in the examiner's own writing system is not found by this filter.
+
+### D-25 A translation is a version beside the original, never a replacement
+
+Translations are append-only versions per (record, field, language), each either a
+model's - tied to the AI run that produced it and verified against it - or the
+examiner's. The original text is never stored in the translation table and no view shows
+a translation without it. A batch never asks a model about a record that has any
+version, so a model cannot bury an examiner's correction; one record can be asked again
+explicitly, which adds a version. *Cost*: there is no automatic re-translation when a
+better model is configured; that would need a rule for which version is "current".
+
+### D-26 The side-by-side export is an inert HTML file
+
+A bilingual table has to keep line breaks, right-to-left text and scripts a spreadsheet
+may mangle, and it will be opened outside the workbench. CSV was rejected: spreadsheet
+programs execute formula-like cells and guess encodings. The export is a single HTML
+file with every value escaped, no script, no external reference and a policy line that
+forbids both even if an escape were missed; the workbench serves it only as a download.
+It is a working document, not a report: reports are Phase 3.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

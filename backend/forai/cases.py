@@ -387,7 +387,7 @@ class CaseStore:
         return result
 
     def export_path(self, file_name: str) -> Path:
-        if not re.fullmatch(r"[A-Za-z0-9._-]+\.forai-case\.zip", file_name or ""):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:forai-case\.zip|translation\.html)", file_name or ""):
             raise NotFound("export not found")
         path = self.config.exports_dir / file_name
         if not path.is_file():

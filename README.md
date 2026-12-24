@@ -9,10 +9,12 @@ It complements acquisition and extraction tools. It does not replace them, and i
 not make findings.
 
 > **Status: Phase 1 (0.1.0), development software.**
-> It has been tested on Linux with synthetic data and a scripted stand-in for the model,
-> and against a real Ollama server on a CPU with toy models and one small real model.
-> It has **not** been run with a model of the size intended for casework or on a GPU,
-> **not** been run on Windows (the `.bat` and `.ps1` scripts have never been executed), and **not** been
+> It is meant for a Windows workstation. Its test suites, the offline installer and the
+> launch scripts run on a hosted Windows Server machine on every push, with synthetic
+> data and a scripted stand-in for the model; a real Ollama server was run on Linux only,
+> on a CPU, with toy models and one small real model.
+> It has **not** been run on a Windows 10/11 workstation, with Ollama on Windows, with a
+> model of the size intended for casework or on a GPU, and has **not** been
 > validated for casework. It makes no claim of forensic soundness, evidentiary
 > reliability, or compatibility with any third-party forensic product. Read
 > [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) before using it.
@@ -60,9 +62,11 @@ examiner states, messages in order of time, and summaries by a local model that 
 which messages they were given and rest on; and triage - a local model's suggestion, under
 a criterion the examiner writes, of the order in which to read records, in a queue that
 always holds every record and says how many were rated, beside the examiner's own
-decisions.
+decisions; and translation - a local model's translation of a field of a record, always
+beside the original, as versions the examiner can correct, with a count of each record's
+letters by writing system as the only "language detection" and a side-by-side file.
 
-Not built yet: translation, reports, image
+Not built yet: reports, image
 analysis, other file formats, multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout

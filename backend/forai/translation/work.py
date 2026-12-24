@@ -1,0 +1,307 @@
+"""The two background jobs of translation.
+
+``scripts``: count, for every record, the letters of its text by writing system - no
+model, resumable, discarded and redone when the detector's version changes.
+
+``translation``: give one field of records to a translation provider, a few at a time.
+Every request is one recorded AI run; a translation is kept only for a label the server
+issued. A record is never skipped because of what a model said about it, and a record
+that already has a translation - the examiner's or a model's - is left alone unless the
+examiner asked for that one record again.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections import deque
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from forai import audit
+from forai.db import tx
+from forai.errors import Invalid, NotFound
+from forai.jobs import JobContext
+from forai.rag import service as rag
+from forai.rag import structured
+from forai.search.filters import Scope, where
+from forai.translation import provider as providers
+from forai.translation import records
+from forai.translation.detect import DETECTOR_VERSION, detect
+from forai.util import utc_now
+
+_BATCH = 500
+_PAGE = 200
+_UNUSABLE_IN_A_ROW = 3
+_MAX_ID = 2 ** 62
+
+
+# --- scripts ----------------------------------------------------------------------------
+
+def _state(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM script_detector_state WHERE id = 1").fetchone()
+
+
+def examined_up_to(conn: sqlite3.Connection) -> int:
+    """Records with a number up to this have had their letters counted by today's code."""
+    state = _state(conn)
+    return state["last_artifact_id"] if state and state["version"] == DETECTOR_VERSION else 0
+
+
+def run_detection(ctx: JobContext) -> None:
+    """Job handler: count letters by script in every record not yet examined."""
+    with ctx.store.open_db(ctx.case) as conn:
+        state = _state(conn)
+        if state is None or state["version"] != DETECTOR_VERSION:
+            with tx(conn):
+                conn.execute("DELETE FROM artifact_scripts")
+                conn.execute(
+                    "INSERT INTO script_detector_state (id, version, last_artifact_id, updated_at)"
+                    " VALUES (1, ?, 0, ?) ON CONFLICT(id) DO UPDATE SET version = excluded.version,"
+                    " last_artifact_id = 0, updated_at = excluded.updated_at",
+                    (DETECTOR_VERSION, utc_now()))
+        last = first = _state(conn)["last_artifact_id"]
+        total = conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
+        done = conn.execute("SELECT COUNT(*) FROM artifacts WHERE id <= ?", (last,)).fetchone()[0]
+        ctx.set_progress(done, total, "counting letters by writing system")
+        while True:
+            ctx.check()
+            rows = conn.execute("SELECT id, search_text FROM artifacts WHERE id > ? ORDER BY id LIMIT ?",
+                                (last, _BATCH)).fetchall()
+            if not rows:
+                break
+            found = [(row["id"], item["script"], item["letters"])
+                     for row in rows for item in detect(row["search_text"] or "")["scripts"]]
+            with tx(conn):
+                conn.executemany("INSERT OR REPLACE INTO artifact_scripts (artifact_id, script, letters)"
+                                 " VALUES (?,?,?)", found)
+                last = rows[-1]["id"]
+                conn.execute("UPDATE script_detector_state SET last_artifact_id = ?, updated_at = ?"
+                             " WHERE id = 1", (last, utc_now()))
+                done += len(rows)
+                ctx.set_progress(done, total)
+                ctx.save(conn, {"last_artifact_id": last})
+        ctx.set_progress(done, total, f"{done} of {total} records examined")
+        with tx(conn):
+            audit.append(conn, ctx.case.case_uuid, ctx.actor, "scripts.detected",
+                         object_type="script_detector", object_id=DETECTOR_VERSION,
+                         payload={"version": DETECTOR_VERSION, "from_artifact_id": first,
+                                  "to_artifact_id": last})
+
+
+# --- translation ------------------------------------------------------------------------
+
+class TranslateRequest(BaseModel):
+    dataset_id: int = Field(ge=1, le=_MAX_ID)
+    field: str = Field(min_length=1, max_length=300)
+    target_language: str = Field(min_length=1, max_length=60)
+    scope: Scope = Field(default_factory=Scope)
+    scripts: list[str] = Field(default_factory=list, max_length=40)
+    max_records: int = Field(default=100, ge=1, le=5000)
+    # One record, asked for by the examiner: translated even if it has a translation.
+    artifact_id: int | None = Field(default=None, ge=1, le=_MAX_ID)
+    provider: str = "model"
+
+
+def selection(conn: sqlite3.Connection, request: TranslateRequest) -> tuple[str, list[Any]]:
+    """The records a job will go through, as a condition on ``artifacts a``. Checked
+    here, before a job is queued, so that a mistake is an answer and not a failed job."""
+    if request.provider not in providers.PROVIDERS:
+        raise Invalid("there is no translation provider of that name", code="no_such_provider")
+    if conn.execute("SELECT 1 FROM datasets WHERE id = ?", (request.dataset_id,)).fetchone() is None:
+        raise NotFound("no such dataset in this case")
+    records.target_language(request.target_language)
+    if request.artifact_id is not None:
+        if conn.execute("SELECT 1 FROM artifacts WHERE id = ? AND dataset_id = ?",
+                        (request.artifact_id, request.dataset_id)).fetchone() is None:
+            raise NotFound("no such record in this dataset")
+        records.field_text(conn, request.artifact_id, request.field)
+        return "a.id = ?", [request.artifact_id]
+    cond, params = where(request.scope)
+    cond = f"({cond}) AND a.dataset_id = ?"
+    params = [*params, request.dataset_id]
+    if request.scripts:
+        newest = conn.execute(f"SELECT COALESCE(MAX(a.id), 0) FROM artifacts a WHERE {cond}",
+                              params).fetchone()[0]
+        if examined_up_to(conn) < newest:
+            raise Invalid("the letters of some of these records have not been counted yet, so a choice "
+                          "by writing system would leave them out unseen; count them first",
+                          code="scripts_incomplete")
+        marks = ",".join("?" * len(request.scripts))
+        cond += (" AND EXISTS (SELECT 1 FROM artifact_scripts s WHERE s.artifact_id = a.id"
+                 f" AND s.script IN ({marks}))")
+        params = [*params, *request.scripts]
+    return cond, params
+
+
+class _Item:
+    def __init__(self, artifact: sqlite3.Row, source: str):
+        self.artifact = artifact
+        self.source = source
+
+
+def run_translation(ctx: JobContext) -> None:
+    request = TranslateRequest.model_validate(
+        {k: ctx.params[k] for k in TranslateRequest.model_fields if k in ctx.params})
+    target = records.target_language(request.target_language)
+    single = request.artifact_id is not None
+    scope = {**request.scope.model_dump(), "dataset_id": request.dataset_id, "field": request.field,
+             "target_language": target, "scripts": request.scripts}
+    last = int(ctx.checkpoint.get("last_artifact_id", 0))
+    totals = {key: int(ctx.checkpoint.get(key, 0))
+              for key in ("asked", "translated", "empty", "kept_existing", "dropped", "runs")}
+    with ctx.store.open_db(ctx.case) as conn:
+        cond, params = selection(conn, request)
+        if not single:
+            cond += (" AND NOT EXISTS (SELECT 1 FROM translations t WHERE t.artifact_id = a.id"
+                     " AND t.field = ? AND t.target_language = ?)")
+            params = [*params, request.field, target]
+        provider = providers.get(request.provider, ctx.store, target)
+        waiting = conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.id > ?",
+                               [*params, last]).fetchone()[0]
+        done = totals["asked"] + totals["empty"]
+        total = min(done + waiting, max(request.max_records, done))
+        ctx.set_progress(done, total, "asking for translations")
+        ready: deque[_Item | int] = deque()   # an int: a record whose field is empty
+        scanned = last
+        exhausted = False
+        one_by_one = unusable_run = 0
+
+        def fill() -> None:
+            nonlocal scanned, exhausted
+            while len(ready) < providers.MAX_BATCH * 2 and not exhausted:
+                rows = conn.execute(f"SELECT a.* FROM artifacts a WHERE {cond} AND a.id > ?"
+                                    " ORDER BY a.id LIMIT ?", [*params, scanned, _PAGE]).fetchall()
+                exhausted = len(rows) < _PAGE
+                for row in rows:
+                    source = records.stored_fields(row["original_json"]).get(request.field, "")
+                    ready.append(_Item(row, source) if source.strip() else row["id"])
+                    scanned = row["id"]
+
+        def checkpoint() -> dict[str, Any]:
+            return {"last_artifact_id": last, **totals}
+
+        while totals["asked"] < request.max_records:
+            ctx.check()
+            fill()
+            while ready and isinstance(ready[0], int):
+                last = ready.popleft()
+                totals["empty"] += 1
+            if not ready:
+                if exhausted:
+                    break
+                continue
+            batch: list[structured.Record] = []
+            segments: dict[str, providers.Segment] = {}
+            room = 1 if one_by_one else min(providers.MAX_BATCH, request.max_records - totals["asked"])
+            for item in ready:
+                if isinstance(item, int) or len(batch) >= room:
+                    break
+                label = f"S{len(batch) + 1}"
+                header, _ = rag.record_header(conn, label, item.artifact)
+                record = structured.Record(label, item.artifact["id"], header,
+                                           item.source[:providers.MAX_TEXT_CHARS], len(item.source))
+                while not batch and not provider.fits([record]) and len(record.text) > 200:
+                    record.text = record.text[:len(record.text) // 2]
+                if batch and not provider.fits([*batch, record]):
+                    break
+                batch.append(record)
+                segments[label] = providers.Segment(item.artifact["id"], request.field, item.source)
+            one_by_one = max(0, one_by_one - 1)
+            cut = [r.label for r in batch if len(r.text) < r.chars_total]
+            statement = (f"{len(batch)} text(s) were given for translation into {target}: the field "
+                         f"\"{request.field}\" of " + (
+                             "one record the examiner chose." if single else
+                             "records taken in order of record number from those in scope that had no "
+                             "translation into that language. No search and no model chose them."))
+            if cut:
+                statement += f" {len(cut)} of them were given in part only."
+            retrieval = {"mode": "batch", "dataset_id": request.dataset_id, "field": request.field,
+                         "target_language": target, "records": len(batch), "records_in_part": len(cut),
+                         "coverage_statement": statement}
+            outcome = provider.translate(batch)
+            again = len(batch) > 1 and (outcome.error_kind == "context_length" or (
+                outcome.data is None and outcome.status == "completed"))
+            checked = providers.check(batch, segments, outcome.data) if outcome.data is not None \
+                and not again else {"translations": [], "dropped": {},
+                                    "not_translated": [r.label for r in batch]}
+            warnings = list(provider.warnings)
+            if again:
+                warnings.append("This run gave nothing usable; the texts were given again one at a time.")
+            elif outcome.unusable:
+                warnings.append(f"The reply could not be used: {outcome.unusable}.")
+            if checked["not_translated"] and outcome.status == "completed" and not again:
+                warnings.append(f"{len(checked['not_translated'])} text(s) were given and came back "
+                                "without a usable translation; they count as not translated.")
+            if cut:
+                warnings.append(f"{len(cut)} text(s) were given in part only ({', '.join(cut)}); their "
+                                "translations cover that part.")
+            differ = [t["label"] for t in checked["translations"] if t["checks"]["numbers_differ"]]
+            if differ:
+                warnings.append(f"The digits in {len(differ)} translation(s) differ from those in the "
+                                f"original ({', '.join(differ)}).")
+            stored = [{k: v for k, v in t.items() if k != "text"} for t in checked["translations"]]
+            with tx(conn):
+                kept = []
+                for entry, public in zip(checked["translations"], stored, strict=True):
+                    exists = conn.execute(
+                        "SELECT 1 FROM translations WHERE artifact_id = ? AND field = ? AND"
+                        " target_language = ?", (entry["artifact_id"], request.field, target)).fetchone()
+                    if exists and not single:
+                        # Saved by the examiner while the model was working: theirs stands.
+                        public["kept_existing"] = True
+                        totals["kept_existing"] += 1
+                    else:
+                        kept.append(entry)
+                kept_hashes = {(e["artifact_id"], e["field"]) for e in kept}
+                validation = {
+                    "translations": [p for p in stored if (p["artifact_id"], p["field"]) in kept_hashes],
+                    "not_stored": [p for p in stored if (p["artifact_id"], p["field"]) not in kept_hashes],
+                    "dropped": checked["dropped"], "not_translated": checked["not_translated"],
+                    "unusable": outcome.unusable or (outcome.error if again else ""),
+                    "run_warnings": warnings}
+                run_id = provider.record(conn, ctx.case.case_uuid, ctx.actor, batch, outcome,
+                                         scope=scope, retrieval=retrieval, validation=validation)
+                totals["runs"] += 1
+                for entry in kept:
+                    records.insert(conn, ctx.case.case_uuid, ctx.actor, {
+                        "artifact_id": entry["artifact_id"], "field": request.field,
+                        "target_language": target, "origin": "model", "status": "active",
+                        "text": entry["text"], "source_sha256": entry["source_sha256"],
+                        "source_chars": entry["source_chars"], "chars_given": entry["chars_given"],
+                        "source_language": entry["source_language"], "provider": provider.name,
+                        "ai_run_id": run_id, "checks": entry["checks"]})
+                totals["translated"] += len(kept)
+                totals["dropped"] += sum(checked["dropped"].values())
+                if outcome.status == "completed" and not again:
+                    for _ in batch:
+                        ready.popleft()
+                    last = batch[-1].artifact_id
+                    totals["asked"] += len(batch)
+                ctx.set_progress(min(total, totals["asked"] + totals["empty"]), total)
+                ctx.save(conn, checkpoint())
+            if again:
+                one_by_one = len(batch)
+                continue
+            if outcome.status != "completed":
+                raise RuntimeError(f"the translation could not be asked for: {outcome.error} (the failed "
+                                   f"run is recorded; {totals['asked']} text(s) were given before it)")
+            unusable_run = unusable_run + 1 if outcome.data is None else 0
+            if unusable_run >= _UNUSABLE_IN_A_ROW:
+                raise RuntimeError(
+                    f"the last {_UNUSABLE_IN_A_ROW} replies could not be used ({outcome.unusable}); "
+                    f"stopped after {totals['asked']} text(s). Every reply is recorded. A larger "
+                    "maximum output length or another model may help.")
+        with tx(conn):
+            ctx.save(conn, checkpoint())
+        without = totals["asked"] - totals["translated"] - totals["kept_existing"]
+        message = (f"{totals['asked']} text(s) given in {totals['runs']} run(s); {totals['translated']} "
+                   f"translation(s) stored, {without} not translated")
+        if totals["empty"]:
+            message += f"; {totals['empty']} record(s) have nothing in that field"
+        if totals["kept_existing"]:
+            message += (f"; {totals['kept_existing']} translation(s) not stored because one was saved "
+                        "in the meantime")
+        if totals["dropped"]:
+            message += f"; {totals['dropped']} entr(ies) of the replies dropped because they failed a check"
+        ctx.set_progress(min(total, totals["asked"] + totals["empty"]), total, message)

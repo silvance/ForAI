@@ -23,6 +23,7 @@ const DROPPED_LABEL: Record<string, string> = {
   over_limit: "beyond the number kept",
   empty: "empty",
   too_long: "longer than is kept",
+  prompt_echo: "that repeated the workbench's own header or line marks instead of translating",
 };
 
 export function RunRecord({ caseUuid, runId, onClose }: { caseUuid: string; runId: number; onClose: () => void }) {

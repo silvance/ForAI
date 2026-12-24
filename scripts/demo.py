@@ -100,6 +100,24 @@ def seed(base: str, fake_url: str, data: Path) -> None:
         ok(c.post(f"/api/cases/{case}/triage/criteria/{criterion['item_uuid']}/assess",
                   json={"max_records": 40}))
         wait(c, case)
+        # Translation: letters counted by writing system; the scripted model's stand-in for
+        # a translation of the chat messages that are not in Latin script; and one
+        # translation the demonstration examiner wrote (Spanish is Latin script, so no
+        # count of letters could have pointed to it).
+        ok(c.post(f"/api/cases/{case}/translation/scripts/detect"))
+        wait(c, case)
+        chat = {"dataset_id": datasets["messages.csv"], "field": "Body", "target_language": "English"}
+        scripts = [s["script"] for s in ok(c.post(f"/api/cases/{case}/translation/overview",
+                                                  json={}))["detection"]["scripts"] if s["script"] != "Latin"]
+        ok(c.post(f"/api/cases/{case}/translation/translate", json={**chat, "scripts": scripts}))
+        wait(c, case)
+        spanish = ok(c.post(f"/api/cases/{case}/search", json={
+            "query": "Córdoba", "scope": {"dataset_ids": [chat["dataset_id"]]}}))["hits"]
+        if spanish:
+            ok(c.put(f"/api/cases/{case}/translation/records/{spanish[0]['id']}", json={
+                "field": "Body", "target_language": "English", "expected_version": 0,
+                "source_language": "Spanish",
+                "text": "Can you cover my shift on Saturday? I have to go to Córdoba."}))
 
 
 def wait(c: httpx.Client, case: str) -> None:

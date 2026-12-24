@@ -79,6 +79,27 @@ versioning once a first release is tagged.
   as versions with their history, independent of any rating. Rewording a criterion
   starts its ratings again; the earlier ones stay on record and are shown as such. New
   page **Triage** (`g r`), endpoints under `triage/`.
+* **Translation** (case schema 9). The text of one field of a record in another language,
+  **beside** the original and never instead of it. *Writing systems*: a job without a
+  model counts each record's letters by script; the counts are a filter. A language is
+  named only where the script settles it (kana, Hangul and a few more) and is "not
+  determined" otherwise - a script is not reported as a language. *Translations by a
+  model*: the configured local model, through a provider interface with that one
+  implementation, a few texts per request, each request a recorded AI run. The server
+  keeps a translation only under a label it issued, refuses a reply that hands back the
+  prompt's own header, markers or line marks (a small real model did exactly that
+  instead of translating), compares the digits of original and
+  translation whatever the script and shows a difference, marks a translation identical
+  to its original and one made from the beginning of a long text; a text for which
+  nothing usable came back stays "not translated". *Versions*: a model's translation
+  and the examiner's corrections are append-only versions, each hash in the audit log;
+  verification recomputes them and compares every model-made version with its run. A
+  batch never asks a model about a record that has any version. *Queue*: every record of
+  the dataset in scope, whatever its state, with a statement of how many have a
+  translation by whom. *Side-by-side file*: original and translation in one HTML file
+  without script or external reference, its hash in the audit log. New page
+  **Translation** (`g x`), a *Translations* section in the record view, endpoints under
+  `translation/`.
 * **The checks run on Windows.** A GitHub Actions workflow (`.github/workflows/tests.yml`)
   runs the backend suite on Windows and Linux, the frontend checks on Windows, and
   `.github/scripts/windows-install-check.ps1`, which builds the offline bundle into a
@@ -90,6 +111,9 @@ versioning once a first release is tagged.
   the application, with synthetic data - beside the time the disk takes to flush a write
   and the speed of SQLite alone, and with `--profile` where the import job spends its
   time. For the volume that will hold the cases (`--data-dir`).
+* The demonstration (`scripts/demo.py`) counts writing systems, has the scripted
+  stand-in "translate" the chat messages that are not in Latin script, and adds one
+  translation by the demonstration examiner.
 * Synthetic data: `sms.csv`, text messages without a thread identifier - numbers as
   participants in two spellings, a message to two recipients, one without a time, a
   draft with neither sender nor recipient, and an instruction addressed to a
@@ -141,6 +165,15 @@ Found by the first runs on Windows:
   prompt budget.
 * `forai/rag/citations.py::stands_in`: whether a quotation stands in a text, with the same
   normalisation as the citation check.
+* `tests/test_restart.py`: the resumed import is given as long as it keeps moving (it
+  fails after 90 seconds without progress, or 15 minutes in all) instead of two minutes
+  flat. The hosted Windows machine imports at a third to a half of the Linux rate and
+  was 91 % through the test's 120,000 rows when the two minutes ran out; what the test
+  asserts - every record once, in order, the case verifies - is unchanged. The measured
+  figures are in `docs/KNOWN_LIMITATIONS.md`.
+* A file in the exports folder other than a case archive (`*.translation.html`) is
+  served as a download with a generic content type; the folder still serves only names
+  the workbench writes.
 
 ### 0.1.0 — Phase 1: core workbench
 

@@ -27,15 +27,20 @@ Details: `PHASE1_PLAN.md`.
 What Phase 1 has not been through: it was built and tested on Linux with synthetic data
 and a scripted fake inference server, and its inference code was run against one real
 Ollama server (0.40.25, Linux, CPU) serving toy models with random weights and one small
-real model. It has not been run with a model of the intended size or on a GPU, and
-nothing has been run on Windows (the `.bat` and `.ps1` scripts have
-never been executed). Those checks are the first work of any deployment, and the
-installation procedure on Windows is only signed off in Phase 4.
+real model. It has not been run with a model of the intended size or on a GPU. Since
+Phase 2 its test suites, the offline installer and the launch scripts run on a hosted
+Windows Server machine on every push; it has not been run on a Windows 10/11
+workstation or with Ollama on Windows. Those checks are the first work of any deployment,
+and the installation procedure on Windows is only signed off in Phase 4.
 
 ## Phase 2 – Specialised workflows
 
-Status: items 1, 2, 4, 5 and 6 are built (see `PHASE2_PLAN.md` for the order of work and
-`CHANGELOG.md` for what each contains); item 3 (translation) is not started.
+Status: items 1 to 6 are built (see `PHASE2_PLAN.md` for the order of work and
+`CHANGELOG.md` for what each contains). The end-of-phase review in `PHASE2_PLAN.md` is
+still to be done. Of item 3, the provider interface has one implementation, the
+configured local model; no external translation tool has been connected or tested, and
+"language detection" is a count of letters by writing system (see
+`KNOWN_LIMITATIONS.md`).
 
 1. **Notes, bookmarks and findings** – the examiner's own records, and the basis for reports.
 2. **Communications review** – thread and participant model, ordered conversation view,

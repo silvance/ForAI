@@ -159,6 +159,9 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
                       "DROP TABLE triage_decisions", "DROP TABLE triage_assessments",
                       "DROP TABLE triage_criteria"):  # added by migration 8
         conn.execute(statement)
+    for statement in ("DROP VIEW translations_current", "DROP TABLE translations",
+                      "DROP TABLE artifact_scripts", "DROP TABLE script_detector_state"):  # migration 9
+        conn.execute(statement)
     conn.execute("PRAGMA user_version = 1")  # as schema version 1 left it
     conn.close()
 

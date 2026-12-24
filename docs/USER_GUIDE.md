@@ -476,7 +476,80 @@ to "no decision".
 A decision applies to one criterion. It is not a finding: to state something about the
 case, write a note or a finding from the record (§9).
 
-## 14. Audit log
+## 14. Translation
+
+Translation puts a text in another language **beside** the original. The original is the
+evidence and is always shown; a translation is a working aid. Open it with **Translation**
+in the navigation or `g` then `x`.
+
+### What is translated
+
+Choose a **dataset**, the **field** of its records that holds the text, and the
+**language to translate into** (a language's name, such as `English`). Which field holds
+the text is your choice; the list shows the field names found in the first records with
+an example each, and nothing is preselected. The queue then lists every record of the
+dataset in scope with the beginning of that field - translated or not. A record in which
+the field is empty or absent is listed too, and says so.
+
+### Writing systems, not languages
+
+**Count the letters of every record** runs a job that needs no model: for each record it
+counts the letters by writing system (Latin, Cyrillic, Arabic, Han and so on). The
+counts are a filter: tick *Cyrillic* to see the records that hold Cyrillic letters.
+
+A writing system is not a language. Russian, Ukrainian and Serbian share Cyrillic;
+English, Spanish and Turkish share Latin. The workbench names a language only where the
+writing system settles it (kana for Japanese, Hangul for Korean and a few more) and says
+"not determined" everywhere else. A record that is in another language but in the same
+writing system as yours - Spanish among English messages - cannot be found this way.
+Until every record has been counted, the page says how many have not, and a choice by
+writing system is refused for translation rather than leave those out unseen.
+
+### Translations by a model
+
+**Translate with the model…** gives the chosen field of records that have no translation
+yet to the configured local model, a few at a time, in order of record number - only
+records with the ticked writing systems if any are ticked, otherwise all. Every request
+is an AI run in the audit log, with the complete prompt and reply.
+
+* A translation by a model is marked **By a model, not reviewed**. It may be wrong,
+  incomplete or invented. It never replaces the original and is never shown without it.
+* The server checks what it can without knowing either language: a translation is kept
+  only under a label it issued; a reply that repeats the workbench's own wrapping of the
+  record instead of translating it is refused; the **digits** of original and
+  translation are compared
+  and a difference is shown (a number written out in words on one side also counts as a
+  difference - read it); a translation identical to the original is marked; a long text
+  is given from its beginning only and the translation says that it covers a part.
+  Passing these checks does not make a translation right.
+* A text for which the model returned nothing usable stays "not translated".
+* The language the model names for the original is shown as its guess.
+* A record containing text that reads like an instruction to an AI system is marked: a
+  model may have followed the instruction instead of translating it.
+* **Ask the model** in the record pane translates one record, also when it already has a
+  translation: a new version is added and nothing is replaced.
+
+### Your version
+
+Under the model's text you can write or correct the translation and **Save as my
+version**. Saving a model's text unchanged (**Confirm the model's text as my version**)
+records that you have read it against the original. Every save is a new version under
+your name; all versions, the model's included, stay listed with who made them and when.
+**Withdraw the translation** needs a reason and keeps the versions. A batch never asks
+the model about a record that already has any version.
+
+### The side-by-side file
+
+**Side-by-side file…** writes one HTML file to the exports folder with original and
+translation in two columns, for the records that have a translation: who or what made
+each one, the model and run for a model's, and what the checks found. Its first lines
+say how many records of how many it holds. The file contains no script and refers to
+nothing outside itself; its SHA-256 is shown and recorded in the audit log.
+
+The record view everywhere lists which fields of a record have a translation, with a
+link to it.
+
+## 15. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -489,20 +562,21 @@ passage list to see it as imported.
 * Entries are chained by hash; they cannot be edited or removed through the application.
 * **Verify log and records** rechecks the chain, every AI run record, every stored
   record against the hash logged when its import finished, every version of your notes,
-  bookmarks, findings, identity groups and conversation profiles, and the database
-  structure.
+  bookmarks, findings, identity groups, conversation profiles, triage criteria and
+  decisions and translations, every rating and translation by a model against its run,
+  and the database structure.
   The result lists what was covered and what was not.
 * **Export (JSONL)** downloads the log as JSON Lines with the verification result.
 * The head hash is shown at the top. **Record it in your case notes** (or keep the
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 15. Keyboard shortcuts
+## 16. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, AI Analysis, Notes, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `x` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, Translation, AI Analysis, Notes, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -510,7 +584,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 16. If something goes wrong
+## 17. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

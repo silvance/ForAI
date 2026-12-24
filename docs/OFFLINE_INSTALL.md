@@ -3,17 +3,22 @@
 The workbench is meant to run on a workstation with no route to the internet. Everything
 it needs is prepared on a connected machine, checked, and carried across.
 
-> **Status – what has been tried.** On Linux: building the bundle for Windows and for
-> Linux (the Windows wheel set downloads and is complete for the target), checking it
-> with `verify_bundle.py`, and one real offline installation from the Linux bundle
-> (`pip install --no-index --require-hashes` into a new environment) followed by a run
-> of `scripts/demo.py` with the fake model.
+> **Status – what has been tried.** On a hosted Windows Server 2025 machine (GitHub
+> Actions, every push): building the Windows bundle into a folder with a space in its
+> name, `install-offline.bat` through the Python launcher and with `-Python`, a second run
+> of the installer over the existing environment, `start-forai.ps1` and
+> `start-forai.bat`, the refusal of a second copy on the same data directory, and
+> `scripts\demo.py` with the fake model to a case that passes verification
+> (`.github/scripts/windows-install-check.ps1`). On Linux: building the bundle for
+> Windows and for Linux, checking it with `verify_bundle.py`, and an offline installation
+> from the Linux bundle followed by the demonstration.
 >
-> **What has not been tried.** Nothing has been run on Windows. `install-offline.bat`,
-> `install-offline.ps1`, `start-forai.bat` and `start-forai.ps1` were written for
-> Windows 10/11 with PowerShell 5.1 and **have never been executed**. No real Ollama
-> server was available either. Treat the first Windows installation as a test of these
-> instructions and of the scripts, and report problems.
+> **What has not been tried.** Windows 10 or 11, and any workstation: the Windows
+> machine was a hosted server image with a network connection (pip ran with the package
+> index disabled, which is not the same as a machine with no network). No bundle was
+> carried from one machine to another. Ollama was never run on Windows, and no GPU was
+> available anywhere. Treat the first installation on the workstation as a test of these
+> instructions, run the install check there (below), and report problems.
 
 ## What you need to stage
 
@@ -91,7 +96,8 @@ unpacking it.
 5. Start with `scripts\start-forai.bat`. A console window stays open while the workbench
    runs; the UI opens at `http://127.0.0.1:8765/`. `start-forai.bat --no-browser` starts
    it without opening a browser window. Only one workbench can run on a data directory;
-   a second one stops with "already running".
+   a second one stops with one sentence saying that another is already running on that
+   data directory.
 
 The installer and the application write only inside the bundle folder (`.venv`,
 `forai.toml`, and the data directory if `data_dir` is left at its default, which is
@@ -160,8 +166,33 @@ workbench under-counts for this model and the context window should be set gener
 
 The script has been run on Linux against Ollama 0.40.25, on a CPU, with toy random-weight
 models and with one small real chat and embedding model (all checks passed), never with
-a model of the intended size, never on a GPU and never on Windows. Until it has passed on the target
+a model of the intended size, never on a GPU and never on Windows (no Ollama server has been run on Windows at all). Until it has passed on the target
 machine with the models you will use, behaviour with real models is unverified.
+
+The install check that runs on the hosted Windows machine can be repeated on the
+workstation. It needs PowerShell 7 (`pwsh`) and a copy of the repository for the script
+itself, which is not part of the bundle; it uses port 8765 and 8799, creates one
+synthetic case in the bundle's data directory and a `demo data` folder beside the bundle:
+
+```
+pwsh .github\scripts\windows-install-check.ps1 -Bundle "C:\ForAI"
+```
+
+How fast this workstation imports records, on the volume that will hold the cases:
+
+```
+.venv\Scripts\python scripts\measure_import.py --data-dir D:\ForAI-measure
+```
+
+It imports a synthetic chat export through the workbench's own import code (no model,
+no server on a port), prints records per second beside the time the disk takes to flush
+a write and the speed of SQLite alone, and removes what it wrote. The figures measured
+so far are in `KNOWN_LIMITATIONS.md` ("Performance at case scale"); the hosted Windows
+machine was two to three times slower than Linux, with its virus scanner's real-time
+protection off. If the workstation's figure is far lower still, look at real-time
+scanning of the data directory before anything else; whether to exclude that folder is
+a decision for whoever is responsible for the workstation, not something the workbench
+does.
 
 `python scripts\verify_bundle.py` can be run again at any time to confirm that the
 installed program files still match `SHA256SUMS.txt`.

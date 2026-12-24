@@ -440,7 +440,51 @@ low, each by id. Not assessed ranks above low so that an unread, unrated record 
 behind one a model looked at and found nothing in. Every response carries counts and a
 coverage statement.
 
-### 3.13 User interface
+### 3.13 Translation
+
+In `forai/translation/`.
+
+* **Writing systems** (`detect.py`, `work.py::run_detection`; derived tables
+  `artifact_scripts`, `script_detector_state`). Letters of each record's `search_text`
+  counted by script, from the Unicode character names; no model. A language is reported
+  only where the script settles it, otherwise "not determined". A resumable job;
+  `DETECTOR_VERSION` discards and redoes the counts. Used as a filter only. A choice by
+  script is refused for a translation job while any record in the selection is
+  uncounted, because the filter would leave those out without anyone having seen them.
+* **Translation** (`records.py`, table `translations`). One row per version of the
+  translation of one field of one record into one language: origin `model` (tied to its
+  AI run) or `examiner`, status `active` or `withdrawn`. Append-only under triggers; the
+  content hash is in the `translation.saved` audit entry. The original is not copied: a
+  version stores the hash and length of the field text it translates and how much of it
+  a model was given. `checks_json` holds what the server compared: digits (by value,
+  whatever the script), identity with the original, part or whole.
+* **Provider** (`provider.py`). `TranslationProvider` is the interface: whether a batch
+  fits, translate, record. `ModelProvider` is the one implementation - the configured
+  local chat model through `forai/rag/structured.py` with the task `translation`. The
+  target language is validated as a name (letters, at most three words), then
+  neutralised and placed between nonce-marked lines like every examiner-typed value.
+* **Job** (`work.py::run_translation`). Records in scope without any version for the
+  field and language, in id order; at most six texts per request, the first 4,000
+  characters of each, less if the context window or the reply length requires. A reply
+  entry is kept only for an issued label, once, non-empty, not implausibly long, and not
+  a copy of what the workbench wrote around the text (`provider.echoes_prompt`: header
+  line, markers, line marks - each counted against the text's own, since a record can
+  imitate them).
+  Run and translations are written in one transaction; if the examiner saved a version
+  for a record while the model worked, the model's is recorded in the run as not stored.
+  Unusable replies are retried one text at a time; three in a row stop the job.
+* **Reading** (`service.py`). The queue is `artifacts` under the ordinary scope for one
+  dataset, left-joined to the current version; nothing is left out by state or script
+  unless the examiner filters. Counts and a coverage statement with every response.
+* **Export** (`service.py::export`). One HTML file in the exports directory: every value
+  escaped, no script, a `default-src 'none'` policy in the file itself, served only as a
+  download. Its hash and counts are in the `translation.exported` audit entry.
+
+Verification recomputes each version's hash against the audit log, compares each
+model-made version with the `translations` of the run it names (both directions), and
+checks that no version is missing in a sequence.
+
+### 3.14 User interface
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or

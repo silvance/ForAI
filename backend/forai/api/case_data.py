@@ -381,6 +381,10 @@ def get_artifact(artifact_id: int, case: CaseRef = Depends(get_case),
         item["same_content"] = [r["id"] for r in conn.execute(
             "SELECT id FROM artifacts WHERE record_sha256 = ? AND id != ? ORDER BY id LIMIT 50",
             (item["record_sha256"], artifact_id))]
+        # What exists, not the texts: a translation is read beside its original, on its page.
+        item["translations"] = [dict(r) for r in conn.execute(
+            "SELECT field, target_language, origin, status, version FROM translations_current"
+            " WHERE artifact_id = ? ORDER BY field, target_language", (artifact_id,))]
         item["chunks"] = [dict(r) for r in conn.execute(
             "SELECT id, chunk_index, char_start, char_end FROM chunks WHERE artifact_id = ?"
             " ORDER BY chunk_index", (artifact_id,))]

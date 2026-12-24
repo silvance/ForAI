@@ -62,6 +62,10 @@ class Server:
         self.log.close()
 
 
+RESUME_LIMIT_S = 900     # for the whole resumed import
+STALL_LIMIT_S = 90       # without the job's progress changing
+
+
 def test_an_import_survives_the_server_being_killed(tmp_path: Path) -> None:
     rows = 120_000
     source = tmp_path / "big.csv"
@@ -121,13 +125,21 @@ def test_an_import_survives_the_server_being_killed(tmp_path: Path) -> None:
         assert any("was not imported completely" in w for w in search["warnings"])
 
         assert c.post(f"/api/cases/{case}/jobs/{job['id']}/resume").status_code == 202
-        deadline = time.time() + 120
-        while time.time() < deadline:
+        # The limit guards against an import that never ends, not against a slow one: the
+        # hosted Windows machine imports at a third to a half of the Linux rate (measured
+        # with scripts/measure_import.py, see docs/KNOWN_LIMITATIONS.md) and was 91 %
+        # through these rows after the two minutes this loop used to allow. An import
+        # that has stopped moving still fails here, and sooner.
+        started, moved, at = time.time(), time.time(), -1
+        while time.time() - started < RESUME_LIMIT_S and time.time() - moved < STALL_LIMIT_S:
             job = c.get(f"/api/cases/{case}/jobs").json()["jobs"][0]
             if job["status"] not in ("queued", "running"):
                 break
-            time.sleep(0.1)
-        assert job["status"] == "complete", job
+            if job["progress_current"] != at:
+                moved, at = time.time(), job["progress_current"]
+            time.sleep(0.25)
+        assert job["status"] == "complete", (f"after {time.time() - started:.0f} s, "
+                                             f"{time.time() - moved:.0f} s since it last moved", job)
         dataset = c.get(f"/api/cases/{case}/datasets").json()["datasets"][0]
         assert (dataset["status"], dataset["record_count"]) == ("complete", rows)
         # Every record exactly once, in order, and the whole case verifies.

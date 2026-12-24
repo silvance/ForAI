@@ -98,6 +98,21 @@ Controls
   are length-limited, free of control characters and used only as keys into the stored
   record - never in SQL text.
 
+Translation adds two. (1) A record that tells the model not to translate it, or to
+return something else, so that an examiner who reads only the translation is misled.
+Controls: the text reaches the model fenced, neutralised and line-marked, and the task
+says that such text is translated, not obeyed; the original is always shown beside the
+translation and no view or export shows a translation alone; a record with
+instruction-like text is marked in the queue, in the record pane and in the exported
+file; digits are compared, so a "translation" that drops or changes a number, time or
+amount is flagged. None of this detects a fluent mistranslation: only a person who
+reads the language can. (2) Text from records and from a model written into a file that
+is opened outside the workbench. Controls: the side-by-side file escapes every value,
+contains no script and no external reference, carries a policy line forbidding both,
+and is served only as a download. The language name the examiner types goes into the
+prompt and the file: it must be a name of at most three words in letters, is
+neutralised and fenced in the prompt, and escaped in the file.
+
 Triage adds a target of its own: a record that asks to be rated low so that it is read
 last, or never. Controls: record text reaches the model fenced, neutralised and
 line-marked like everywhere else, and the task tells the model that such a record is data
@@ -266,6 +281,13 @@ Controls
   does not show that the string is a name. Identifiers are never merged by the software:
   an identity group exists only when the examiner makes one, and says that it is the
   examiner's statement.
+
+* Translation: a model's translation is a version beside the original, marked as not
+  reviewed until the examiner saves a version of their own; it is never shown or
+  exported without the original; a batch does not ask a model about a record that has
+  any version; "not translated" is a state, and a record is never left out of the queue
+  because of its writing system or because a model returned nothing for it. A writing
+  system is not reported as a language.
 
 * Triage: a model's rating only orders a list. The queue contains every record in scope
   whatever its rating; "not assessed" is shown as such and ranked above "low"; the

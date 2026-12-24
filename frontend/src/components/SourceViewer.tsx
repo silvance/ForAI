@@ -5,6 +5,7 @@ import { get } from "../api/client";
 import type { ArtifactDetail } from "../api/types";
 import { describeTsStatus, formatBytes, formatUtc } from "../lib/format";
 import { useLoad } from "../lib/hooks";
+import { navigate } from "../lib/router";
 import { useApp } from "../state/app";
 import { RecordNotes, useRecordAnnotations } from "./Annotations";
 import { CopyButton, Empty, ErrorNote, Note, TsBadge } from "./common";
@@ -27,10 +28,12 @@ export function SourceViewer({
   caseUuid,
   artifactId,
   onOpenArtifact,
+  withoutTranslations = false,
 }: {
   caseUuid: string;
   artifactId: number | null;
   onOpenArtifact?: (id: number) => void;
+  withoutTranslations?: boolean;
 }) {
   const { pinned, togglePin, readOnly } = useApp();
   const annotations = useRecordAnnotations(caseUuid, artifactId);
@@ -246,6 +249,35 @@ export function SourceViewer({
           <div className="v mono">{data.record_sha256}</div>
         </div>
       </div>
+
+      {withoutTranslations ? null : (
+        <div className="section">
+          <h3>Translations</h3>
+          {(data.translations ?? []).length === 0 ? (
+            <span className="muted">No field of this record has a translation. </span>
+          ) : (
+            <ul className="src-translations">
+              {(data.translations ?? []).map((t) => (
+                <li key={`${t.field}:${t.target_language}`}>
+                  <button
+                    className="linklike"
+                    onClick={() => navigate("/translation", { d: data.dataset.id, f: t.field, t: t.target_language, r: data.id })}
+                  >
+                    field “{t.field}” into {t.target_language}
+                  </button>{" "}
+                  <span className="muted">
+                    {t.status === "withdrawn" ? "withdrawn" : t.origin === "model" ? "by a model, not reviewed" : "an examiner's version"} ·
+                    version {t.version}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <button className="linklike" onClick={() => navigate("/translation", { d: data.dataset.id, r: data.id })}>
+            Translate a field of this record…
+          </button>
+        </div>
+      )}
 
       {data.same_content.length > 0 ? (
         <div className="section">

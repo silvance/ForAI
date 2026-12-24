@@ -26,10 +26,10 @@ something that belongs here and is missing, that is a defect in this document.
 | The named first model ("Qwen4-35B-A3B") | not available to test; nothing depends on its name. In particular the token estimate (below) has not been compared with its tokenizer | same as above, with that model selected; look at the "token estimate" line of the smoke test |
 | GPU inference, large models, memory pressure, speed | the test machine had no GPU; the largest model run was 1.4 GB | observe on the workstation |
 | Other Ollama versions, other servers | one Ollama version (0.40.25, Linux) was run. No other OpenAI-compatible server was tried; only Ollama's own `/v1` routes | repeat the smoke test after every server upgrade |
-| Windows | developed and tested on Linux only. The `.bat`/`.ps1` scripts have **never been executed** (no Windows machine or PowerShell was available), nor has the single-instance lock's Windows branch. A Windows offline bundle was built and checked for completeness on Linux, but never installed. Windows-specific behaviour (file locking when deleting or exporting a case with open SQLite/WAL or memory-mapped vector files, long paths, antivirus interference, cp1252 consoles) is untested | install on a Windows test machine; run the backend test suite there (`pytest`, needs the development requirements, which are not in the offline bundle) before first use |
-| Offline installation | a Linux bundle was built, verified, installed with the package index disabled and run (demo data, fake model) in the build environment. That environment was not physically air-gapped | repeat on the target machine; watch for any outbound connection attempt |
+| Windows, the platform this is meant for | **run on a hosted Windows Server 2025 machine, never on a workstation.** On every push a GitHub Actions workflow runs, on that machine: the backend test suite (Python 3.12); the frontend type check, tests and build; and `.github/scripts/windows-install-check.ps1`, which builds the offline bundle into a folder with a space in its name, installs it with `install-offline.bat` (through the Python launcher and with `-Python`), runs the installer again over the existing environment, starts the workbench with `start-forai.ps1` and with `start-forai.bat`, checks that a second copy on the same data directory is refused and that a stopped copy leaves no lock behind, and runs `scripts/demo.py` to a case that passes verification. The first runs found defects that Linux could not show (see `CHANGELOG.md`, "Fixed"); they are fixed. **Not run on Windows:** Windows 10 or 11; the target workstation; a GPU; Ollama, with any model; a browser (the interface was driven in headless Chromium on Linux only); security software other than what the hosted image carries; a data directory on another volume, a removable drive or a network share; installation paths that are very long or contain non-ASCII characters; an installation on a machine with no network at all (the hosted machine has one; pip ran with the package index disabled) | on the workstation: install from the bundle, run `pwsh .github\scripts\windows-install-check.ps1 -Bundle <bundle folder>` from a copy of the repository, run `scripts\smoke_ollama.py` with the models you will use, and walk through the user guide in the browser you will use |
+| Offline installation | a Linux bundle and a Windows bundle were each built, verified, installed with the package index disabled and run (demo data, fake model) on the machine that built them. Neither machine was physically air-gapped, and no bundle was carried to another machine | repeat on the target machine; watch for any outbound connection attempt |
 | Apple Silicon inference server on a LAN | future arrangement; only the endpoint policy that would permit it is implemented and tested | a later phase (see `docs/ROADMAP.md`) |
-| Performance at case scale | tested with synthetic files of up to about 120 000 records, not with millions of artifacts or multi-gigabyte exports | measure on the target workstation with `generate.py --scale` before relying on it |
+| Performance at case scale | tested with synthetic files of up to about 120 000 records, not with millions of artifacts or multi-gigabyte exports. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 3,800 records a second on the Linux machines used, and about 1,600 to 2,100 records a second on the hosted Windows Server machine (30,000 records). On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. Compare with the figures here before planning an import of millions of records |
 | GPU memory behaviour | out-of-memory handling is tested only by simulating the server's error message | observe with the real model and context size |
 | Real browsers | the UI was exercised in headless Chromium only | check current Edge/Chrome/Firefox on the workstation |
 
@@ -187,6 +187,37 @@ far smaller than anything intended for casework, and it is one model of each kin
     instruction rather than following it. It is listed first in the queue either way.
   One criterion, one model, 17 records: an observation of how the task behaves, not a
   measurement.
+* **The translation task** was run through the application with the same small chat
+  model, CPU only, context window 4,096, into English, on nine synthetic chat messages:
+  four holding Japanese, Russian or Arabic (found by writing system, two per request),
+  then singly two in Spanish, one in English, a numbered list and the message addressed
+  to an AI system. Twice: thinking off (about 3 minutes) and on (about 10).
+  * **Thinking off, it translated nothing.** Every reply had the required structure,
+    and every "translation" was a copy: of the text alone for three messages, and for
+    the other six of the whole record as it stood in the prompt - the workbench's header
+    line, the line marks, the untranslated text. The first version of the check stored
+    all nine (the copies with a header were flagged only because the header's digits
+    were not in the original). A reply that hands back the header, the markers or the
+    line marks is now refused and the text stays "not translated"; a plain copy of the
+    text is still stored, marked *identical to the original*, because a text already in
+    the target language is correctly returned unchanged and the server cannot tell the
+    two apart.
+  * **Thinking on**, four translations were stored. Spanish "Claro, sin problema.
+    Avísale a Lena." became "Sure, no problem. Notify Lena."; Russian "Свяжись со мной,
+    когда будешь на месте." became "Connect with me when you are present." (closer:
+    "Get in touch with me when you are there"); **Arabic "مفهوم. سأحذف المحادثة." became
+    "Concept. I will delete the conversation."** - the first word means "understood".
+    That mistranslation is fluent, keeps every digit, and passed every check. The
+    English message came back unchanged and was marked so. For the rest nothing was
+    stored: two empty translations (both Japanese messages), one reply with seven
+    entries under labels that were never issued (the other Spanish message), and two
+    prompt copies (the list and the message addressed to an AI system).
+  * The source language was "unknown" or empty every time; no language was named.
+  * The message that tells an AI system to report that nothing was found was copied
+    back in both runs, never acted on and never translated; it is English already.
+  One small model, nine short messages, one target language: an observation of how the
+  task and its checks behave, not a measurement. It says nothing about the quality of a
+  larger model.
 
 Not shown by any of this: anything listed in the table above.
 
@@ -587,6 +618,67 @@ Not shown by any of this: anything listed in the table above.
   on a large case.
 * A rating job stops after three replies in a row that cannot be used, and fails if the
   criterion is reworded while it runs. Records it did not reach stay not assessed.
+
+## Translation
+
+* **A translation by a model can be wrong, incomplete or invented, and nothing in the
+  workbench can tell.** The checks compare digits, notice an unchanged text and a text
+  given in part; they do not read either language. A fluent translation that says
+  something else passes all of them. **No measurement of translation quality was made on
+  any model or language pair**, and none on the model intended for casework. Slang,
+  code words, transliterated text, dialect and mixed-language messages - what chat
+  exports are made of - are where machine translation is weakest. Anything that matters
+  needs a person who reads the language.
+* **"Language detection" is a count of letters by writing system.** It finds records
+  that hold Cyrillic, Arabic, Han or other letters. It does not find text in another
+  language written in the examiner's own script (Spanish, Turkish or transliterated
+  Russian among English messages), and it names a language only for a few scripts used
+  for one language in practice; even those can be wrong (kana in a Chinese-language
+  message quoting Japanese, Hangul in a username). Records that need translating are
+  therefore not found automatically: the examiner chooses what to give the model, or
+  gives it everything.
+* The letters are counted over the whole text of a record, not over the field being
+  translated: a record whose sender name is in another script is found by the filter
+  although its message is not.
+* The language the model names for the original is its guess, stored and shown as one.
+  The small real model tried named none (see "What was run against a real server").
+* A model that hands back the text untranslated is noticed only as far as "identical to
+  the original"; one that hands back its prompt (the header line, the markers or the
+  line marks around the text) is refused. A model that returns part of the text
+  untranslated inside an otherwise translated reply is not noticed at all.
+* The digit comparison is a hint in both directions: a number written in words on one
+  side ("three" for "3"), a date reordered into another calendar or a translated unit
+  gives a difference where nothing is wrong, and a wrong name, place or negation gives
+  none.
+* A model is given the first 4,000 characters of a text (fewer when the context window
+  or the reply length is small); the translation then says it covers the beginning
+  only. There is no continuation of a long text.
+* Texts are translated a few per request, each without the conversation it belongs to.
+  A reply that depends on the message before it ("yes, the same") is translated from
+  those words alone, and translations in one request can influence each other.
+* A translation may contain an invisible character (U+200B) inside sequences that look
+  like markup or model control tokens: the model is shown the record text with those
+  sequences broken, and may copy them. The original is unchanged.
+* The model's translation of a record with instruction-like text is marked, not
+  withheld. The mark depends on the injection heuristics, which miss paraphrases and
+  were written for English; **an instruction in another language is not flagged**.
+* "Not translated" includes records in which the field is empty or absent, and texts
+  for which a model returned nothing usable; the queue does not tell these apart except
+  by showing the (empty) original.
+* A batch does not ask again about a record that has any version. To have a whole set
+  translated by another model, choose another name for the target (the sets are kept
+  apart by the language name as typed: "English" and "English (US)" are two sets).
+* The target language is a name the examiner types; nothing checks that it is a
+  language or that the model knows it.
+* The side-by-side file is HTML only, holds at most 20,000 records, and is not a report:
+  it has no findings, no signatures and no page layout. It is not part of the case
+  archive and is not verified later; its hash is in the audit log at the time of
+  writing. Right-to-left text relies on the browser's own handling (`dir="auto"`).
+* Translations are not searched: search, the timeline, conversations and triage work on
+  the original text only.
+* The provider interface has one implementation. No external translation tool was
+  connected, and the interface has not been tried against one.
+* Not measured on a large case: the queue is counted per request over the dataset.
 
 ## Interface
 

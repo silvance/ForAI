@@ -46,7 +46,12 @@ how to meet them.
 | 5 | Triage | `triage`, `api/triage`, Triage page | examiner-defined criteria, structured model output per record, review queue, overrides, nothing excluded |
 | 6 | Translation | `translation/`, `api/translation`, in the record view and a queue | script and language detection, provider interface, single and batch translation, corrections with history, bilingual export |
 
-Status: packages 1 to 5 are done; package 6 is not started. Package 5 added decisions D-21
+Status: packages 1 to 6 are done; the gate below has not been passed yet. Package 6 added
+decisions D-24 to D-26: a writing system is reported and a language is not guessed, a
+translation is a version beside the original, and the side-by-side export is an inert
+HTML file. Language identification beyond what a script settles, re-translation of a
+whole set with another model, and a provider for any named external product were
+deliberately left out. Package 5 added decisions D-21
 to D-23: ratings are stored records of a run and verified against it, the queue ranks and
 never filters, and ratings belong to a wording. A second rating of the same record under
 the same wording was deliberately left out. Package 4 added decisions D-18 to D-20; what a

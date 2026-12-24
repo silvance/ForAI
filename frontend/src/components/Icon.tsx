@@ -24,6 +24,7 @@ const PATHS: Record<string, string> = {
   robot: "M4 6h8v7H4zM8 6V3.5M8 3.2v.2M6.2 9v.6M9.8 9v.6M2.5 9v2M13.5 9v2",
   comms: "M2 2.5h8v5.5H6L4 10V8H2zM11.5 6H14v5.5h-1.5v2l-2-2H7V10",
   triage: "M2 3.5h12M2 8h8M2 12.5h4.5M12.5 7v6.5M10.5 11.5l2 2 2-2",
+  translate: "M2 3.5h7M5.5 2v1.5M3 3.5c.5 2.5 2.5 4.5 5 5.5M8 3.5C7.5 6 5.5 8 2.5 9M8.5 14l2.75-7L14 14M9.5 11.8H13",
   user: "M8 8a2.8 2.8 0 1 0 0-5.6A2.8 2.8 0 0 0 8 8zM2.8 14c.5-2.6 2.6-4 5.2-4s4.7 1.4 5.2 4",
   sortAsc: "M8 3.5l3.5 4.5h-7z",
   sortDesc: "M8 12.5L4.5 8h7z",

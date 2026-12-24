@@ -1715,3 +1715,44 @@ button.ent-group {
 .badge.ai.tri-high {
   font-weight: 700;
 }
+
+/* --- translation ------------------------------------------------------------------ */
+.trn-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+  padding: 6px 8px;
+  background: var(--surface-3);
+  border-radius: var(--radius);
+}
+.trn-withdrawn {
+  text-decoration: line-through;
+  color: var(--text-2);
+}
+.trn-warn {
+  color: var(--unsupported);
+}
+.trn-history .trn-old {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 96px;
+  overflow: auto;
+}
+.src-translations {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.trn-choose {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.trn-choose > select {
+  width: 100%;
+  min-width: 0;
+}
+.trn-choose > .tri-criteria {
+  margin-top: 4px;
+}

@@ -43,7 +43,7 @@ the tests pass.
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
    `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources`, `ai_run_reviews`,
    `annotations`, `annotation_links`, `identity_groups`, `comm_profiles`, `triage_criteria`,
-   `triage_assessments` and `triage_decisions` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   `triage_assessments`, `triage_decisions` and `translations` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
    list it under `covers` / `does_not_cover` there.
@@ -75,6 +75,9 @@ backend/forai/
                             built from them (derived), summaries by a model (recorded runs)
   triage/                   criteria and decisions (the examiner's, versions), ratings by a
                             model (append-only, each tied to its recorded run), the queue
+  translation/              letters counted by writing system (derived), translations as
+                            versions (a model's, tied to its recorded run; the examiner's),
+                            the provider interface, the queue, the side-by-side file
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic
@@ -87,7 +90,10 @@ backend/forai/
 backend/tests/              pytest suite; fake_inference.py is a scripted fake endpoint
 frontend/src/               React UI (pages/, components/, api/, lib/, state/)
 samples/synthetic/          generator + generated fictional data
-scripts/                    launch, offline bundle, smoke test, toy-model builder, demo
+scripts/                    launch, offline bundle, smoke test, toy-model builder, demo,
+                            import measurement
+.github/                    the checks as they run on Windows and Linux on every push; the
+                            Windows install check (not part of the offline bundle)
 docs/                       design and user documentation
 ```
 
@@ -106,6 +112,8 @@ npm run build                   # output: frontend/dist (not committed)
 
 # whole application with synthetic data and a fake model
 backend/.venv/bin/python scripts/demo.py
+
+# on Windows the interpreter is .venv\Scripts\python.exe; the commands are otherwise the same
 
 # offline bundle (needs a Python that has pip - not the uv-created .venv - and a built UI)
 python3 scripts/build_offline_bundle.py --target windows --python-version 3.12
@@ -142,14 +150,25 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   of the reply against the record text before anything is stored. Derived results say
   how many records they rest on; anything the model produced is marked as such in the UI.
 * Bump `EXTRACTOR_VERSION` in `forai/entities/extract.py` when the patterns' output for
-  the same text would change, and `DERIVER_VERSION` in `forai/comms/derive.py` when the
-  conversations built from the same records and profile would change.
+  the same text would change, `DERIVER_VERSION` in `forai/comms/derive.py` when the
+  conversations built from the same records and profile would change, and
+  `DETECTOR_VERSION` in `forai/translation/detect.py` when the count of letters by
+  writing system for the same text would change.
 * What a field of a source *means* (sender, thread identifier) is never guessed and
   applied: it is the examiner's saved statement, and a suggestion is shown as one.
 * A model's rating only orders a list. No query may leave a record out because of a
   rating or because it has none; "not assessed" is never shown or counted as a rating;
   records with instruction-like text are listed first whatever a model said
   (`forai/triage/service.py`).
+* A translation is shown, listed and exported only beside its original. A writing system
+  is never reported as a language. A batch never asks a model about a record that has
+  any version of a translation, and no record is left out of the queue for its script
+  or for having no translation.
+* A file written for use outside the workbench (`forai/translation/service.py::export`)
+  escapes every value, contains no script and no external reference, and is served as a
+  download only; its hash goes into the audit log.
+* `forai.integrity` must not import, directly or through another module, anything that
+  imports `forai.jobs` (`tests/test_foundations.py` imports every module on its own).
 * Importer output must be deterministic; bump the importer's `version` when output for
   the same input would change. See `docs/IMPORTER_DEVELOPMENT.md`.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.
@@ -186,19 +205,46 @@ prompt without `forai/rag/guard.py::neutralise` (which breaks chat-template cont
 tokens - a record containing them took over a real model before that existed) and, for
 record text, the line marks added by `guard.fence`.
 
+## Windows is the platform
+
+The workbench will primarily be run on Windows; Linux is where it is developed. A change
+is not finished because it works on Linux.
+
+* `.github/workflows/tests.yml` runs on every push, on a hosted Windows machine: the
+  backend suite, the frontend checks, and `.github/scripts/windows-install-check.ps1`
+  (offline bundle, `install-offline.bat`, both start scripts, the second-copy refusal,
+  the demonstration). Read its result after pushing (`gh api
+  repos/<owner>/<repo>/actions/runs`) and fix what it finds before calling a change done.
+  Never skip or weaken a test to get it green on one platform.
+* What the first Windows runs taught, so that it is not learned twice:
+  a connection to a closed local port is not refused at once on Windows (it is retried
+  for about two seconds), so a short connect timeout expires first; a pipe holds a few
+  kilobytes, so a child process whose output nobody reads stops; in Windows PowerShell
+  5.1 the exit code of `native | Select-Object -First 1` cannot be relied on (the
+  installer took a working Python for a missing one).
+* Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
+  text file; no file kept open across a rename, delete or case export (Windows refuses
+  those while a handle or a memory map is open); read-only files need `force_rmtree`;
+  nothing that needs `fork`, POSIX signals or a symlink. The scripts users start are the
+  `.bat` files, which run the `.ps1` files under Windows PowerShell 5.1: do not use
+  PowerShell 7 syntax in `scripts/*.ps1`.
+* A script or message an examiner meets on Windows (installer, launch, refusal to start)
+  is part of the product: one plain sentence saying what to do, not a traceback.
+
 ## What has never been run
 
-No GPU and no Windows machine were available while this was built, and no model of the
-size intended for casework. A real Ollama server (0.40.25, Linux, CPU) was run with toy
-random-weight models and with one small real chat model and one small real embedding
-model: a first look at real behaviour, not an evaluation. `scripts/*.bat`, `scripts/*.ps1`
-and the Windows branch of `forai/instance.py` are unexecuted. Do not describe any of it as
-working until someone has run it; record the result in `docs/KNOWN_LIMITATIONS.md` when
-they do.
+No GPU and no Windows workstation were available while this was built, and no model of
+the size intended for casework. A real Ollama server (0.40.25, Linux, CPU) was run with
+toy random-weight models and with one small real chat model and one small real embedding
+model: a first look at real behaviour, not an evaluation. On Windows, everything above
+runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, no
+browser on Windows. Do not describe any of that as working until someone has run it;
+record the result in `docs/KNOWN_LIMITATIONS.md` when they do.
 
 ## Before finishing a change
 
-1. `pytest`, `ruff check`, `npm run typecheck`, `npm test`, `npm run build` all pass.
+1. `pytest`, `ruff check`, `npm run typecheck`, `npm test`, `npm run build` all pass, and
+   after the push the Windows jobs of `.github/workflows/tests.yml` pass too.
 2. New behaviour has tests, including a hostile-input case where input is evidence-derived.
 3. Documentation, changelog and limitations are updated.
 4. No real data, secrets, model names as defaults, or absolute machine paths were added.

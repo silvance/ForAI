@@ -124,7 +124,27 @@ def triage_reply(messages: list[dict[str, Any]]) -> str:
     return json.dumps({"records": records})
 
 
+def translation_reply(messages: list[dict[str, Any]]) -> str:
+    """Scripted stand-in for the translation task. It translates nothing: each text comes
+    back in capitals between square brackets, so that it is plainly not a translation,
+    with every digit kept - except in the third text of a request, where the digits are
+    left out, and the last text of a full request, which is left out altogether."""
+    found = _RECORD.findall(messages[-1]["content"])
+    out = []
+    for index, (_, label, inner) in enumerate(found):
+        body = "\n".join(line[2:] for line in inner.split("\n")[2:])
+        if len(found) >= 6 and index == len(found) - 1:
+            continue
+        text = f"[SCRIPTED, NOT A TRANSLATION] {body.upper()}"
+        if index == 2:
+            text = re.sub(r"\d", "", text)
+        out.append({"label": label, "translation": text, "source_language": "unknown"})
+    return json.dumps({"translations": out})
+
+
 def default_reply(messages: list[dict[str, Any]]) -> str:
+    if "translating step" in messages[0]["content"]:
+        return translation_reply(messages)
     if "prioritising step" in messages[0]["content"]:
         return triage_reply(messages)
     if "extraction step" in messages[0]["content"] and "names of people" in messages[0]["content"]:

@@ -92,7 +92,10 @@ def export_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get
 @router.get("/exports/{file_name}")
 def download_export(file_name: str, state: AppState = Depends(get_state)) -> FileResponse:
     path = state.store.export_path(file_name)
-    return FileResponse(path, media_type="application/zip", filename=file_name)
+    # Always a download, never a page of this application: the translation file holds
+    # evidence text, and is escaped, but it is not this application's markup.
+    media = "application/zip" if file_name.endswith(".zip") else "application/octet-stream"
+    return FileResponse(path, media_type=media, filename=file_name)
 
 
 @router.delete("/cases/{case_uuid}")

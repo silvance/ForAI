@@ -17,11 +17,14 @@ same browser from driving the API. Anyone who can log on to the workstation as t
 Windows user can open every case; rely on operating-system accounts and disk encryption
 for that.
 
-What has and has not been tried: the application, its tests and the offline bundle were
-run on Linux with synthetic data and a scripted fake inference server. It has **not**
-been run on Windows, and it has **not** been run against a real Ollama server or any
-other real inference server. Treat the Windows and Ollama sections below as written from
-documentation, to be confirmed on the target workstation.
+What has and has not been tried: the application, its tests, the offline bundle and the
+launch scripts run on Linux and on a hosted Windows Server 2025 machine, with synthetic
+data and a scripted fake inference server. A real Ollama server was run on Linux only
+(one version, CPU, toy models and one small real model; see
+`docs/KNOWN_LIMITATIONS.md`). It has **not** been run on a Windows 10/11 workstation,
+with Ollama on Windows, or with any other real inference server. Treat what the sections
+below say about Ollama on Windows as written from documentation, to be confirmed on the
+target workstation.
 
 ## Configuration file
 
