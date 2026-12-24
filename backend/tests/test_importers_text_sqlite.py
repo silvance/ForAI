@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -265,15 +266,25 @@ def test_sqlite_a_database_file_runs_nothing(tmp_path: Path) -> None:
     # ... within the limit on one value: 80 million characters from one are not produced.
     with pytest.raises(ImportError_, match="too big"):
         table(path, table="gen_big")
-    # A default naming a function outside the short list: the table is refused, with the reason.
-    with pytest.raises(ImportError_, match="does not let a database file use .*sqlite_version"):
-        table(path, table="odd_default")
+    # A default naming a function outside the short list is never computed when rows are
+    # read. Whether the table is refused all the same depends on the SQLite library: 3.55
+    # asks about the function and the table is refused, with the reason; 3.45 (which
+    # Python 3.12 brings on the hosted machines) does not ask, and the rows are read as
+    # stored. Neither runs it.
+    try:
+        assert [r.fields for r in table(path, table="odd_default")] == [{"a": "1", "b": "2"}]
+        assert sqlite3.sqlite_version_info < (3, 55)
+    except ImportError_ as refusal:
+        assert re.search("does not let a database file use .*sqlite_version", str(refusal))
     choices = SQLITE.preview(path, {"table": "plain"}).choices["table"]
     assert "plain_view" not in choices and "docs" not in choices and "secret" in choices
     assert [r.fields["s"] for r in table(path, table="secret")] == ["other table"]
 
     # A schema that uses what an untrusted schema may not: SQLite refuses the whole file.
-    for expression, reason in (("load_extension(a)", "unsafe use of load_extension"),
+    # (The reason is SQLite's own: for load_extension, 3.55 says "unsafe use", 3.45 says that
+    # a function which can answer differently each time may not stand in such a column.)
+    for expression, reason in (("load_extension(a)", "unsafe use of load_extension|non-deterministic "
+                                                     "functions prohibited in generated columns"),
                                ("(SELECT s FROM secret)", "subqueries prohibited")):
         with closing(sqlite3.connect(path)) as conn:
             conn.execute("PRAGMA writable_schema = ON")

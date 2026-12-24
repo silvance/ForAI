@@ -325,9 +325,10 @@ Not shown by any of this: anything listed in the table above.
   is in that mode, not whether rows are missing. Deleted rows and free pages are not
   looked at: this is not a recovery tool. Views and virtual tables are not read. A
   binary value is stored as its length and SHA-256 only. A table one of whose column
-  defaults names a function outside a short fixed list cannot be read at all, and a
-  database whose schema uses a function SQLite itself calls unsafe is refused whole;
-  both refusals say why. A table without row identifiers is read in the order of its
+  defaults names a function outside a short fixed list is refused or read as stored,
+  depending on the SQLite library that comes with Python (3.55 refuses it, 3.45 reads
+  it; the default is not computed in either case). A database whose schema uses a
+  function SQLite itself calls unsafe is refused whole. The refusals say why. A table without row identifiers is read in the order of its
   values, so a row's number is its place in that order, not something the file stores.
 * **XLSX.** Cells hold what the file stores, not what a spreadsheet program displays:
   numbers are not rounded to their format, a formula's value is whatever the program
