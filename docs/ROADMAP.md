@@ -36,8 +36,11 @@ and the installation procedure on Windows is only signed off in Phase 4.
 ## Phase 2 – Specialised workflows
 
 Status: items 1 to 6 are built (see `PHASE2_PLAN.md` for the order of work and
-`CHANGELOG.md` for what each contains). The end-of-phase review in `PHASE2_PLAN.md` is
-still to be done. Of item 3, the provider interface has one implementation, the
+`CHANGELOG.md` for what each contains), and the end-of-phase checks in `PHASE2_PLAN.md`
+were gone through on 2026-12-24: tests on Linux and on a hosted Windows machine, a case
+through export and import, a browser run-through, and three independent reviews whose
+findings were fixed or recorded. None of that involved a model of the intended size, a
+GPU or a Windows workstation. Of item 3, the provider interface has one implementation, the
 configured local model; no external translation tool has been connected or tested, and
 "language detection" is a count of letters by writing system (see
 `KNOWN_LIMITATIONS.md`).

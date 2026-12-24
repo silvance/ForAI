@@ -6,7 +6,7 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
-### Phase 2: specialised workflows (in progress)
+### Phase 2: specialised workflows
 
 #### Added
 
@@ -284,7 +284,10 @@ Found by a further independent review, of those fixes themselves:
   growth, from 19 to 72 ms, too little to notice.) An import now lets the log grow to
   `import_wal_mb` (start-up configuration, default 256 MiB) before it is moved, and
   moves it itself when it ends, so that the next request that writes does not have to.
-  `scripts/measure_import.py --compare-wal` runs an import both ways.
+  `scripts/measure_import.py --compare-wal` runs an import both ways. On the hosted
+  Windows machine: 120,000 records in 43 s (about 2,800 records a second, the same from
+  start to end) against 180 s (666 records a second) with SQLite's default; on the
+  hosted Linux machine 27 s against 31 s.
 * The review controls of an AI run are one shared component
   (`frontend/src/components/ReviewControls.tsx`), used by AI Analysis and Communications.
 * `forai/rag/citations.py::check_quotes` is public: the verbatim check of quotations

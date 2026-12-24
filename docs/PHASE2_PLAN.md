@@ -46,7 +46,8 @@ how to meet them.
 | 5 | Triage | `triage`, `api/triage`, Triage page | examiner-defined criteria, structured model output per record, review queue, overrides, nothing excluded |
 | 6 | Translation | `translation/`, `api/translation`, in the record view and a queue | script and language detection, provider interface, single and batch translation, corrections with history, bilingual export |
 
-Status: packages 1 to 6 are done; the gate below has not been passed yet. Package 6 added
+Status: packages 1 to 6 are done and the gate below was gone through on 2026-12-24 (what
+each check showed is recorded under it). Package 6 added
 decisions D-24 to D-26: a writing system is reported and a language is not guessed, a
 translation is a version beside the original, and the side-by-side export is an inert
 HTML file. Language identification beyond what a script settles, re-translation of a
@@ -94,3 +95,30 @@ As in Phase 1, plus:
 4. An independent review of implementation and security; significant findings fixed.
 5. `KNOWN_LIMITATIONS.md`, `CHANGELOG.md`, `USER_GUIDE.md`, `DATABASE_SCHEMA.md` and
    `THREAT_MODEL.md` describe what was built and what was not tested.
+
+### What the checks showed (2026-12-24)
+
+1. All of them pass on Linux, and on every push on a hosted Windows Server machine
+   (backend suite, frontend checks, offline bundle with installation and both start
+   scripts). The first Windows runs found defects that Linux had not shown; they are
+   listed in `CHANGELOG.md` and the lessons in `AGENTS.md`.
+2. `backend/tests/test_phase2_gate.py`: one case with notes, identifiers, suggested
+   names, an identity group, conversations with a summary, ratings and a decision, and
+   translations by a model and by the examiner is exported, deleted and imported;
+   verification passes before and after and counts the same records.
+3. Each of the six pages was gone through in a browser (Chromium on Linux, scripted)
+   against the demonstration data, and the Translation page again after the review
+   fixes. Not in a browser on Windows.
+4. Two independent reviews (implementation; security) with demonstrations against the
+   application: no critical or high finding in the security review, fourteen and nine
+   findings in all; and a third review of the fixes themselves, which found fourteen
+   more, five of them worth fixing before the gate. All were fixed or, where a fix would
+   have been an untested change to a prompt or is a matter of scale, recorded in
+   `KNOWN_LIMITATIONS.md`. The list is in `CHANGELOG.md` ("Found by two independent
+   reviews", "Found by a further independent review").
+5. Done with each package and again with the fixes.
+
+What the gate does **not** show is unchanged: no model of the intended size, no GPU, no
+Windows 10/11 workstation, no Ollama on Windows, no browser on Windows, no case of
+millions of records. `KNOWN_LIMITATIONS.md` says for each workflow what was tried with
+a real model at all (one small model, on Linux, on a CPU).

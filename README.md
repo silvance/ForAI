@@ -52,7 +52,8 @@ not make findings.
   the configuration file allows a private network; models served from a remote host are
   refused; no CDN, telemetry or external service is used.
 
-Phase 2 is under way. Built so far: the examiner's notes, bookmarks and findings
+Phase 2 (specialised workflows) is built, and its end-of-phase checks are recorded in
+[docs/PHASE2_PLAN.md](docs/PHASE2_PLAN.md): the examiner's notes, bookmarks and findings
 (append-only versions, quotations checked against the record); a timeline of every
 mapped timestamp value across sources, with what could not be placed listed rather than
 positioned; entities - identifiers found in record text by fixed patterns, names
