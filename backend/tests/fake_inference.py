@@ -192,6 +192,28 @@ def contradictions_reply(messages: list[dict[str, Any]]) -> str:
     return json.dumps({"items": items})
 
 
+def only_required(reply: str, schema: dict[str, Any]) -> str:
+    """The reply without every field that the requested structure does not require.
+    Observed with Ollama 0.40.25 and qwen3:1.7b: given a structure in which the two
+    quotations of a pair were optional, the model wrote five pairs and no quotation."""
+    definitions = schema.get("$defs", {})
+
+    def cut(value: Any, part: dict[str, Any]) -> Any:
+        if "$ref" in part:
+            part = definitions.get(part["$ref"].rsplit("/", 1)[-1], {})
+        if isinstance(value, dict):
+            return {key: cut(inner, part.get("properties", {}).get(key, {}))
+                    for key, inner in value.items() if key in part.get("required", [])}
+        if isinstance(value, list):
+            return [cut(inner, part.get("items", {})) for inner in value]
+        return value
+
+    try:
+        return json.dumps(cut(json.loads(reply), schema))
+    except ValueError:
+        return reply
+
+
 def default_reply(messages: list[dict[str, Any]]) -> str:
     if "document-reading step" in messages[0]["content"]:
         return document_summary_reply(messages)
@@ -258,6 +280,7 @@ class FakeInference:
         self.context_tokens: int | None = None  # chat: prompts above this many "tokens"
         self.embed_max_chars: int | None = None  # embeddings: inputs above this many characters
         self.honours_truncate = True  # an older server ignores the setting and shortens
+        self.writes_only_what_is_required = False  # see only_required
         self.chat_capabilities: list[str] | None = ["completion", "thinking"]  # None: not reported
         self.model_context_length = 8192  # what the models say they were built with
         # A reply longer than the request's "num_predict" ends there, with done_reason
@@ -420,6 +443,8 @@ class FakeInference:
                 and not body.get("stream", True):
             return JSONResponse({"model": model, "done": True, **stats, "done_reason": "length",
                                  "message": {"role": "assistant", "content": reply[:limit * 4]}})
+        if self.writes_only_what_is_required and isinstance(body.get("format"), dict):
+            reply = only_required(reply, body["format"])
         if body.get("format") is not None and not body.get("stream", True):
             return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply},
                                  "done": True, **stats})

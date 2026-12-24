@@ -470,3 +470,21 @@ def _results_with(conn, analysis, retrieval: str, validation: str) -> dict:
             return self.conn.execute(sql, params)
 
     return analysis.results(Shown(conn), analysis.ResultsRequest())
+
+
+def test_the_structure_asked_for_requires_every_field_so_that_none_is_left_out(env, fake, case: dict) -> None:
+    """A real model wrote exactly what the structure required: with the quotations optional
+    it listed pairs without one. The stand-in does the same here."""
+    fake.writes_only_what_is_required = True
+    analyse(env, case["uuid"], "contradictions",
+            [{"dataset_id": case["note"]}, {"dataset_id": case["audit"]}])
+    analyse(env, case["uuid"], "summary", [{"dataset_id": case["note"]}])
+    pairs, summary = (request["format"] for request in chats(fake))
+    assert pairs["$defs"]["Pair"]["required"] == [
+        "first_label", "first_quote", "second_label", "second_quote", "about"]
+    assert summary["$defs"]["Statement"]["required"] == ["text", "labels"]
+    made = {item["kind"]: item for item in results(env, case["uuid"])["items"]}
+    first = made["document_contradictions"]["items"][0]
+    assert first["status"] == "quotes_found" and first["about"]
+    assert (first["first"]["quote_status"], first["second"]["quote_status"]) == ("found", "found")
+    assert "referenced" in [s["status"] for s in made["document_summary"]["statements"]]

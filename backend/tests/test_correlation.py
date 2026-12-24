@@ -115,12 +115,18 @@ def test_identifiers_in_more_than_one_item_and_what_the_comparison_leaves_out(en
     assert one["items"] == [] and "there is nothing to compare across evidence items" in one["statement"]
     # A withdrawn dataset is out of the comparison like out of everything else.
     datasets = {d["name"]: d["id"] for d in env.ok(env.client.get(f"/api/cases/{case}/datasets"))["datasets"]}
+    in_laptop = record(env, case, "C1")
     env.ok(env.client.post(f"/api/cases/{case}/datasets/{datasets['laptop.csv']}/withdraw",
                            json={"withdrawn": True, "reason": "wrong device"}))
     after = shared(env, case, kinds=["email"])
     assert [(i["value"], i["units"], i["in_every_unit"]) for i in after["items"]] == [
         ("common@example.org", 2, False), ("shared@example.org", 2, False)]
     assert shared(env, case, kinds=["email"], scope={"include_withdrawn": True})["items"][0]["units"] == 3
+    # A comparison started from a record of the withdrawn dataset says that it is one.
+    said = "itself belongs to a withdrawn dataset"
+    assert said in near(env, case, in_laptop)["statement"]
+    assert said in near(env, case, in_laptop, across="dataset")["statement"]
+    assert said not in near(env, case, record(env, case, "A1"))["statement"]
 
 
 def test_values_of_other_items_near_in_time_nearest_first_with_what_is_uncertain(env, case: str) -> None:

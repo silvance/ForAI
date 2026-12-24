@@ -122,6 +122,13 @@ Schema 9 (migration `0009_translation.sql`) added `translations` with its view, 
 two derived tables for writing systems. A model's translation exists twice on purpose:
 as the row an examiner reads, and by hash in the run that produced it.
 
+The content of a report (`reports.content_json`) has a format number. Format 2 is what
+is written now; format 1 reports stay as stored and are still shown and written, saying
+what they do not hold (the records behind a model answer's labels, the checks of that
+answer, what verification left unchecked, the number of notes in the case). The strict
+structure of both is in `forai/reports/shape.py`. `created_at` of a format 2 report is
+the time the report itself names.
+
 Schema 10 (migration `0010_reports.sql`) added `reports`. The files of a report are not
 in the database: they are written from `content_json` on request.
 

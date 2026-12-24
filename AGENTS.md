@@ -82,7 +82,9 @@ backend/forai/
   correlation.py            across evidence items or datasets: identifiers in more than one,
                             values near a record's in time (computed on request, never stored)
   reports/                  a report as a stored record (records.py), its assembling from
-                            the case (build.py), its files and the page's layout (render.py)
+                            the case (build.py), its strict structure and the reader for
+                            the earlier format (shape.py), its files and the page's layout
+                            (render.py)
   documents/                what a model wrote about the records of datasets read in the
                             order of the file: a summary of one, a list of what it reads
                             as contradicting in several (recorded runs, nothing stored
@@ -214,11 +216,19 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   `build.py` writes is refused, not guessed at. The server writes no finding: only the
   examiner's confirmed findings appear as findings, a draft only on request and under
   that name, a model's text only for a run the examiner confirmed and marked as a
-  model's. A change to what `build.assemble` produces needs a new `CONTENT_FORMAT` and a
-  reader for the old one, because stored reports stay.
+  model's. A change to what `build.assemble` produces needs a new `CONTENT_FORMAT`, the
+  same change in `reports/shape.py` (which refuses whatever `build.py` does not write)
+  and a reader for the old one, because stored reports stay. A stored report's content
+  is reached only through `records.opened` (hash, then structure); nothing is completed
+  with a default, because a default would be a statement nobody made. A report gives a
+  UTC time only for a value whose zone the source or the examiner gave
+  (`shape.PLACED`), and says what was chosen when it holds a part of what the case has.
 * A file meant to be read by people (`reports/render.py`: HTML, DOCX, the page) writes
-  out control characters and direction overrides through `render.visible`; files meant
-  for programs (CSV, JSON) hold values as stored.
+  out control characters, every Bidi_Control character and the tag characters through
+  `render.visible`; files meant for programs (CSV, JSON) hold values as stored - but a
+  CSV value is guarded against becoming a formula cell under comma, semicolon and tab
+  alike (the test reads the file with each). An archive written for use outside takes
+  nothing from the machine or the clock (fixed member records, stored uncompressed).
 * The DOCX writer spells out the Office Open XML namespace names. They are identifiers;
   `tests/test_offline_guarantees.py` allows exactly those and no other address.
 * Every file written to the exports folder is named from `forai.cases.export_label`;

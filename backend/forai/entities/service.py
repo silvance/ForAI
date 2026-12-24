@@ -7,6 +7,7 @@ and every result can say how many records in scope have not been.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any, Literal
 
@@ -180,15 +181,27 @@ def coverage(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
             "names_statement": names}
 
 
-def _mention_filter(query: EntityQuery) -> tuple[str, list[Any]]:
+def holding(conn: sqlite3.Connection, text: str, kinds: list[str]) -> str:
+    """The numbers of the identifiers that hold ``text``, letter case ignored, as a JSON list.
+
+    Compared here because SQLite's own ``lower`` knows the letters A to Z only. Python's case
+    folding is the same on every machine, and maps character by character, so that a part
+    of a value is still a part of it afterwards. One pass over the identifiers."""
+    marks = f" WHERE kind IN ({','.join('?' * len(kinds))})" if kinds else ""
+    wanted = text.casefold()
+    return json.dumps([row[0] for row in conn.execute(f"SELECT id, value FROM entities{marks}", kinds)
+                       if wanted in row[1].casefold()])
+
+
+def _mention_filter(conn: sqlite3.Connection, query: EntityQuery) -> tuple[str, list[Any]]:
     cond, params = where(query.scope)
     parts = [cond]
     if query.kinds:
         parts.append(f"e.kind IN ({','.join('?' * len(query.kinds))})")
         params.extend(query.kinds)
     if query.text.strip():
-        parts.append("instr(lower(e.value), lower(?)) > 0")
-        params.append(query.text.strip())
+        parts.append("e.id IN (SELECT value FROM json_each(?))")
+        params.append(holding(conn, query.text.strip(), query.kinds))
     if query.source != "any":
         parts.append("m.source = ?")
         params.append(query.source)
@@ -208,7 +221,7 @@ def _groups_of(conn: sqlite3.Connection) -> dict[tuple[str, str], list[dict[str,
 
 def query(conn: sqlite3.Connection, request: EntityQuery) -> dict[str, Any]:
     """Identifiers with the number of records in scope that mention them."""
-    cond, params = _mention_filter(request)
+    cond, params = _mention_filter(conn, request)
     joined = ("FROM entity_mentions m JOIN entities e ON e.id = m.entity_id"
               " JOIN artifacts a ON a.id = m.artifact_id")
     order = {"records": "records DESC, e.kind, e.value", "value": "e.value, e.kind",

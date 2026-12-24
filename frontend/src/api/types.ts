@@ -1291,6 +1291,12 @@ export interface ReportMeta {
   created_by_id: string;
 }
 
+/** The newest stored reports, and how many the case holds. */
+export interface ReportList {
+  reports: ReportMeta[];
+  total: number;
+}
+
 export interface ReportOutline {
   findings: number;
   drafts: number;
@@ -1368,6 +1374,8 @@ export interface SharedIdentifier {
   /** In how many items (or datasets) with records in scope. */
   units: number;
   records: number;
+  /** Of those records, how many are flagged as copies of another one of them. */
+  duplicates: number;
   in_every_unit: boolean;
   found_in: { id: number; name: string; records: number; first_utc: string | null; last_utc: string | null }[];
   groups: EntityGroupRef[];
@@ -1380,6 +1388,11 @@ export interface SharedIdentifiers {
   across: Across;
   units: { id: number; name: string; records_in_scope: number }[];
   records_left_out: number;
+  /** Every filter that was applied, in words; the statement names them too. */
+  filters: string[];
+  /** Of all identifiers (not of the page): with copies among their records, with nothing but copies. */
+  with_duplicates: number;
+  only_duplicates: number;
   statement: string;
   coverage: EntityCoverage;
 }
@@ -1398,6 +1411,8 @@ export interface NearValue {
 export interface NearItem extends ArtifactSummary {
   event: NearValue & { utc: string; seconds_from_anchor: number };
   unit: { id: number; name: string };
+  /** The same stored content as the record asked about, whichever of the two carries the flag. */
+  copy_of_record: boolean;
 }
 
 export interface NearInTimeResult {
@@ -1410,7 +1425,12 @@ export interface NearInTimeResult {
   by_unit: { id: number; name: string; values: number }[];
   same_unit: number;
   possible_outside: number;
+  /** Of those, how many only because the time compared with is itself uncertain. */
+  possible_by_anchor: number;
   uncertain_listed: number;
+  /** Records in the window that are copies of another one there or of the record asked about. */
+  duplicate_records: number;
+  duplicates_of_record: number;
   statement: string;
 }
 

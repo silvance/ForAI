@@ -1763,6 +1763,10 @@ button.ent-group {
   margin: 0;
   padding: 0;
 }
+.report-list-cut {
+  margin: 0;
+  padding: 8px 12px;
+}
 .report-list-item {
   display: flex;
   flex-direction: column;

@@ -40,6 +40,7 @@ const shared: SharedList = {
       inferred: false,
       units: 3,
       records: 4,
+      duplicates: 2,
       in_every_unit: true,
       found_in: [
         { id: 1, name: "EV-1", records: 2, first_utc: "2025-03-14T10:00:00.000000Z", last_utc: "2025-03-14T10:00:00.000000Z" },
@@ -56,6 +57,7 @@ const shared: SharedList = {
       inferred: true,
       units: 2,
       records: 2,
+      duplicates: 0,
       in_every_unit: false,
       found_in: [],
       groups: [{ item_uuid: "g1", name: "Mara", category: "person" }],
@@ -70,6 +72,9 @@ const shared: SharedList = {
     { id: 3, name: "EV-3", records_in_scope: 1 },
   ],
   records_left_out: 2,
+  filters: [],
+  with_duplicates: 1,
+  only_duplicates: 0,
   statement: "Compared across the 3 evidence items that have records in scope: 2 identifier(s) stand in records of at least 2 of them. 2 record(s) in scope belong to no evidence item and are left out of this comparison; compare by dataset to include them.",
   coverage,
 };
@@ -107,13 +112,17 @@ const near: NearInTimeResult = {
       preview: '<script>alert(1)</script> shared text',
       event: { source_field: "when", role: "primary", original: "x", utc: "2025-03-14T10:02:05.000000Z", status: "unknown_tz", tz: null, precision: "second", uncertainty: "no time zone in the source: placed as if UTC", seconds_from_anchor: 125 },
       unit: { id: 3, name: "EV-3" },
+      copy_of_record: false,
     },
   ],
   total: 1,
   by_unit: [{ id: 3, name: "EV-3", values: 1 }],
   same_unit: 1,
   possible_outside: 2,
+  possible_by_anchor: 0,
   uncertain_listed: 1,
+  duplicate_records: 0,
+  duplicates_of_record: 0,
   statement: 'Within 5 minutes of 2025-03-14T10:00:00.000000Z (the value of "when" of ART-1): 1 timestamp value(s) in records of 1 other evidence item. Values close in time are not thereby connected.',
 };
 
@@ -162,7 +171,9 @@ describe("SharedIdentifiers", () => {
     expect(within(row).getByText("3 of 3")).toBeInTheDocument();
     expect(within(row).getByText("all")).toHaveAttribute("title", expect.stringContaining("says little"));
     expect(within(row).getByText("EV-2").closest(".shared-unit")).toHaveAttribute("title", "no record with a placed time");
+    expect(within(row).getByText("2 copies")).toHaveAttribute("title", expect.stringContaining("one record imported more than once"));
     const suggested = screen.getByRole("button", { name: "Mara Voss" }).closest("tr") as HTMLElement;
+    expect(within(suggested).queryByText(/cop(y|ies)$/)).toBeNull();
     expect(suggested).toHaveClass("selected");
     expect(within(suggested).getByText("Model-suggested")).toHaveClass("badge", "ai");
     expect(within(suggested).getByText("2 of 3")).toBeInTheDocument();
@@ -187,6 +198,15 @@ describe("SharedIdentifiers", () => {
     await user.selectOptions(screen.getByLabelText("Compare across"), "dataset");
     expect(await screen.findByText("No identifier stands in 3 or more of the datasets")).toBeInTheDocument();
     expect(calls[calls.length - 1].body).toMatchObject({ across: "dataset", min_units: 3, sort: "rarest" });
+  });
+
+  it("does not say that nothing is shared when filters were set, and shows their text as text", async () => {
+    const statement = `Compared across the 3 evidence items that have records in scope, under these filters - holding the text "${HOSTILE}" (letter case ignored): 0 identifier(s) that pass them stand in records of at least 2 of these evidence items.`;
+    install(() => json(200, { ...shared, items: [], total: 0, filters: [`holding the text "${HOSTILE}" (letter case ignored)`], statement }));
+    const { container } = render(<SharedIdentifiers caseUuid="c1" scope={{} as any} kinds={[]} text={HOSTILE} source="any" selectedId={null} onOpen={() => undefined} />);
+    expect((await screen.findByTestId("shared-statement")).textContent).toBe(statement);
+    expect(screen.getByText("No identifier that passes the filters stands in 2 or more of the evidence items")).toBeInTheDocument();
+    expect(container.querySelector("img")).toBeNull();
   });
 });
 
@@ -219,6 +239,21 @@ describe("NearInTime", () => {
     await waitFor(() => expect(calls[calls.length - 1].body.source_field).toBe("modified"));
     await user.selectOptions(within(region).getByLabelText("Distance"), "3600");
     await waitFor(() => expect(calls[calls.length - 1].body).toMatchObject({ window_seconds: 3600, source_field: "modified" }));
+  });
+
+  it("marks a value whose record is a copy of this one or a duplicate of another", async () => {
+    const [item] = near.items;
+    const items = [
+      { ...item, copy_of_record: true },
+      { ...item, id: 13, ref: "ART-13", copy_of_record: true, duplicate_of: 1 },
+      { ...item, id: 14, ref: "ART-14", duplicate_of: 9 },
+      { ...item, id: 15, ref: "ART-15" },
+    ];
+    install(() => json(200, { ...near, items }));
+    render(<NearInTime caseUuid="c1" artifactId={1} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Look" }));
+    const listed = await screen.findAllByRole("listitem");
+    expect(listed.map((li) => within(li).queryByText(/^(Copy of this record|Duplicate of ART-\d+)$/)?.textContent ?? null)).toEqual(["Copy of this record", "Copy of this record", "Duplicate of ART-9", null]);
   });
 
   it("says what the server says when nothing can be near, and forgets the answer for another record", async () => {

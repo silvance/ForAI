@@ -36,7 +36,8 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
     result carries a warning that names it. Nothing of a withdrawn dataset is given; a
     dataset withdrawn while the model was asked is said on the result.
   * Run so far with the scripted stand-in for a model only: the wording of the two
-    tasks has not been tried with a real model.
+    tasks had not been tried with a real model when this was written; see the entry
+    "Documents: what a real model did with the two tasks" below.
 
 * **Pictures.**
   * `image_files` (standard library) - a picture file or a ZIP archive of pictures: PNG,
@@ -424,6 +425,109 @@ Not fixed, and listed in `docs/KNOWN_LIMITATIONS.md`: a message over 64 MiB stil
 mailbox; a legitimate SQLite row near the limit costs two and a half times its size; a
 workbook's small parts may each be 64 MiB and slow to read; HTML dense in markup reads
 at about half a megabyte a second.
+
+#### Fixed after an independent review of reports and the comparisons across evidence
+
+A reviewer that had not written the code ran what it claimed against reports and the
+comparisons across evidence: 3 findings rated high, 9 medium and 12 low, each with a
+script, and 50 of 64 one-line changes to the code that the tests of the two features
+did not notice. (A first reviewer stopped after ten minutes at a usage limit; its
+scripts were read and run again by the second.)
+
+* **Reports - what a report said that was not so.**
+  * *A time with no known zone was printed as a UTC time*, counted as the earliest or
+    latest time of the case, and filled the CSV's UTC column - in a report that also
+    said no time had been made up. A UTC time is now given only where the source or the
+    examiner gave the zone; any other value is given as written, with its state.
+  * *The files of a changed report carried the original hash.* A report's content is now
+    reached through one function that compares it with its hash first: a changed report
+    is neither shown nor written, and nothing is logged as exported.
+  * *A report made from chosen findings, or from notes with one tag, did not say that
+    others exist.* Every format now says how many of the case's confirmed findings it
+    holds and which tag its notes were limited to.
+  * *Notes beyond the first 2,000 were left out silently* (the limit came before the tag
+    filter). The filter comes first; more than 500 matching notes are refused with their
+    number instead of cut. A tag in the request is normalised as stored tags are.
+  * *The verification result was understated*: the list of problems stops at twenty and
+    the report gave twenty as the count ("at least 20" now), and what verification had
+    not checked was missing beside "passed".
+  * *A confirmed model answer stood without the examiner's caveat*: it now comes with
+    the review note, the record behind each label, and what the checks of that run found
+    (labels never issued, quotations not found).
+  * *A finding that quotes from a run that is not confirmed* stood beside the sentence
+    that the run's text is not repeated. The report now says that only the examiner's
+    quotation is repeated.
+  * *A stored report of another shape was completed with invented statements*
+    (`{"format": 1}` alone gave "No model was asked anything in this case"). The
+    structure is now checked strictly (`reports/shape.py`), before storing and before
+    anything is shown or written, for every format, JSON included.
+* **Reports - the files.**
+  * *Characters that reorder text stayed raw* although the file said they were written
+    out: U+061C, U+200E and U+200F (a stored "100-200" was displayed as "200-100"). All
+    Bidi_Control characters and the tag characters are now written out; zero-width
+    characters and soft hyphens, which some scripts need, are left and the file says so.
+  * *CSV formula protection failed where the list separator is a semicolon*: a record
+    title holding `;=HYPERLINK(…)` became a formula cell in LibreOffice read with ";".
+    Values are now guarded for comma, semicolon and tab alike, and a leading line feed
+    too; the test reads the file with each separator.
+  * *The DOCX bytes depended on the platform* (the archive recorded the system that
+    made it). Member records are fixed and members stored uncompressed; tables have
+    their grid (`w:tblGrid`).
+  * The CSV marks a reference to a withdrawn dataset; a dataset name with line breaks
+    cannot start a paragraph under "Stated by the workbench"; the list of reports says
+    how many exist; verification compares the title, author and time beside a report
+    with the report; a very long export name is a 404, not a 500; the tooltip on a
+    model-assisted draft no longer says "approved by the examiner".
+  * **Content format 2.** Reports stored before stay as they are and are still shown
+    and written, with the corrections above where the stored data allows, saying what
+    they do not hold.
+  * Tests: all 47 of the reviewer's changes to the report code are noticed now (13
+    before), and of 45 further changes to the new code 41 at once and the other four
+    after the tests were strengthened (those four were run again, not the whole set).
+    Worst accepted report, measured: `docs/KNOWN_LIMITATIONS.md`.
+
+* **Comparisons across evidence.**
+  * *Values that could lie inside the distance were under-counted* (by hand 6, counted
+    4). A date without a time and without a zone now gets both spans together, as on the
+    timeline; a value given only to the minute is counted, since a distance can be one
+    minute; and when the time compared with is itself uncertain, the values within reach
+    because of that are counted (`possible_by_anchor`) instead of none, and the sentence
+    says that a listed value may in fact lie outside the distance.
+  * *The sentence of the shared-identifiers list did not name its filters*: with a
+    filter set it read as "0 identifier(s) stand in records of at least 2" of the items,
+    about the whole case. It now names kinds, text, source and every restriction of the
+    scope, and says that it speaks of those only. The sentence of the near-in-time list
+    names the scope the same way.
+  * *A record timed at the first or last date of the calendar* (what some programs
+    write for "no time") was refused as "a number in the request is out of range". The
+    window is now cut at 0001-01-01 or 9999-12-31 and the sentence says so.
+  * *The text filter ignored letter case for A to Z only* ("MÜLLER" did not find
+    "müller"). It is now one pass with Python's case folding, the same on every machine
+    - in the plain list of identifiers as well, so that the two tabs do not differ.
+  * *Records flagged as duplicates of each other were not said*: two records sharing an
+    identifier, or near in time, may be one record imported twice. Both results now
+    count such records and say so; the page marks them; none is left out.
+  * Tests: every expected number worked out by hand; each of the reviewer's 17 unnoticed
+    changes is now noticed, and of 29 further changes to the new code 28 (the other
+    gives the same result). Cost, 2 × 5,000 → 2 × 20,000 records: the list of shared
+    identifiers 0.09 → 0.35 s, a one-day window 0.03 → 0.07 s.
+
+#### Documents: what a real model did with the two tasks
+
+* A small real model (`qwen3:1.7b`, Ollama 0.40.25, CPU) was asked both questions
+  through the application. Asked for pairs with their quotations, **it wrote pairs and
+  no quotation**: the reply structure let the quotations be left out, and a model held
+  to a structure writes what the structure requires. The structure asked for now
+  requires every field of a statement and of a pair (both tasks are version 2); the
+  reader still takes a reply without them and shows it as one without a quotation. The
+  scripted stand-in learned the behaviour (`writes_only_what_is_required`), and a test
+  fails when a field is optional again.
+* With that, the same model quoted. What it listed, and that it copied a document
+  instead of summarising it, is in `docs/KNOWN_LIMITATIONS.md`: a first look with a
+  model far smaller than the one meant for casework, not a measurement.
+* Not changed: the other tasks' reply structures (the reason and quotation of a triage
+  rating, the topics of a conversation summary) have optional fields in the same way.
+  They were not asked again with a real model here.
 
 #### Changed
 

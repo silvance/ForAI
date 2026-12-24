@@ -7,6 +7,9 @@ import csv
 import hashlib
 import io
 import json
+import sys
+import time
+import uuid
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -15,6 +18,8 @@ import pytest
 from test_annotations import create, revise
 from test_hardening import export_bytes, forced, import_, rebuild
 from test_integrity import raw, verify, without_triggers
+
+from forai.util import canonical_json
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 HOSTILE_TITLE = '=HYPERLINK("http://example.invalid","x") <script>alert(1)</script>'
@@ -49,6 +54,42 @@ def file_of(env, case: str, report: dict, kind: str, expect: int = 201) -> tuple
     assert response.status_code == 200
     assert "attachment" in response.headers["content-disposition"]
     return written, response.content
+
+
+def plant(env, case: str, content: dict | str) -> dict:
+    """Put a report into the database that this software did not write, with the hash of what
+    it holds: what a case that was imported can hold."""
+    stored = content if isinstance(content, str) else canonical_json(content)
+    report = {"report_uuid": str(uuid.uuid4()),
+              "content_sha256": hashlib.sha256(stored.encode("utf-8")).hexdigest()}
+    conn = raw(env, case)
+    conn.execute("INSERT INTO reports (report_uuid, title, options_json, content_json, content_sha256,"
+                 " created_at, created_by_name, created_by_id) VALUES (?,'planted','{}',?,?,"
+                 " '2025-01-01T00:00:00.000000Z','a','b')",
+                 (report["report_uuid"], stored, report["content_sha256"]))
+    conn.close()
+    return report
+
+
+def refused(env, case: str, report: dict, status: int, code: str) -> None:
+    """Refused in the same words by the page and by every file, with nothing left behind."""
+    before = sorted(path.name for path in env.config.exports_dir.iterdir())
+    head = verify(env, case)["head_seq"]
+    url = f"/api/cases/{case}/reports/{report['report_uuid']}"
+    said = env.ok(env.client.get(url), status)["error"]
+    assert said["code"] == code
+    for kind in ("html", "docx", "csv", "json"):
+        assert file_of(env, case, report, kind, status)[0]["error"] == said, kind
+    assert sorted(path.name for path in env.config.exports_dir.iterdir()) == before
+    assert verify(env, case)["head_seq"] == head          # nothing was logged as exported
+
+
+def lines_of(docx: bytes) -> list[str]:
+    """The paragraphs of a DOCX file, a line break in one as a line break."""
+    with zipfile.ZipFile(io.BytesIO(docx)) as archive:
+        document = ElementTree.fromstring(archive.read("word/document.xml"))
+    return ["".join("\n" if node.tag == f"{W}br" else node.text or "" for node in paragraph.iter()
+                    if node.tag in (f"{W}br", f"{W}t")) for paragraph in document.iter(f"{W}p")]
 
 
 def text_of(env, case: str, report: dict) -> str:
@@ -90,11 +131,20 @@ def test_a_report_holds_confirmed_findings_and_drafts_only_when_asked_and_apart(
     assert (full["outline"]["findings"], full["outline"]["drafts"], full["outline"]["notes"]) == (1, 1, 1)
     sections = json.loads(text_of(env, case, full["report"]))
     by_heading = {section["heading"]: section["blocks"] for section in sections}
-    assert [b["title"] for b in by_heading["5. Reviewed findings"]] == ["Gate code was shared"]
-    drafts = [b for b in by_heading["Drafts - not approved"] if b["type"] == "item"]
+    said, *shown = by_heading["5. Reviewed findings"]
+    assert said["text"] == "All 1 confirmed finding(s) in the case. All 1 draft(s) in the case."
+    assert [b["title"] for b in shown] == ["Gate code was shared"]
+    said, *drafts = by_heading["Drafts - not approved"]
+    assert said["text"] == ("What follows was written but not confirmed by the examiner. It is not a "
+                            "finding.")
     assert [(b["title"], b["draft"], b["label"]) for b in drafts] == [
         ("Unfinished thought", True, "DRAFT - not approved, not a finding")]
-    assert [b["body"] for b in by_heading["6. Examiner notes"]] == ["Ask about the van."]
+    said, *notes = by_heading["6. Examiner notes"]
+    assert said["text"] == '1 of the 2 note(s) in the case: only those with the tag "TODO".'
+    assert [b["body"] for b in notes] == ["Ask about the van."]
+    assert by_heading["3. Examination scope"][-1]["text"] == (
+        "The workbench does not record which records the examiner read. This section says what the case "
+        "holds, not what was looked at.")
     assert "Internal only." not in json.dumps(sections)
 
     # The ten parts of the requirement, by name.
@@ -128,9 +178,11 @@ def test_model_text_is_repeated_only_when_confirmed_and_always_marked(env, case:
     assert made["outline"]["remarks"] == [
         "1 confirmed finding(s) were drafted from a model's answer and are marked as AI-assisted.",
         "1 reference(s) lead to a model run that is not confirmed; the report names the run and its "
-        "review status and does not repeat its text."]
+        "review status and does not add its answer. 1 of them quote from that answer, as the examiner "
+        "chose; the quotation is marked as a model's."]
     shown = text_of(env, case, made["report"])
-    assert "on Tuesday" not in shown and "not repeated here: the run is not reviewed" in shown
+    assert "on Tuesday" not in shown and "not repeated here" not in shown
+    assert "only what the examiner quoted above is repeated here: the run is not reviewed" in shown
     # The examiner's own quotation from the answer is the examiner's choice, and is marked.
     assert "Quoted from the model's answer (AI-GENERATED)" in shown
     _, page = file_of(env, case, made["report"], "html")
@@ -144,14 +196,20 @@ def test_model_text_is_repeated_only_when_confirmed_and_always_marked(env, case:
     later = make(env, case)
     shown = text_of(env, case, later["report"])
     assert "The gate code was sent on Tuesday [S1]." in shown
-    assert "The model's answer (AI-GENERATED, confirmed by the examiner)" in shown
+    assert ("The model's answer (AI-GENERATED, confirmed by the examiner; read it with the examiner's note "
+            "above)") in shown and "checked against ART-3" in shown
     assert len(later["outline"]["remarks"]) == 1
     models = [s for s in json.loads(shown) if s["heading"] == "7. Model and software information"][0]
     assert models["blocks"][0]["rows"][0][0] == "fake-chat:latest"
     _, table = file_of(env, case, later["report"], "csv")
     rows = list(csv.DictReader(io.StringIO(table.decode("utf-8-sig"))))
-    assert [(r["origin"], r["reference_kind"], r["review_status"]) for r in rows] == [
-        ("AI-assisted", "model run (AI-GENERATED)", "confirmed"), ("AI-assisted", "record", "")]
+    assert [(r["origin"], r["reference_kind"], r["review_status"], r["review_note"]) for r in rows] == [
+        ("workbench", "", "", ""),
+        ("AI-assisted", "model run (AI-GENERATED)", "confirmed", "checked against ART-3"),
+        ("AI-assisted", "record", "", "")]
+    _, docx = file_of(env, case, later["report"], "docx")
+    assert ("Finding (confirmed by the examiner) - AI-ASSISTED: drafted from a model's answer"
+            in lines_of(docx))
 
 
 def test_hostile_text_stays_text_in_every_file(env, case: str) -> None:
@@ -167,16 +225,19 @@ def test_hostile_text_stays_text_in_every_file(env, case: str) -> None:
         assert raw_markup not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html and "&lt;b&gt;Report&lt;/b&gt; &amp; more" in html
     assert "http://" not in html.replace("http://example.invalid", "") and "https://" not in html
-    assert "default-src 'none'" in html
+    assert ("default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'\">") in html
     # What cannot be seen but changes what is read is written out, here and on the page.
     assert "[U+000B][U+001F] [U+202E]gnp.exe" in html and "\u202e" not in html
-    assert "[U+000B][U+001F] [U+202E]gnp.exe" in json.loads(text_of(env, case, made))[4]["blocks"][0]["body"]
+    assert "[U+000B][U+001F] [U+202E]gnp.exe" in json.loads(text_of(env, case, made))[4]["blocks"][1]["body"]
 
     _, table = file_of(env, case, made, "csv")
     rows = list(csv.DictReader(io.StringIO(table.decode("utf-8-sig"), newline="")))
-    assert [r["section"] for r in rows] == ["finding", "note"]
+    assert [r["section"] for r in rows] == ["report", "finding", "note"]
+    said = rows.pop(0)
+    assert said["statement"] == "All 1 confirmed finding(s) in the case. All 1 note(s) in the case."
     assert rows[0]["title"] == "'" + HOSTILE_TITLE and rows[0]["tags"] == "'@SUM(1)"
-    assert rows[0]["statement"] == HOSTILE_BODY          # begins with "<": as it is, line break and all
+    # As it is, but for the piece after the line break, which a spreadsheet could take for a cell.
+    assert rows[0]["statement"] == HOSTILE_BODY.replace("\n+cmd", "\n'+cmd")
     assert rows[1]["statement"] == "'-2+3 is not a formula here"
     assert rows[0]["reference"] == "ART-3" and len(rows[0]["record_sha256"]) == 64
 
@@ -189,17 +250,25 @@ def test_hostile_text_stays_text_in_every_file(env, case: str) -> None:
         for name in archive.namelist():
             ElementTree.fromstring(archive.read(name))          # each part is well-formed XML
         document = ElementTree.fromstring(archive.read("word/document.xml"))
-        relations = archive.read("word/_rels/document.xml.rels").decode()
+        # Every relation leads to a part of the file itself.
+        relations = [relation for name in archive.namelist() if name.endswith(".rels")
+                     for relation in ElementTree.fromstring(archive.read(name))]
+        assert [(r.get("TargetMode"), r.get("Target")) for r in relations] == [
+            (None, "word/document.xml"), (None, "styles.xml")]
     texts = [node.text or "" for node in document.iter(f"{W}t")]
     assert HOSTILE_TITLE in texts and "<b>Report</b> & more" in texts
     # Markup in the text made no element; what cannot be seen is written out here too.
     assert any("</td></tr></table><img src=x onerror=alert(2)>" in t and "[U+000B][U+001F] [U+202E]" in t
                for t in texts)
-    assert "<w:p/>" in "".join(texts) and "External" not in relations and "http://example" not in relations
+    assert "<w:p/>" in "".join(texts)
+    # Nothing in the document names a relation (a link, a picture, a field would).
+    assert not [name for node in document.iter() for name in node.attrib if not name.startswith(W)
+                and name != "{http://www.w3.org/XML/1998/namespace}space"]
     assert {child.tag for child in document.iter()} <= {
         f"{W}{name}" for name in ("document", "body", "p", "pPr", "pStyle", "r", "rPr", "b", "t", "br", "tbl",
                                   "tblPr", "tblW", "tblBorders", "top", "left", "bottom", "right", "insideH",
-                                  "insideV", "tr", "tc", "tcPr", "tcW", "sectPr", "pgSz", "pgMar")}
+                                  "insideV", "tr", "tc", "tcPr", "tcW", "sectPr", "pgSz", "pgMar",
+                                  "tblGrid", "gridCol")}
 
     # The JSON file is the stored report, byte for byte, and its hash is the report's.
     written, stored = file_of(env, case, made, "json")
@@ -209,7 +278,7 @@ def test_hostile_text_stays_text_in_every_file(env, case: str) -> None:
     assert content["limitations"]["statement"] == "<iframe src=//example.invalid></iframe>"
 
 
-def test_each_file_is_logged_with_its_hash_and_found_as_the_cases(env, case: str) -> None:
+def test_each_file_is_logged_with_its_hash_and_found_as_the_cases(env, case: str, monkeypatch) -> None:
     confirmed(env, case, "Gate code was shared")
     made = make(env, case)["report"]
     names = {}
@@ -224,8 +293,13 @@ def test_each_file_is_logged_with_its_hash_and_found_as_the_cases(env, case: str
     assert {name: entry["sha256"] for name, entry in logged.items()} == names
     assert {entry["content_sha256"] for entry in logged.values()} == {made["content_sha256"]}
     assert set(env.state.store.exports_of(env.state.store.get(case))) == set(names)
-    # The same stored report gives the same file again.
+    # The same stored report gives the same file again: at another time, on another platform.
+    # (What the archive takes from neither is read in test_reports_statements.py.)
+    monkeypatch.setattr(sys, "platform", "win32" if sys.platform != "win32" else "linux")
+    monkeypatch.setattr(time, "time", lambda: 1_000_000_000.0)
+    monkeypatch.setattr(time, "localtime", lambda *_: time.gmtime(1_000_000_000))
     again = [file_of(env, case, made, kind)[0]["sha256"] for kind in ("html", "docx", "csv", "json")]
+    monkeypatch.undo()
     assert again == list(names.values())
     assert file_of(env, case, made, "pdf", 422)[0]["error"]["code"] == "invalid"
     assert verify(env, case)["ok"]
@@ -247,6 +321,8 @@ def test_a_stored_report_cannot_change_and_verification_says_when_it_did(env, ca
     without_triggers(conn, "reports", "UPDATE reports SET content_json = ?", (changed,))
     assert [p["problem"] for p in verify(env, case)["problems"]] == [
         "a report does not match its own content hash"]
+    # And until then it is not shown as a report, nor written to a file with its old hash.
+    refused(env, case, made, 409, "report_changed")
     without_triggers(conn, "reports", "UPDATE reports SET content_sha256 = ?",
                      (hashlib.sha256(changed.encode()).hexdigest(),))
     found = verify(env, case)["problems"]
@@ -289,23 +365,6 @@ def test_an_archived_case_takes_no_new_report_but_gives_the_files_of_its_reports
     assert b"Gate code was shared" in data and written["format"] == "html"
 
 
-def test_a_report_of_another_shape_gives_its_json_and_nothing_else(env, case: str) -> None:
-    """A case that was imported can hold a report this software did not write."""
-    confirmed(env, case, "Gate code was shared")
-    made = make(env, case)["report"]
-    conn = raw(env, case)
-    for odd in ('{"format": 1, "findings": "all of them", "history": []}', "[1, 2]", '{"format": 7}',
-                '{"format": 1, "findings": [{"references": [7]}]}'):
-        without_triggers(conn, "reports", "UPDATE reports SET content_json = ?", (odd,))
-        url = f"/api/cases/{case}/reports/{made['report_uuid']}"
-        assert env.ok(env.client.get(url), 422)["error"]["code"] == "report_unreadable"
-        for kind in ("html", "docx", "csv"):
-            assert file_of(env, case, made, kind, 422)[0]["error"]["code"] == "report_unreadable", (odd, kind)
-        assert file_of(env, case, made, "json")[1] == odd.encode()
-    conn.close()
-    assert not list(env.config.exports_dir.glob("*.report.html"))
-
-
 def test_reports_travel_with_the_case_and_a_changed_one_is_named_on_import(env, case: str) -> None:
     confirmed(env, case, "Gate code was shared")
     made = make(env, case)["report"]
@@ -322,6 +381,7 @@ def test_reports_travel_with_the_case_and_a_changed_one_is_named_on_import(env, 
     found = env.ok(import_(env, changed), 201)["audit_verification"]
     assert not found["ok"] and [p["problem"] for p in found["problems"]] == [
         "a report does not match its own content hash"]
+    refused(env, case, made, 409, "report_changed")
     env.ok(env.client.request("DELETE", f"/api/cases/{case}", json={"confirm_case_number": "CASE-001"}))
 
     restored = env.ok(import_(env, rebuild(archive, env.tmp)), 201)

@@ -13,7 +13,7 @@ from forai.audit import Actor
 from forai.cases import CaseRef, export_label
 from forai.db import tx
 from forai.errors import Invalid
-from forai.reports import build, records, render
+from forai.reports import build, records, render, shape
 
 router = APIRouter(prefix="/api/cases/{case_uuid}/reports")
 _UUID = Path(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -23,10 +23,19 @@ class FileRequest(BaseModel):
     format: Literal["html", "docx", "csv", "json"]
 
 
+def _usable(content: dict[str, Any]) -> dict[str, Any]:
+    """What was just assembled, checked as a stored report is when it is opened: nothing is
+    stored that could not be read again afterwards."""
+    if not shape.fits(content):
+        raise Invalid("this case holds values, or a number of datasets, that a report cannot hold; "
+                      "nothing was stored", code="report_not_possible")
+    return shape.usable(content)
+
+
 @router.get("")
 def list_reports(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state)) -> dict[str, Any]:
     with state.store.open_db(case) as conn:
-        return {"reports": records.listed(conn)}
+        return records.listed(conn)
 
 
 @router.post("/preview")
@@ -34,7 +43,7 @@ def preview(body: build.ReportRequest, case: CaseRef = Depends(get_case),
             state: AppState = Depends(get_state), actor: Actor = Depends(get_actor)) -> dict[str, Any]:
     """What the report would hold now. Nothing is stored; verification is not run."""
     with state.store.open_db(case) as conn:
-        content = build.assemble(conn, case, actor.name, actor.id, body, None)
+        content = _usable(build.assemble(conn, case, actor.name, actor.id, body, None))
     return {"outline": build.outline(content, stored=False), "sections": render.page(content)}
 
 
@@ -46,24 +55,18 @@ def create(body: build.ReportRequest, case: CaseRef = Depends(get_open_case),
         with tx(conn):
             # Assembled and stored on one state of the case.
             content = build.assemble(conn, case, actor.name, actor.id, body, verification)
+            usable = _usable(content)
             meta = records.store(conn, case.case_uuid, actor, content["title"],
                                  body.model_dump(exclude={"verify"}), content)
-    return {"report": meta, "outline": build.outline(content)}
+    return {"report": meta, "outline": build.outline(usable)}
 
 
 @router.get("/{report_uuid}")
 def get_report(report_uuid: str = _UUID, case: CaseRef = Depends(get_case),
                state: AppState = Depends(get_state)) -> dict[str, Any]:
     with state.store.open_db(case) as conn:
-        meta, stored = records.get(conn, report_uuid)
-    content = records.content_of(stored)
-    sections = render.page(content)
-    try:
-        outline = build.outline(content)
-    except (KeyError, TypeError, AttributeError, ValueError) as exc:
-        raise Invalid("this stored report does not have the structure this software writes; only its "
-                      "JSON file can be written", code="report_unreadable") from exc
-    return {"report": meta, "outline": outline, "sections": sections}
+        meta, _, content = records.opened(conn, report_uuid)
+    return {"report": meta, "outline": build.outline(content), "sections": render.page(content)}
 
 
 @router.post("/{report_uuid}/files", status_code=201)
@@ -71,9 +74,9 @@ def write_file(body: FileRequest, report_uuid: str = _UUID, case: CaseRef = Depe
                state: AppState = Depends(get_state), actor: Actor = Depends(get_actor)) -> dict[str, Any]:
     """One file of a stored report in the exports folder. Written first, logged after."""
     with state.store.open_db(case) as conn:
-        meta, stored = records.get(conn, report_uuid)
+        meta, stored, content = records.opened(conn, report_uuid)
         written = render.write_file(state.config.exports_dir, export_label(case.case_number), meta,
-                                    stored, records.content_of(stored), body.format)
+                                    stored, content, body.format)
         path = written.pop("path")
         try:
             with tx(conn):

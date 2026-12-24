@@ -115,7 +115,7 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     audited: dict[str, dict[str, Any]] = {"digest": {}, "withdrawn": {}, "source": {}}
     annotation_hashes: dict[tuple[str, int], str] = {}
     identity_hashes: dict[tuple[str, int], str] = {}
-    report_hashes: dict[str, str] = {}
+    report_hashes: dict[str, tuple[str, str]] = {}
     profile_hashes: dict[tuple[str, int], str] = {}
     criteria_hashes: dict[tuple[str, int], str] = {}
     decision_hashes: dict[tuple[str, int, int], str] = {}
@@ -133,7 +133,7 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             hashes[key] = value
 
     for entry in conn.execute(
-            "SELECT seq, action, object_id, payload_json FROM audit_log WHERE action IN"
+            "SELECT seq, ts, action, object_id, payload_json FROM audit_log WHERE action IN"
             " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
             "  'dataset.withdrawn','dataset.restored','source.registered','ai.run.reviewed',"
             "  'annotation.saved','identity.saved','comms.profile.saved','report.created',"
@@ -157,8 +157,8 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
                        "a note, bookmark or finding" if notes else "an identity group", entry["seq"])
         elif action == "report.created":
             if isinstance(payload.get("report_uuid"), str):
-                logged(report_hashes, payload["report_uuid"], str(payload.get("content_sha256")),
-                       "a report", entry["seq"])
+                logged(report_hashes, payload["report_uuid"],
+                       (str(payload.get("content_sha256")), entry["ts"]), "a report", entry["seq"])
         elif action == "comms.profile.saved":
             if isinstance(payload.get("version"), int):
                 logged(profile_hashes, (str(payload.get("dataset_id")), payload["version"]),
@@ -306,7 +306,9 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "logged when it was written",
             "every triage rating, every translation by a model and every name suggested by a model "
             "(with the list of records a model answered for) against the AI run it came from",
-            "every stored report against the content hash logged when it was stored",
+            "every stored report against the content hash logged when it was stored, and the title, "
+            "author and time kept beside it against what the report says (for a report stored by an "
+            "earlier version, the time to within a minute of its log entry)",
             "that the log holds one entry, not more, for each version of each of these records",
             "the database structure, including the triggers that refuse changes",
         ],
@@ -330,6 +332,8 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "to keep and compare",
             "whether what a stored report says was true of the case when it was assembled: a report "
             "is checked to be the one that was stored, not to be right",
+            "the request kept beside a stored report (reports.options_json): what was chosen for the "
+            "report is also in the report itself, which is checked",
             "case details, evidence item descriptions, the grouping of AI questions and job history",
             "replacement of the whole database together with its log, or removal of the newest "
             "entries: compare the head hash with a copy recorded outside this system",

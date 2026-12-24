@@ -520,11 +520,17 @@ checks that no version is missing in a sequence.
 
 ### 3.14 Reports
 
-`reports/` in three parts, so that verification can import the first without the rest.
+`reports/` in four parts, so that verification can import the first without the rest.
 
 * **Records** (`records.py`). `reports` is append-only: a report is stored once with the
   SHA-256 of its content, and the same hash goes into the `report.created` audit entry
-  in the same transaction. Verification recomputes it.
+  in the same transaction. Verification recomputes it, and compares the title, author
+  and time beside a report with those inside it (`options_json` is not covered).
+  `records.opened` is the only way to a stored report's content: size, then hash, then
+  structure.
+* **Structure** (`shape.py`). The strict form of content format 2 with its limits, and
+  the reader for format 1, which marks what such a report does not hold as not held
+  (never as empty). A report is checked against it before it is stored as well.
 * **Assembling** (`build.py`). One read of the case inside the storing transaction, so
   that the report describes one state. It keeps two kinds of statement apart: the
   examiner's (confirmed findings, notes, three statements given with the request) and
@@ -534,8 +540,11 @@ checks that no version is missing in a sequence.
 * **Rendering** (`render.py`). One layout (`sections`) serves the page, the HTML file and
   the DOCX file; CSV is a flat list of references; JSON is the stored text itself.
   Everything in a stored report is treated as untrusted in each format. A stored report
-  of another shape than this software writes (possible in an imported case) is refused
-  for every format but JSON, not guessed at.
+  of another shape than this software writes (possible in an imported case), or whose
+  content is not what its hash is of, is refused for every format and for the page,
+  not guessed at. A time is given as a UTC time only for the two states in which the
+  source or the examiner gave the zone (`shape.PLACED`); the timeline's third state,
+  "placed as if UTC", is a position there and would be read as a time here.
 
 A file is written to the exports directory first and its hash logged after
 (`report.exported`), as for the translation file.
@@ -556,7 +565,15 @@ and both results are recomputed from the case at each request.
   counted. Values without a zone (placed as if UTC) or without a time of day are listed
   with their uncertainty when inside the window as placed, and those outside it that
   could lie inside (the same bounds the timeline uses: 12 hours earlier, 14 later, a
-  day for a date) are counted as `possible_outside`.
+  day for a date, both together for a date without a zone - and a minute for a value
+  given to the minute, since a distance here can be one minute) are counted as
+  `possible_outside`. The anchor's own uncertainty widens the reach the same way;
+  `possible_by_anchor` counts the values that are within reach only because of it.
+
+Both statements name the filters and the scope that were applied, and say and count the
+records that are flagged as duplicates of each other. The text filter over identifiers
+is one pass in Python with `casefold()` (`entities/service.py::holding`), used by the
+plain list of identifiers as well: SQLite's own `lower` knows A to Z only.
 
 Both results carry a statement of what the comparison does not show. Neither creates an
 identity group, a link or a mark on a record.

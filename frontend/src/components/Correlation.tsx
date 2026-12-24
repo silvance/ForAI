@@ -172,7 +172,17 @@ export function SharedIdentifiers({
                     </>
                   ) : null}
                 </td>
-                <td className="num">{formatCount(row.records)}</td>
+                <td className="num nowrap">
+                  {formatCount(row.records)}
+                  {row.duplicates ? (
+                    <>
+                      {" "}
+                      <span className="badge plain" title="Flagged as duplicates of another record counted here: the stored content is identical, so it may be one record imported more than once">
+                        {formatCount(row.duplicates)} {row.duplicates === 1 ? "copy" : "copies"}
+                      </span>
+                    </>
+                  ) : null}
+                </td>
                 <td>
                   {row.found_in.map((unit) => (
                     <span key={unit.id} className="shared-unit" title={unit.first_utc ? `${formatUtcSeconds(unit.first_utc)} to ${formatUtcSeconds(unit.last_utc)}` : "no record with a placed time"}>
@@ -186,7 +196,7 @@ export function SharedIdentifiers({
           </tbody>
         </table>
         {list && list.items.length === 0 && !loading ? (
-          <Empty title={`No identifier stands in ${minUnits} or more of the ${noun}`}>
+          <Empty title={`No identifier${list.filters.length ? " that passes the filters" : ""} stands in ${minUnits} or more of the ${noun}`}>
             That is a statement about what the patterns and filters found, not about the records: see the note above.
           </Empty>
         ) : null}
@@ -304,6 +314,13 @@ export function NearInTime({
                   <div className="row wrap">
                     <strong className="nowrap">{formatDistance(item.event.seconds_from_anchor)}</strong>
                     <span className="badge">{item.unit.name}</span>
+                    {item.copy_of_record ? (
+                      <span className="badge plain" title="The stored content is identical: the two may be one record imported twice">
+                        Copy of this record
+                      </span>
+                    ) : item.duplicate_of ? (
+                      <span className="badge plain">Duplicate of ART-{item.duplicate_of}</span>
+                    ) : null}
                     {onOpenArtifact ? (
                       <button className="linklike mono" onClick={() => onOpenArtifact(item.id)}>
                         ART-{item.id}

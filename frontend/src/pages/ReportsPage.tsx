@@ -10,6 +10,7 @@ import type {
   Annotation,
   ReportFile,
   ReportFormat,
+  ReportList,
   ReportMeta,
   ReportOutline,
   ReportRequest,
@@ -27,7 +28,7 @@ import { useApp } from "../state/app";
 const FORMATS: { id: ReportFormat; label: string; hint: string }[] = [
   { id: "html", label: "HTML", hint: "One self-contained page with a print layout. For a PDF, open it in a browser and print to PDF." },
   { id: "docx", label: "DOCX", hint: "A word-processor document with the same sections." },
-  { id: "csv", label: "CSV", hint: "Findings and their references, one row per reference." },
+  { id: "csv", label: "CSV", hint: "Findings and their references, one row per reference. An apostrophe is put in where a spreadsheet could take a piece of a value for a formula; the JSON file holds every value as stored." },
   { id: "json", label: "JSON", hint: "The stored report itself, byte for byte; its SHA-256 is the report's content hash." },
 ];
 
@@ -71,7 +72,7 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
   const base = `/api/cases/${caseUuid}`;
   const selected = params.report || "";
 
-  const list = useLoad<{ reports: ReportMeta[] }>(() => get(`${base}/reports`), [caseUuid]);
+  const list = useLoad<ReportList>(() => get(`${base}/reports`), [caseUuid]);
   const stored = useLoad<ReportView>(selected ? () => get(`${base}/reports/${selected}`) : null, [caseUuid, selected]);
   const findings = useLoad<{ items: Annotation[] }>(
     () => post(`${base}/annotations/query`, { kind: "finding", limit: 500 }),
@@ -152,6 +153,11 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
           <Empty title="No report has been stored">
             A stored report is kept as it was assembled; the case can change afterwards, the report does not.
           </Empty>
+        ) : null}
+        {list.data && list.data.total > list.data.reports.length ? (
+          <p className="report-list-cut small">
+            The case holds {list.data.total} stored reports. The newest {list.data.reports.length} are listed here.
+          </p>
         ) : null}
         <ul className="report-list">
           {(list.data?.reports ?? []).map((report) => (
@@ -294,14 +300,17 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
     </>
   );
 
-  const meta = stored.data?.report;
+  // Only the report that is selected, and only as the server gave it: one it refuses is not
+  // shown, and no file of it is offered.
+  const shown = !stored.error && stored.data?.report?.report_uuid === selected ? stored.data : null;
+  const meta = shown?.report;
   const storedPane = (
     <>
       <div className="pane-head">
         <span>Stored report</span>
         <span className="row">
-          {FORMATS.map((format) => (
-            <button key={format.id} className="btn small" title={format.hint} disabled={busy !== "" || !stored.data} onClick={() => void write(format.id)}>
+          {(shown ? FORMATS : []).map((format) => (
+            <button key={format.id} className="btn small" title={format.hint} disabled={busy !== ""} onClick={() => void write(format.id)}>
               <Icon name="download" /> {busy === format.id ? "Writing…" : format.label}
             </button>
           ))}
@@ -310,7 +319,7 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
       <div className="pane-body pad">
         {stored.error ? <ErrorNote error={stored.error} /> : null}
         {error && selected ? <ErrorNote error={error} /> : null}
-        {stored.data && meta ? (
+        {shown && meta ? (
           <>
             <h2 className="report-title" dir="auto">
               {meta.title}
@@ -328,8 +337,8 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
             <Note kind="info">
               This is the report as it was assembled. What changed in the case afterwards is not in it; store a new report for that. For a PDF, write the HTML file, open it in a browser and print it.
             </Note>
-            <Outline outline={stored.data.outline} stored />
-            <ReportDocument sections={stored.data.sections} />
+            <Outline outline={shown.outline} stored />
+            <ReportDocument sections={shown.sections} />
           </>
         ) : null}
       </div>

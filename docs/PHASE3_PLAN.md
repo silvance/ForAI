@@ -139,7 +139,9 @@ answers to Q-04 (`DECISIONS.md`).
    after the review fixes: no error in the console, no request that failed or left the
    machine. Not in a browser on Windows.
 4. Independent reviews: of the six importers of package 3, of the pictures of package
-   5, of the DOCX and PDF importers of package 4 (each in `CHANGELOG.md` with what was
-   found and fixed), and of reports and the comparisons across evidence.
+   5, of the DOCX and PDF importers of package 4, and of reports and the comparisons
+   across evidence (3 findings rated high, 9 medium, 12 low; 50 of 64 one-line changes
+   unnoticed by the tests of the two features) - each in `CHANGELOG.md` with what was
+   found and fixed. Document analysis, built after the gate, has not had such a review.
 5. The documents were updated with each change; what was never run is in
    `KNOWN_LIMITATIONS.md` and at the end of `AGENTS.md`.

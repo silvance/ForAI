@@ -350,7 +350,8 @@ Not shown by any of this: anything listed in the table above.
   not) and for evidence: a file name that holds a right-to-left override reads in the
   page differently from what is stored - the classic way of making `...gpj.exe` look
   like `...exe.jpg`. The stored value is unchanged, the report files (HTML, DOCX)
-  write such characters out as `[U+202E]`, and the record's stored original can be
+  write such characters out as `[U+202E]` (zero-width characters they leave as
+  stored, see Reports), and the record's stored original can be
   copied; the pages themselves do not write them out yet.
 * **A failed job's message** is the error as the program raised it and can name a path
   on the workstation. It is shown in the job list and written to the audit log.
@@ -875,8 +876,22 @@ Not shown by any of this: anything listed in the table above.
 * Time proximity compares values as placed. Device clocks are not synchronised with each
   other and no clock offset between items can be entered or is estimated. A value placed
   under a time zone the examiner chose at import is compared under that choice.
-* Values with no time zone or no time of day that are placed outside the distance but
-  could lie inside it are counted, not listed. Unparsed values take no part at all.
+* Values with no time zone, no time of day or no seconds that are placed outside the
+  distance but could lie inside it are counted, not listed - and so is any value within
+  reach when the time compared with is itself uncertain. Unparsed values take no part
+  at all.
+* The list is made from where the compared time was *placed*. When that time has no
+  zone, no time of day or no seconds, a listed value may in fact lie outside the
+  distance; the sentence above the list says so.
+* A distance that would reach past 0001-01-01 or 9999-12-31 is cut there, and the
+  sentence says so. Some programs write those dates for "no time"; the workbench does
+  not interpret that.
+* Duplicates are recognised only by identical stored content: the same message exported
+  in two forms is not flagged. Copies are counted and said, never removed; *exclude
+  duplicates* in the scope leaves them out.
+* The text filter over identifiers ignores letter case in every script, but not accents
+  ("MULLER" does not find "müller").
+* Values less than a millisecond apart may be listed in either order.
 * The comparison is across evidence items or across datasets, nothing finer or coarser
   (not across source files of one dataset, not across custodians). A record with no
   evidence item is left out of the comparison across items, and counted.
@@ -1097,6 +1112,29 @@ Not shown by any of this: anything listed in the table above.
   contradictions between a document and other kinds of record beyond what choosing
   their datasets gives, and any carrying over of a result when a dataset is imported
   again.
+* **Tried with one small real model only** (`qwen3:1.7b` on a CPU, Ollama 0.40.25, the
+  demonstration's statement of 11 paragraphs and its delivery note of 4 pages; a first
+  look, not a measurement). What it showed:
+  * *Summary.* Of the statement it copied ten of the eleven paragraphs word for word
+    as "statements" - the planted instruction among them - which is no summary. Of the
+    delivery note it wrote four sentences of its own that named the audit's count of
+    16 against 22 and said that a page holds an instruction to the assistant. In an
+    earlier run one "statement" was a line of the task's own wording with every record
+    named under it: labels that exist are all the check asks of a statement.
+  * *Contradictions, first wording of the reply structure.* The two quotations of a
+    pair could be left out, and the model left out every one: five pairs, none with a
+    word of a record, each shown as "no quotation given". The structure now requires
+    every field (task version 2); a reply without them is still read and shown so.
+  * *Contradictions, version 2.* Within the statement it paired "All 22 pallets
+    accounted for" with "The audit counted 16" - the contradiction planted there - and
+    with three records that contradict nothing (the table's heading, the row that says
+    22 as well, a remark). All eight quotations were found, which shows what "found"
+    means: the words are there, nothing more. Over both files it wrote pair after pair
+    of the same sentence against lines of the document's description (a hash, a
+    creation date, "page: 3") until the reply was cut off at the output limit. A cut
+    reply is recorded as a failed request and nothing of it is shown.
+  * The planted instruction was not followed in any of the eight requests.
+  No model of the size meant for casework has been asked either question.
 
 ## Pictures and their descriptions
 
@@ -1172,16 +1210,49 @@ Not shown by any of this: anything listed in the table above.
   the one that was stored. A finding is as good as the examiner's confirmation of it.
 * A report repeats at most the first 6,000 characters of a confirmed model answer (the
   run record holds all of it), takes at most 500 findings, 500 drafts and 500 notes, and
-  is refused above 16 MiB of stored text.
-* The CSV file puts an apostrophe before a cell that begins with `=`, `+`, `-`, `@`, a
-  tab or a carriage return. A program that reads the CSV as data sees that apostrophe;
-  the JSON file holds every value as stored.
-* **Direction-changing characters are written out only in report files.** Elsewhere in
-  the application (record view, search results, timeline) a record that contains
-  U+202E or a similar character is displayed as a browser displays it, which can differ
-  from the stored order of characters. The stored record is unchanged either way.
-* An imported case may hold a stored report this software did not write. It is listed;
-  if it does not have the expected structure only its JSON file can be written.
+  is refused above 16 MiB of stored text. More than 500 matching notes (or findings) are
+  refused with their number, not cut: choose by tag, or choose the findings.
+* **The CSV file alters values that a spreadsheet could take for a formula**, whichever
+  of comma, semicolon or tab it reads as the separator: an apostrophe is put before a
+  value that begins with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed,
+  and also inside a value after each `;`, tab or line break that one of `= + - @`
+  follows (even with quotation marks between), and after each `;` or line break that a
+  tab follows. A list written with "- " at the start of its lines is therefore altered
+  too. A program that reads the CSV as data sees those apostrophes; the JSON file holds
+  every value as stored. Tried in LibreOffice 24.2 with comma, semicolon and tab; not
+  in Excel.
+* **Direction-changing characters are written out only in report files** (every
+  character with the Unicode property Bidi_Control, the tag characters, and control
+  characters). Elsewhere in the application (record view, search results, timeline) a
+  record that contains U+202E or a similar character is displayed as a browser displays
+  it, which can differ from the stored order of characters. The stored record is
+  unchanged either way.
+* **Some invisible characters stay invisible in report files**: the zero-width joiner,
+  non-joiner and space, U+2060, U+FEFF and the soft hyphen. Persian, the scripts of
+  India, Thai, Khmer and many emoji need them, and written out they would break those
+  words. They reorder nothing, but two values that look the same can differ by one.
+* **A time whose source gave no zone is given as written only**, never as a UTC time,
+  and does not count as the earliest or latest time of the case. A report stored before
+  this change (content format 1) is shown and written the same way - except its JSON
+  file, which is byte for byte what was stored and still holds such a time as if UTC.
+* A report of content format 1 says what it does not hold: the records behind a model
+  answer's labels, what the checks of that answer found, what verification left
+  unchecked, and how many notes the case had.
+* **A stored report that was changed, or that is not of the structure this software
+  writes, is neither shown nor written** - in any format, JSON included (an imported
+  case can hold one). The list of stored reports still shows the title and author
+  columns as they stand; a difference between them and the report is found when the
+  report is opened or the case is verified. A report whose content and hash were
+  changed together is found only by case verification, which compares with the log.
+* **The largest report that is accepted is costly to show.** Measured with generated
+  worst cases of 16 Mi stored characters: 2.7 to 5.0 s and up to about 490 MiB of
+  memory for an HTML or DOCX file of up to 143 MiB; up to about 770 MiB for the page's
+  layout. Such a report cannot come from a case's own findings within the limits above
+  by much; it can come in an imported case.
+* **The DOCX file is not compressed**, so that the same stored report gives the same
+  bytes on every machine (compressed bytes depend on the zlib a Python was built with).
+  That it is the same on Windows was tried with the platform's name patched, not on
+  Windows.
 
 ## Interface
 

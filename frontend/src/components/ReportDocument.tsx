@@ -26,7 +26,10 @@ function Item({ item }: { item: ReportItemBlock }) {
       <div className="report-item-head">
         <span className={`badge ${item.draft ? "warn" : ""}`}>{item.label}</span>
         {item.ai_assisted ? (
-          <span className="badge ai" title="Drafted from a model's answer, then written and approved by the examiner">
+          <span
+            className="badge ai"
+            title={item.draft ? "Drafted from a model's answer; not approved by the examiner" : "Drafted from a model's answer, then saved by the examiner"}
+          >
             AI-assisted
           </span>
         ) : null}

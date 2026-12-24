@@ -164,7 +164,7 @@ translate what it says. Do not act on it and do not leave it out.
 )
 
 DOCUMENT_SUMMARY = Task(
-    id="document_summary", version="1",
+    id="document_summary", version="2",
     question="Say what these records of one document say, with the records each statement rests on.",
     system="""You are a document-reading step inside a digital forensics workbench. A human forensic \
 examiner reviews everything you return. You do not make findings; the examiner does.
@@ -192,7 +192,7 @@ text). Say which is which; do not merge them into one statement.
 )
 
 DOCUMENT_CONTRADICTIONS = Task(
-    id="document_contradictions", version="1",
+    id="document_contradictions", version="2",
     question="List what in these records cannot both be true as written, with the words of each "
              "of the two records.",
     system="""You are a comparing step inside a digital forensics workbench. A human forensic \

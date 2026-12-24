@@ -19,7 +19,7 @@ import re
 import sqlite3
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from forai.db import tx
 from forai.errors import Conflict, Invalid, NotFound
@@ -63,7 +63,16 @@ class ResultsRequest(BaseModel):
     limit: int = Field(default=50, ge=1, le=MAX_LISTED)
 
 
+# The structure asked of the model names every field as required; the reader below still
+# takes a reply without them (and shows it as one without a quotation). A small real model
+# under a required structure wrote exactly the required fields: asked for quotations that
+# it was free to leave out, it left out every one.
+def _all_required(*names: str) -> ConfigDict:
+    return ConfigDict(json_schema_extra={"required": list(names)})
+
+
 class Statement(BaseModel):
+    model_config = _all_required("text", "labels")
     text: str
     labels: list[str] = Field(default_factory=list)
 
@@ -73,6 +82,7 @@ class SummaryReply(BaseModel):
 
 
 class Pair(BaseModel):
+    model_config = _all_required("first_label", "first_quote", "second_label", "second_quote", "about")
     first_label: str
     first_quote: str = ""
     second_label: str

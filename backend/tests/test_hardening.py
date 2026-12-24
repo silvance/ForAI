@@ -610,6 +610,9 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         ("POST", f"{base}/correlation/identifiers", {"text": "x" * 501}),
         ("POST", f"{base}/correlation/identifiers", {"sort": "random()"}),
         ("POST", f"{base}/correlation/identifiers", {"limit": 0}),
+        ("POST", f"{base}/correlation/identifiers", {"limit": 501}),
+        ("POST", f"{base}/correlation/identifiers", {"offset": 1000001}),
+        ("POST", f"{base}/correlation/identifiers", {"source": "both"}),
         ("POST", f"{base}/correlation/identifiers", {"offset": -1}),
         ("POST", f"{base}/correlation/identifiers", {"scope": {"date_from": "yesterday"}}),
         ("POST", f"{base}/correlation/near", {}),
@@ -644,6 +647,7 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         ("POST", f"{base}/reports/x/files", {"format": "html"}),
         ("GET", "/api/exports/x.report.exe", None),
         ("GET", "/api/exports/..%2Fx.report.html", None),
+        ("GET", f"/api/exports/{'x' * 5000}.report.html", None),        # no file system holds such a name
     ]
     for method, url, body in requests:
         response = env.client.request(method, url, json=body)

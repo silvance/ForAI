@@ -7,7 +7,9 @@ writes no finding, promotes no draft, and includes text a model produced only wh
 examiner confirmed the run, marked as a model's.
 
 The result is one structured document. It is stored as it is (``forai.reports.records``)
-and every file is written from the stored document (``forai.reports.render``).
+and every file is written from the stored document (``forai.reports.render``). Its
+structure is described, and checked, by ``forai.reports.shape``: a change here needs a
+change there, a new ``CONTENT_FORMAT`` and a reader for the old one.
 """
 
 from __future__ import annotations
@@ -23,15 +25,21 @@ from forai.cases import CaseRef
 from forai.comms.derive import DERIVER_VERSION
 from forai.entities.extract import EXTRACTOR_VERSION
 from forai.errors import Invalid
+from forai.reports.shape import (
+    CONTENT_FORMAT,
+    MAX_CHECKED,
+    MAX_CHECKED_CHARS,
+    MAX_ITEMS,
+    MAX_LABELS,
+    MAX_MODEL_TEXT,
+    MAX_NOT_CHECKED,
+    PLACED,
+    PROBLEMS_LISTED,
+)
 from forai.translation.detect import DETECTOR_VERSION
 from forai.util import utc_now
 
-CONTENT_FORMAT = 1
-MAX_ITEMS = 500              # findings, drafts or notes in one report
-MAX_MODEL_TEXT = 6000        # characters of a confirmed model answer that a report repeats
-_UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-
-PLACED = ("explicit_offset", "assumed_tz")     # a time that has a place in UTC
+_NAMED = 20                  # datasets named in one of the workbench's statements
 
 MODEL_NOTICE = ("Text marked as produced by a model is the output of a language model and can be wrong. "
                 "The workbench checks that the records a model cites exist and that quotations occur in "
@@ -67,6 +75,18 @@ def _loads(stored: Any, default: Any) -> Any:
     return found if isinstance(found, type(default)) else default
 
 
+def _line(value: Any) -> str:
+    """A value from the case inside a sentence of the workbench: on one line, so that it
+    cannot begin a paragraph that looks like another statement of the workbench."""
+    return " ".join(str(value or "").split())
+
+
+def _named(datasets: list[dict[str, Any]], why: str) -> str:
+    more = len(datasets) - _NAMED
+    return ("; ".join(f"\"{_line(d['name'])}\" ({_line(d[why]) or 'no reason recorded'})"
+                      for d in datasets[:_NAMED]) + (f"; and {more} more" if more > 0 else "") + ".")
+
+
 def _case(conn: sqlite3.Connection) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM case_info WHERE id = 1").fetchone()
     return {key: row[key] for key in ("case_uuid", "case_number", "name", "description", "examiner_name",
@@ -93,15 +113,16 @@ def _evidence(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def _scope_facts(conn: sqlite3.Connection) -> dict[str, Any]:
+    placed = f"d.withdrawn = 0 AND a.ts_status IN ({','.join('?' * len(PLACED))})"
     one = conn.execute(
         "SELECT COUNT(*) AS records, COALESCE(SUM(d.withdrawn), 0) AS withdrawn,"
-        " MIN(CASE WHEN d.withdrawn = 0 THEN a.ts_utc END) AS earliest,"
-        " MAX(CASE WHEN d.withdrawn = 0 THEN a.ts_utc END) AS latest,"
+        f" MIN(CASE WHEN {placed} THEN a.ts_utc END) AS earliest,"
+        f" MAX(CASE WHEN {placed} THEN a.ts_utc END) AS latest,"
         " COALESCE(SUM(d.withdrawn = 0 AND a.duplicate_of IS NOT NULL), 0) AS duplicates,"
         " COALESCE(SUM(d.withdrawn = 0 AND a.parse_warnings IS NOT NULL), 0) AS with_warnings,"
         " COALESCE(SUM(d.withdrawn = 0 AND a.injection_flags IS NOT NULL AND a.injection_flags != '[]'), 0)"
         "   AS flagged"
-        " FROM artifacts a JOIN datasets d ON d.id = a.dataset_id").fetchone()
+        " FROM artifacts a JOIN datasets d ON d.id = a.dataset_id", [*PLACED, *PLACED]).fetchone()
     by_status = {row["ts_status"]: row["n"] for row in conn.execute(
         "SELECT a.ts_status, COUNT(*) AS n FROM artifacts a JOIN datasets d ON d.id = a.dataset_id"
         " WHERE d.withdrawn = 0 GROUP BY a.ts_status ORDER BY a.ts_status")}
@@ -139,6 +160,49 @@ def _runs(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], list[dict[str
     return [kinds[key] for key in sorted(kinds)], list(models.values())
 
 
+def _listed(values: Any) -> tuple[list[str], int]:
+    """Texts recorded with a run, as many and as long as a report takes, and how many
+    there are. What is not a text is taken as absent: the run may be an imported one."""
+    texts = [value for value in values if isinstance(value, str)] if isinstance(values, list | dict) else []
+    return [text if len(text) <= MAX_CHECKED_CHARS else text[:MAX_CHECKED_CHARS] + "\u2026"
+            for text in texts[:MAX_CHECKED]], len(texts)
+
+
+def _checks(stored: Any) -> dict[str, Any]:
+    """What the server found when it checked a run's answer, as recorded with the run: an
+    answer to a question holds it by label and quotation, a model task by statement."""
+    found = _loads(stored, {})
+    quotes = [q.get("quote") for q in _list(found.get("quotes")) if q.get("verified") is False]
+    for statement in _list(found.get("statements")):
+        quotes += statement.get("unverified_quotes") or [] \
+            if isinstance(statement.get("unverified_quotes"), list) else []
+    unknown, unknown_count = _listed(found.get("invalid_labels"))
+    dropped = found.get("dropped")
+    if isinstance(dropped, dict) and isinstance(dropped.get("unknown_label"), int):
+        unknown_count += max(0, dropped["unknown_label"])      # a model task counts them only
+    missing, missing_count = _listed(quotes)
+    cautions, cautions_count = _listed(found.get("run_warnings"))
+    return {"of_labels_and_quotations": "invalid_labels" in found or "statements" in found,
+            "unknown_labels": unknown, "unknown_labels_count": unknown_count,
+            "quotations_not_found": missing, "quotations_not_found_count": missing_count,
+            "cautions": cautions, "cautions_count": cautions_count}
+
+
+def _list(value: Any) -> list[dict[str, Any]]:
+    return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
+
+
+def _labels(conn: sqlite3.Connection, run_id: int) -> tuple[list[dict[str, Any]], int]:
+    """What the labels of a run stand for: they were issued for that run only."""
+    rows = conn.execute(
+        "SELECT s.label, s.artifact_id, a.source_locator, d.name AS dataset FROM ai_run_sources s"
+        " JOIN artifacts a ON a.id = s.artifact_id JOIN datasets d ON d.id = a.dataset_id"
+        " WHERE s.run_id = ? ORDER BY s.rank, s.label LIMIT ?", (run_id, MAX_LABELS)).fetchall()
+    total = conn.execute("SELECT COUNT(*) FROM ai_run_sources WHERE run_id = ?", (run_id,)).fetchone()[0]
+    return [{"label": row["label"], "record": f"ART-{row['artifact_id']}", "dataset": row["dataset"],
+             "source_locator": row["source_locator"]} for row in rows], total
+
+
 def _reference(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]:
     quote = str(link.get("quote") or "")
     if link.get("type") == "artifact":
@@ -156,16 +220,20 @@ def _reference(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]
                 **{key: row[key] for key in ("artifact_type", "title", "actor", "ts_utc", "ts_original",
                                              "ts_status", "source_locator", "record_sha256", "dataset",
                                              "source_file", "source_sha256")},
+                # A value without a known zone is kept in the case as if it were UTC, to be
+                # put in order. That is not its UTC time, and a report does not give it.
+                "ts_utc": row["ts_utc"] if row["ts_status"] in PLACED else None,
                 "evidence_number": row["evidence_number"] or "",
                 "dataset_withdrawn": bool(row["withdrawn"])}
     row = conn.execute("SELECT id, kind, status, model, model_digest, started_at, question, response_text,"
-                       " prompt_template, prompt_template_version FROM ai_runs WHERE id = ?",
+                       " prompt_template, prompt_template_version, validation_json FROM ai_runs WHERE id = ?",
                        (link.get("id"),)).fetchone()
     if row is None:
         return {"type": "ai_run", "label": f"RUN-{link.get('id')}", "missing": True, "quote": quote}
     review = _latest_review(conn, row["id"])
     confirmed = review["status"] == "confirmed"
     text = row["response_text"] or ""
+    labels, labels_count = _labels(conn, row["id"]) if confirmed else ([], 0)
     return {"type": "ai_run", "label": f"RUN-{row['id']}", "quote": quote, "kind": row["kind"],
             "run_status": row["status"], "model": row["model"], "model_digest": row["model_digest"],
             "started_at": row["started_at"], "question": row["question"],
@@ -174,7 +242,10 @@ def _reference(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]
             "reviewed_at": review["reviewed_at"], "review_note": review["note"],
             # A model's answer is repeated only where the examiner confirmed the run.
             "model_text": text[:MAX_MODEL_TEXT] if confirmed else "",
-            "model_text_chars": len(text) if confirmed else 0}
+            "model_text_chars": len(text) if confirmed else 0,
+            # And never without what its labels stand for and what was found wrong with it.
+            "labels": labels, "labels_count": labels_count,
+            "checks": _checks(row["validation_json"]) if confirmed else None}
 
 
 def _item(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -222,18 +293,29 @@ def _findings(conn: sqlite3.Connection, request: ReportRequest) -> tuple[list[di
     return ([i for i in items if i["status"] == "confirmed"], [i for i in items if i["status"] == "draft"])
 
 
-def _notes(conn: sqlite3.Connection, request: ReportRequest) -> list[dict[str, Any]]:
+def _tag(tag: Any) -> str:
+    """A tag as notes store it (one space between words), compared without regard to case."""
+    return " ".join(str(tag).split()).casefold()
+
+
+def _notes(conn: sqlite3.Connection, request: ReportRequest) -> tuple[list[dict[str, Any]], int]:
+    """The notes asked for, and how many the case holds. None is left out for a limit:
+    more than one report takes are refused, with their number."""
+    query = "FROM annotations_current WHERE kind = 'note' AND status = 'active'"
+    in_case = conn.execute(f"SELECT COUNT(*) {query}").fetchone()[0]
     if not request.include_notes:
-        return []
-    rows = conn.execute("SELECT * FROM annotations_current WHERE kind = 'note' AND status = 'active'"
-                        " ORDER BY id LIMIT ?", (MAX_ITEMS * 4,)).fetchall()
-    tag = request.note_tag.strip().casefold()
-    items = [_item(conn, row) for row in rows
-             if not tag or tag in [str(t).casefold() for t in _loads(row["tags_json"], [])]]
-    if len(items) > MAX_ITEMS:
-        raise Invalid(f"more than {MAX_ITEMS} notes would go into this report; choose a tag",
-                      code="too_many_items")
-    return items
+        return [], in_case
+    tag = _tag(request.note_tag)
+    chosen, matching = [], 0
+    for row in conn.execute(f"SELECT * {query} ORDER BY id"):
+        if not tag or tag in [_tag(t) for t in _loads(row["tags_json"], [])]:
+            matching += 1
+            if matching <= MAX_ITEMS:
+                chosen.append(row)
+    if matching > MAX_ITEMS:
+        raise Invalid(f"{matching} notes would go into this report and one report takes at most "
+                      f"{MAX_ITEMS}; choose {'another' if tag else 'a'} tag", code="too_many_items")
+    return [_item(conn, row) for row in chosen], in_case
 
 
 def _limitation_facts(conn: sqlite3.Connection, scope: dict[str, Any], runs: list[dict[str, Any]],
@@ -249,18 +331,21 @@ def _limitation_facts(conn: sqlite3.Connection, scope: dict[str, Any], runs: lis
     if unplaced:
         listed = ", ".join(f"{n} with status \"{status}\"" for status, n in sorted(unplaced.items()))
         facts.append(f"Records without a time placed in UTC: {listed}. No time was made up for them.")
+    if by_status.get("unknown_tz"):
+        facts.append(f"{by_status['unknown_tz']} record(s) carry a time whose zone is not known. This report "
+                     "gives it as written. The workbench's lists, its timeline and its filters by date "
+                     "take such a time as if it were UTC, to put it in order.")
     if by_status.get("assumed_tz"):
         facts.append(f"{by_status['assumed_tz']} record(s) carry a time without a zone of its own; it was "
                      "placed in UTC under the time zone stated in the dataset's mapping.")
     withdrawn = [d for d in evidence["datasets"] if d["withdrawn"]]
     if withdrawn:
         facts.append(f"{len(withdrawn)} dataset(s) were withdrawn from analysis and are not counted above: "
-                     + "; ".join(f"{d['name']} ({d['withdrawn_reason'] or 'no reason recorded'})"
-                                 for d in withdrawn[:20]) + ".")
+                     + _named(withdrawn, "withdrawn_reason"))
     unfinished = [d for d in evidence["datasets"] if d["status"] != "complete"]
     if unfinished:
         facts.append(f"{len(unfinished)} dataset(s) were not imported completely: "
-                     + "; ".join(f"{d['name']} ({d['status']})" for d in unfinished[:20]) + ".")
+                     + _named(unfinished, "status"))
     if scope["records_with_import_warnings"]:
         facts.append(f"{scope['records_with_import_warnings']} record(s) were imported with a warning "
                      "(for example a time that could not be read).")
@@ -285,9 +370,12 @@ def _history(conn: sqlite3.Connection, case_uuid: str,
         " GROUP BY action ORDER BY action")]
     checked = None
     if verification is not None:
-        checked = {"ok": bool(verification.get("ok")), "problems": len(verification.get("problems", [])),
-                   "audit_head_seq": verification.get("head_seq"),
-                   "audit_head_hash": verification.get("head_hash")}
+        problems, not_checked = verification["problems"], verification["not_checked"]
+        checked = {"ok": verification["ok"], "problems": len(problems),
+                   # Verification stops listing there; the number is then not the number.
+                   "problems_at_least": len(problems) >= PROBLEMS_LISTED,
+                   "not_checked": not_checked[:MAX_NOT_CHECKED], "not_checked_count": len(not_checked),
+                   "audit_head_seq": verification["head_seq"], "audit_head_hash": verification["head_hash"]}
     return {"audit_entries": seq, "audit_head_seq": seq, "audit_head_hash": digest,
             "first_entry_at": span["first"], "last_entry_at": span["last"], "actions": actions,
             "verification": checked}
@@ -309,7 +397,7 @@ def assemble(conn: sqlite3.Connection, case: CaseRef, actor_name: str, actor_id:
     scope = _scope_facts(conn)
     runs, models = _runs(conn)
     findings, drafts = _findings(conn, request)
-    notes = _notes(conn, request)
+    notes, notes_in_case = _notes(conn, request)
     if len(findings) > MAX_ITEMS or len(drafts) > MAX_ITEMS:
         raise Invalid(f"more than {MAX_ITEMS} findings would go into this report; choose which",
                       code="too_many_items")
@@ -349,41 +437,67 @@ def assemble(conn: sqlite3.Connection, case: CaseRef, actor_name: str, actor_id:
         "history": _history(conn, case.case_uuid, verification),
         "selection": {"findings": "chosen" if request.finding_uuids is not None else "all confirmed",
                       "drafts_included": request.include_drafts, "notes_included": request.include_notes,
-                      "note_tag": request.note_tag.strip()},
+                      "note_tag": " ".join(request.note_tag.split()), "notes_in_case": notes_in_case},
     }
 
 
 def outline(content: dict[str, Any], stored: bool = True) -> dict[str, Any]:
     """What a report holds, in numbers, and what the examiner may want to know before
-    issuing it."""
-    def unsupported(items: list[dict[str, Any]]) -> int:
-        return sum(1 for item in items
-                   if not any(ref.get("type") == "artifact" and not ref.get("missing")
-                              for ref in item["references"]))
-
-    findings, drafts, notes = content.get("findings", []), content.get("drafts", []), content.get("notes", [])
+    issuing it. ``content`` is what ``shape`` gives, so nothing here has a default."""
+    findings, drafts, notes = content["findings"], content["drafts"], content["notes"]
     references = [ref for item in [*findings, *drafts, *notes] for ref in item["references"]]
+    selection, held = content["selection"], content["methodology"]["facts"]["findings_in_case"]
     remarks = []
+    if content["format"] == 1:
+        remarks.append("This report was stored by an earlier version. Where it does not hold what "
+                       "a report stored now would say, it says so.")
     if not findings:
         remarks.append("This report holds no confirmed finding.")
+    if len(findings) < held.get("confirmed", 0):
+        remarks.append(f"This report holds {len(findings)} of the {held['confirmed']} confirmed findings in "
+                       "the case. It says so.")
+    if drafts and len(drafts) < held.get("draft", 0):
+        remarks.append(f"This report holds {len(drafts)} of the {held['draft']} drafts in the case. "
+                       "It says so.")
+    if selection["notes_included"] and selection["note_tag"]:
+        of = "" if selection["notes_in_case"] is None else f" of the {selection['notes_in_case']}"
+        remarks.append(f"Only notes with the tag \"{selection['note_tag']}\" are in this report: "
+                       f"{len(notes)}{of}. It says so.")
     assisted = sum(1 for item in findings if item["origin"] == "ai_assisted")
     if assisted:
         remarks.append(f"{assisted} confirmed finding(s) were drafted from a model's answer and are "
                        "marked as AI-assisted.")
-    unreviewed = sum(1 for ref in references if ref.get("type") == "ai_run"
-                     and ref.get("review_status") != "confirmed" and not ref.get("missing"))
+    runs = [ref for ref in references if ref["type"] == "ai_run" and not ref.get("missing")]
+    unreviewed = [ref for ref in runs if ref["review_status"] != "confirmed"]
+    quoted = sum(1 for ref in unreviewed if ref["quote"])
     if unreviewed:
-        remarks.append(f"{unreviewed} reference(s) lead to a model run that is not confirmed; the report "
-                       "names the run and its review status and does not repeat its text.")
+        remarks.append(f"{len(unreviewed)} reference(s) lead to a model run that is not confirmed; the "
+                       "report names the run and its review status and does not add its answer."
+                       + (f" {quoted} of them quote from that answer, as the examiner chose; the "
+                          "quotation is marked as a model's." if quoted else ""))
+    failed = sum(1 for ref in runs if ref["checks"] and (ref["checks"]["unknown_labels_count"]
+                                                         or ref["checks"]["quotations_not_found_count"]))
+    if failed:
+        remarks.append(f"{failed} reference(s) lead to a confirmed answer in which a label was never issued "
+                       "or a quotation was not found. The report says so beside the answer.")
     withdrawn = sum(1 for ref in references if ref.get("dataset_withdrawn"))
     if withdrawn:
         remarks.append(f"{withdrawn} reference(s) lead to a record of a withdrawn dataset.")
-    verification = content.get("history", {}).get("verification")
+    verification = content["history"]["verification"]
     if verification is None:
         if stored:
             remarks.append("Case verification was not run for this report.")
-    elif not verification["ok"]:
-        remarks.append(f"Case verification found {verification['problems']} problem(s). The report says so.")
+    else:
+        if not verification["ok"]:
+            least = "at least " if verification["problems_at_least"] else ""
+            remarks.append(f"Case verification found {least}{verification['problems']} problem(s). The "
+                           "report says so.")
+        if verification["not_checked_count"]:
+            remarks.append(f"Case verification left {verification['not_checked_count']} thing(s) unchecked. "
+                           "The report lists them.")
     return {"findings": len(findings), "drafts": len(drafts), "notes": len(notes),
-            "references": len(references), "findings_without_a_record": unsupported(findings),
+            "references": len(references),
+            "findings_without_a_record": sum(
+                1 for item in findings if not any(ref["type"] == "artifact" and not ref.get("missing")
+                                                  for ref in item["references"])),
             "remarks": remarks}

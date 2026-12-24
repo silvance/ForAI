@@ -193,8 +193,16 @@ does not show:
 * **Close in time is not connected.** The clocks of two devices are not synchronised
   with each other; each value is compared as it was placed.
 * A value whose source gave no time zone, or no time of day, is listed with that said
-  beside it when it falls inside the distance as placed. Such values placed *outside* the
-  distance that could lie inside it are counted, not listed; the *Timeline* shows them.
+  beside it when it falls inside the distance as placed. Such values - and values given
+  only to the minute - placed *outside* the distance that could lie inside it are
+  counted, not listed; the *Timeline* shows them where they were placed.
+* When this record's own time has no zone, no time of day or no seconds, the sentence
+  says so, counts the values that could lie inside the distance because of it, and says
+  that a listed value may in fact lie outside.
+* *Copy of this record* and *Duplicate of ART-n* mean that the stored content of the
+  two records is identical: it may be one record imported twice. The sentence counts
+  such records; none is left out.
+* When a scope is set, the sentence names it.
 * Values in the same evidence item as the record are counted, not listed: the
   *Timeline* is the view for those.
 * A record with no value that could be placed has nothing near it, and no time is made
@@ -393,6 +401,12 @@ count for each; hover over an item for the time range of those records.
   such). The note says for how many records in scope identifiers have been looked for.
   An identifier written differently on two devices - a number with and without its
   country code - is two identifiers and is not listed as shared.
+* The sentence above the list names every filter that is set. "0 identifier(s) that
+  pass them" is then a statement about those filters, not about the case. The text
+  filter ignores letter case in every script (but not accents).
+* *N copies* beside a record count means that so many of those records are flagged as
+  duplicates of another one counted there: two such records may be one record imported
+  twice.
 
 ### Names suggested by a model
 
@@ -805,8 +819,19 @@ read: section 3 says what the case holds, and your statement says what you exami
 * A finding drafted from a model's answer is marked **AI-assisted**.
 * A reference to a model run names the run, the model and your review of it. The
   model's answer is repeated only if you **confirmed** the run, and is marked
-  **AI-generated**; otherwise the report says that it is not repeated and why. Your own
-  quotation from an answer is shown, marked as quoted from a model's answer.
+  **AI-generated**. It comes with your review note, with the record behind each of its
+  labels, and with what the workbench's checks of that answer found (labels that were
+  never issued, quotations not found in the records). For a run you did not confirm the
+  report says that its answer is not repeated and why - or, where your finding quotes
+  from it, that only your quotation is repeated. That quotation is marked as quoted from
+  a model's answer.
+* A report says what it was made from: how many of the case's confirmed findings it
+  holds when you chose some of them, and the tag its notes were limited to. The first
+  row of the CSV file says the same.
+* A time whose source gave no time zone is given as written, with that said, and never
+  as a UTC time; it does not count as the earliest or latest time of the case.
+* Section 9 repeats what case verification did not check, and says "at least 20" where
+  its list of problems stopped at twenty.
 
 ### Preview, store, write
 
@@ -821,18 +846,27 @@ A stored report is written as:
   print layout. **For a PDF, open the HTML file in a browser and print it to PDF.**
 * **DOCX** - the same sections as a word-processor document.
 * **CSV** - findings, drafts and notes with their references, one row per reference. A
-  cell that a spreadsheet would take for a formula (it begins with `=`, `+`, `-` or `@`)
-  has an apostrophe put in front.
+  value that a spreadsheet could take for a formula has an apostrophe put in: at its
+  start when it begins with `=`, `+`, `-`, `@`, a tab or a line break, and inside it
+  after a `;`, tab or line break that such a sign follows (a spreadsheet may split the
+  value there). A list written with "- " is altered by this too; the JSON file has the
+  exact values.
 * **JSON** - the stored report itself, byte for byte. Its SHA-256 is the report's
   content hash, which is in the audit log.
 
 Each file is written to the exports folder; its name and SHA-256 are shown and recorded
 in the audit log. Writing the same stored report again gives the same file.
 
-In the HTML and DOCX files and on the page, control characters and characters that
-change the direction of text are written out, for example `[U+202E]`: with that
-character a file name stored as `gnp.exe` would otherwise be displayed as `exe.png`. The
-CSV and JSON files hold every value as stored.
+In the HTML and DOCX files and on the page, control characters, characters that change
+the direction of text and tag characters are written out, for example `[U+202E]`: with
+that character a file name stored as `gnp.exe` would otherwise be displayed as
+`exe.png`. Zero-width characters and soft hyphens, which some scripts need, are left as
+stored. The CSV and JSON files hold every value as stored.
+
+A stored report whose content no longer matches its SHA-256, or that is not of the
+structure this software writes (possible in an imported case), is neither shown nor
+written to any file; the page says so and offers no file. The list shows how many
+reports are stored when it shows only the newest.
 
 ## 18. Audit log
 

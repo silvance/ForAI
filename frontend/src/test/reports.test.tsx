@@ -72,6 +72,8 @@ const outline = { findings: 1, drafts: 1, notes: 0, references: 2, findings_with
 
 let stored: ReportMeta[];
 let archived: boolean;
+let total: number | null; // of stored reports, where it is not the number listed
+let refused: { status: number; code: string; message: string } | null;
 
 function install() {
   const calls: Call[] = [];
@@ -96,16 +98,17 @@ function install() {
         });
       }
       if (url.endsWith("/reports/preview")) return json(200, { outline: { ...outline, remarks: [] }, sections });
-      if (url.endsWith("/reports") && method === "GET") return json(200, { reports: stored });
+      if (url.endsWith("/reports") && method === "GET") return json(200, { reports: stored, total: total ?? stored.length });
       if (url.endsWith("/reports") && method === "POST") {
         if (!body.title.trim()) return json(422, { error: { code: "invalid", message: "a report needs a title" } });
         stored = [meta];
         return json(201, { report: meta, outline });
       }
+      if (url.endsWith(`/reports/${UUID}`) && refused) return json(refused.status, { error: { code: refused.code, message: refused.message } });
       if (url.endsWith(`/reports/${UUID}`)) return json(200, { report: meta, outline, sections });
       if (url.endsWith(`/reports/${UUID}/files`)) {
         if (body.format === "docx") {
-          return json(422, { error: { code: "report_unreadable", message: "this stored report does not have the structure this software writes; only its JSON file can be written" } });
+          return json(503, { error: { code: "export_not_written", message: "the file could not be written to the exports folder (disk full); nothing was recorded" } });
         }
         return json(201, {
           file_name: `CASE-001_20250320T100000_abc123.report.${body.format}`,
@@ -134,6 +137,8 @@ function mount(params: Record<string, string> = {}) {
 beforeEach(() => {
   stored = [];
   archived = false;
+  total = null;
+  refused = null;
   window.location.hash = "#/reports";
 });
 
@@ -161,6 +166,14 @@ describe("ReportDocument", () => {
     expect(within(draft as HTMLElement).getByText("DRAFT - not approved, not a finding")).toBeInTheDocument();
     expect(within(draft as HTMLElement).getByText("No supporting reference.")).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "fake-chat:latest" })).toBeInTheDocument();
+  });
+
+  it("never calls a model-assisted draft approved", () => {
+    const item = { type: "item" as const, label: "", ai_assisted: true, title: "", body: "", meta: "", references: [] };
+    render(<ReportDocument sections={[{ heading: "x", blocks: [{ ...item, draft: true }, { ...item, draft: false }] }]} />);
+    const [draft, other] = screen.getAllByText("AI-assisted");
+    expect(draft).toHaveAttribute("title", "Drafted from a model's answer; not approved by the examiner");
+    expect(other).toHaveAttribute("title", "Drafted from a model's answer, then saved by the examiner");
   });
 });
 
@@ -246,8 +259,34 @@ describe("ReportsPage", () => {
 
     // A refusal is said in the server's words; no file is offered.
     await user.click(screen.getByRole("button", { name: "DOCX" }));
-    expect(await screen.findByText(/only its JSON file can be written/)).toBeInTheDocument();
+    expect(await screen.findByText(/could not be written to the exports folder/)).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows an error and offers no file for a report the server refuses", async () => {
+    stored = [meta];
+    refused = { status: 409, code: "report_changed", message: "this stored report was changed after it was stored" };
+    install();
+    mount({ report: UUID });
+    expect(await screen.findByText(/was changed after it was stored/)).toBeInTheDocument();
+    for (const name of ["HTML", "DOCX", "CSV", "JSON"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.queryByText("ab".repeat(32))).toBeNull();
+    expect(screen.queryByRole("region", { name: "5. Reviewed findings" })).toBeNull();
+  });
+
+  it("says when not every stored report is listed", async () => {
+    stored = [meta];
+    total = 203;
+    install();
+    const { unmount } = mount();
+    expect(await screen.findByText("The case holds 203 stored reports. The newest 1 are listed here.")).toBeInTheDocument();
+    unmount();
+    total = 1;
+    mount();
+    expect(await screen.findByRole("button", { name: new RegExp("Gate code was shared") })).toBeInTheDocument();
+    expect(screen.queryByText(/The case holds/)).toBeNull();
   });
 
   it("stores nothing in an archived case", async () => {

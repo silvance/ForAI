@@ -174,6 +174,21 @@ def test_filters_narrow_the_list_and_the_counts(env, case: str) -> None:
     assert rest["next_offset"] is None and len(rest["items"]) == page["total"] - 2
 
 
+def test_the_text_filter_ignores_letter_case_in_every_script(env, tmp_path: Path) -> None:
+    case = env.make_case()
+    env.ingest(case, write(tmp_path, records=[
+        ("1", "2025-03-14T10:00:00Z", "a", "write to müller@example.org or петрова@example.org"),
+        ("2", "2025-03-14T11:00:00Z", "b", "or to user@example.org")]), mapping=MAPPING)
+    run(env, case)
+    for text, value in (("MÜLLER", "müller@example.org"), ("ПЕТРОВА", "петрова@example.org"),
+                        ("üll", "müller@example.org")):
+        got = query(env, case, text=text, kinds=["email"])
+        assert (list(values(got)), got["total"]) == ([value], 1), text
+    # Another letter is not another case, and the kind filter still holds.
+    assert query(env, case, text="MULLER", kinds=["email"])["total"] == 0
+    assert query(env, case, text="MÜLLER", kinds=["phone"])["total"] == 0
+
+
 def test_records_added_later_are_reported_as_not_examined_until_the_job_runs(env, case: str,
                                                                               tmp_path: Path) -> None:
     more = [("7", "2025-03-17T09:00:00Z", "y", "write to late@harborlane.example")]

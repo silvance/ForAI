@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from forai.api.deps import AppState, get_actor, get_case, get_state
 from forai.audit import Actor
 from forai.cases import CaseRef
-from forai.errors import Conflict, Invalid
+from forai.errors import Conflict, Invalid, NotFound
 from forai.settings import load_examiner
 
 router = APIRouter(prefix="/api")
@@ -91,7 +91,10 @@ def export_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get
 
 @router.get("/exports/{file_name}")
 def download_export(file_name: str, state: AppState = Depends(get_state)) -> FileResponse:
-    path = state.store.export_path(file_name)
+    try:
+        path = state.store.export_path(file_name)
+    except OSError as exc:         # a name longer than the file system can hold
+        raise NotFound("export not found") from exc
     # Always a download, never a page of this application: the translation file holds
     # evidence text, and is escaped, but it is not this application's markup.
     media = "application/zip" if file_name.endswith(".zip") else "application/octet-stream"

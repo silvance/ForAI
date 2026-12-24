@@ -10,6 +10,11 @@ the importer reads what a real program writes.
 | `libreoffice_text.docx` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to docx:"MS Word 2007 XML"` | `libreoffice_text.fodt`, written by hand |
 | `libreoffice_text.pdf` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to pdf` | `libreoffice_text.fodt` |
 | `pillow/*` (eleven pictures) | Pillow 13.0.0 (Linux), `python3 pillow/make_pictures.py pillow` | `pillow/make_pictures.py`: a drawn rectangle, Exif with a position, text values, comments, animations |
+| `report_format_1.json` | this software, before the content format of reports became 2 | a case of generated records, one of them with a time that has no zone |
+
+`report_format_1.json` is not a file of another program: it is a stored report as the
+earlier code wrote it, kept so that the reader for that format is tested against what
+was really stored and not against what the present code thinks it was.
 
 The text of `libreoffice_text.pdf` as the importer reads it was compared by hand with
 what `pdftotext` (poppler 24.02) gives for the same file.
