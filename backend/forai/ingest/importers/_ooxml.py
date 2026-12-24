@@ -32,6 +32,22 @@ DAMAGED = (zipfile.BadZipFile, EOFError, OSError, zlib.error, lzma.LZMAError)
 # asked for (RuntimeError), a part name that is not the text its entry says it is (ValueError).
 UNREADABLE = (*DAMAGED, RuntimeError, ValueError)
 MAX_RELATIONS_PART = 64 * 2**20
+
+
+def stored_name(info: zipfile.ZipInfo) -> str:
+    """A member's name as the archive holds it.
+
+    ``ZipInfo.filename`` is not that: Python turns the path separator of the machine it
+    runs on into ``/``, so that on Windows a name written with a backslash comes out with
+    a slash - the same archive then has other names there than on Linux, and a part that
+    one machine finds the other does not. (Seen when the first archive with such a name
+    was read on Windows.) The name is cut at a NUL byte, as Python cuts it everywhere.
+    """
+    return info.orig_filename.split("\x00", 1)[0]
+
+
+def stored_names(archive: zipfile.ZipFile) -> list[str]:
+    return [stored_name(info) for info in archive.infolist()]
 _BLOCK = 1 << 20
 
 
@@ -54,7 +70,7 @@ class Package:
                 raise ImportError_(f"this is {old_format} or an encrypted {what}; this importer "
                                    f"reads the unencrypted XML-based format only") from exc
             raise ImportError_(f"the file cannot be opened as a {what}: {exc}") from exc
-        self.names = {info.filename: info for info in self.zip.infolist()}
+        self.names = {stored_name(info): info for info in self.zip.infolist()}
 
     def close(self) -> None:
         self.zip.close()

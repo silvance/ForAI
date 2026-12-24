@@ -312,7 +312,12 @@ is not finished because it works on Linux.
   5.1 the exit code of `native | Select-Object -First 1` cannot be relied on (the
   installer took a working Python for a missing one); `Path.write_text` turns every
   `"\n"` into `"\r\n"` there, also inside a quoted CSV field, so a test that compares a
-  stored field with the text it wrote passes `newline="\n"`; and an import is several
+  stored field with the text it wrote passes `newline="\n"`; `zipfile` gives a
+  member's name with the machine's path separator turned into `/`, so an archive member
+  named with a backslash had another name on Windows, and a workbook with such part
+  names was a workbook there and none on Linux (take names with
+  `importers/_ooxml.py::stored_name`, never `ZipInfo.filename`, `namelist()` or
+  `is_dir()`); and an import is several
   times slower there than on Linux (`scripts/measure_import.py`, figures in
   `docs/KNOWN_LIMITATIONS.md`), so a time limit sized on Linux fails on Windows; and
   flushing a file to the disk costs milliseconds there, so anything that flushes per

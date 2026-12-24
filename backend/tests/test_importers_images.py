@@ -4,6 +4,7 @@ never decoded; one file, or an archive of them."""
 from __future__ import annotations
 
 import hashlib
+import os
 import struct
 import zipfile
 from pathlib import Path
@@ -344,11 +345,16 @@ def test_archives_that_lie_or_are_too_much(generator, tmp_path: Path, monkeypatc
 
     # One picture too large, the others read; the large one is listed, not unpacked.
     monkeypatch.setattr(image_files, "MAX_PICTURE", 2000)
-    got = read(
-        archive(
-            "large.zip", {"a.png": png, "big.png": big, "dir/": b"", "../../up.png": png, "C:\\abs.png": png}
-        )
+    # (A name with a backslash is put in afterwards: written on Windows it would be stored
+    # with a slash, and read there it was given with one until the importer took names
+    # as the archive holds them.)
+    large = archive(
+        "large.zip", {"a.png": png, "big.png": big, "dir/": b"", "../../up.png": png, "C:_abs.png": png}
     )
+    held = large.read_bytes()
+    assert held.count(b"C:_abs.png") == 2
+    large.write_bytes(held.replace(b"C:_abs.png", b"C:\\abs.png"))
+    got = read(large)
     assert [(r.locator, r.fields["file_name"]) for r in got[:-1]] == [
         ("member:1", "a.png"),
         ("member:4", "../../up.png"),
@@ -504,3 +510,30 @@ def test_pictures_written_by_another_program() -> None:
     png = got["pillow.png"].fields
     assert png["text:Title"] == "A fictional title" and png["text:Description"] == "Zażółć gęślą jaźń"
     assert png["text:Comment"] == "a long comment " * 100
+
+
+def test_a_member_has_the_name_the_archive_holds_on_every_machine(
+    generator, tmp_path: Path, monkeypatch
+) -> None:
+    """Python gives a member's name with the machine's path separator turned into a slash:
+    on Windows `DCIM\\a.png` came out as `DCIM/a.png`, and a member named `folder\\` was a
+    folder there and a file elsewhere. Read here as on Windows, the names stay as stored."""
+    png = generator.png_bytes(generator.canvas(2, 2, (5, 5, 5)))
+    path = tmp_path / "names.zip"
+    generator.write_zip(path, {"DCIM_a.png": png, "folder_": png, "plain/b.png": png})
+    path.write_bytes(
+        path.read_bytes().replace(b"DCIM_a.png", b"DCIM\\a.png").replace(b"folder_", b"folder\\")
+    )
+    here = [(r.locator, r.fields.get("file_name")) for r in read(path)]
+    assert here == [
+        ("member:1", "DCIM\\a.png"),
+        ("member:2", "folder\\"),
+        ("member:3", "plain/b.png"),
+        ("archive", "names.zip"),
+    ]
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "sep", "\\")
+        with zipfile.ZipFile(path) as archive:  # (this is what the standard library then says)
+            assert archive.namelist()[0] == "DCIM/a.png"
+        assert [(r.locator, r.fields.get("file_name")) for r in read(path)] == here
+        assert image_files.picture_bytes(path, "member:1") == png

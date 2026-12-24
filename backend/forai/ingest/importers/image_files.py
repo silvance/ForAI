@@ -30,7 +30,7 @@ from typing import Any
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
 from forai.ingest.importers import _image
-from forai.ingest.importers._ooxml import DAMAGED
+from forai.ingest.importers._ooxml import DAMAGED, stored_name
 from forai.ingest.registry import register
 
 MAX_PICTURE = 256 * 1024 * 1024            # bytes of one picture file
@@ -112,7 +112,7 @@ class ImageFilesImporter(Importer):
             return None
         try:
             with zipfile.ZipFile(path) as archive:
-                names = [info.filename.lower() for info in archive.infolist()[:5000]]
+                names = [stored_name(info).lower() for info in archive.infolist()[:5000]]
         except (*DAMAGED, NotImplementedError):
             return None
         if any(name.endswith(_NAMES) for name in names):
@@ -148,7 +148,7 @@ class ImageFilesImporter(Importer):
             others = encrypted = folders = 0
             for number, info in enumerate(members, start=1):
                 done += info.compress_size
-                if info.is_dir():
+                if stored_name(info).endswith("/"):   # (is_dir() answers by the machine's separator)
                     folders += 1
                     continue
                 if limit is not None and pictures >= limit:
@@ -174,7 +174,7 @@ class ImageFilesImporter(Importer):
                 if reason:
                     others += 1
                     if len(other) < _MAX_LISTED:
-                        other.append(f"{info.filename} | {info.file_size} bytes | {reason}")
+                        other.append(f"{stored_name(info)} | {info.file_size} bytes | {reason}")
                     continue
                 unpacked += len(data)
                 if unpacked > _MAX_ARCHIVE:
@@ -184,7 +184,7 @@ class ImageFilesImporter(Importer):
                 picture = _image.read(data)
                 assert picture is not None          # its first bytes were looked at above
                 pictures += 1
-                yield _record(f"member:{number}", info.filename, data, picture)
+                yield _record(f"member:{number}", stored_name(info), data, picture)
                 if progress:
                     progress(int(done * scale))
             if limit is not None:

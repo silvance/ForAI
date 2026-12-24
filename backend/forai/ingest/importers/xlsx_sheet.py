@@ -50,6 +50,7 @@ from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRe
 from forai.ingest.importers import _xml
 from forai.ingest.importers._ooxml import DAMAGED as _DAMAGED
 from forai.ingest.importers._ooxml import UNREADABLE as _UNREADABLE
+from forai.ingest.importers._ooxml import stored_name, stored_names
 from forai.ingest.importers._xml import END, START, TEXT, UNRESOLVED
 from forai.ingest.registry import register
 from forai.util import RawNumber
@@ -269,7 +270,7 @@ class _Workbook:
                                    "workbook; this importer reads unencrypted .xlsx files only") from exc
             raise ImportError_(f"the file cannot be opened as an .xlsx workbook: {exc}") from exc
         try:
-            self.names = {info.filename: info for info in self.zip.infolist()}
+            self.names = {stored_name(info): info for info in self.zip.infolist()}
             self.sheets: list[dict[str, Any]] = []
             self.date1904 = False
             self.date_styles: set[int] = set()
@@ -492,7 +493,7 @@ class XlsxSheetImporter(Importer):
             return None
         try:
             with zipfile.ZipFile(path) as archive:
-                names = set(archive.namelist())
+                names = set(stored_names(archive))
         except _UNREADABLE:
             return None
         if "[Content_Types].xml" not in names or not any(n.startswith("xl/") for n in names):

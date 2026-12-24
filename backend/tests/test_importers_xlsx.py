@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import lzma
+import os
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -656,3 +657,25 @@ def test_whatever_the_archive_does_the_answer_is_a_sentence(book, generator, tmp
         assert package.digest("xl/worksheets/sheet1.xml", 10**6) == (info.file_size, None)
     finally:
         package.close()
+
+
+def test_a_part_is_found_under_the_name_the_archive_holds_on_every_machine(book, monkeypatch) -> None:
+    """Python gives part names with the machine's path separator turned into a slash, so a
+    workbook whose parts are named with backslashes was a workbook on Windows and none on
+    Linux. It is the same on both: the parts are not where the workbook says they are."""
+    path = book()
+    held = path.read_bytes()
+    assert held.count(b"xl/worksheets/sheet1.xml") == 2
+    path.write_bytes(held.replace(b"xl/worksheets/sheet1.xml", b"xl\\worksheets\\sheet1.xml"))
+
+    def outcome() -> str:
+        with pytest.raises(ImportError_) as refused:
+            rows(path)
+        return str(refused.value)
+
+    here = outcome()
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "sep", "\\")
+        with zipfile.ZipFile(path) as archive:  # (what the standard library then says)
+            assert "xl/worksheets/sheet1.xml" in archive.namelist()
+        assert outcome() == here

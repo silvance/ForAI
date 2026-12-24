@@ -91,7 +91,9 @@ state what they do not show, and nothing is merged).
 
 ## Phase 4 – Hardening
 
-1. Security review against `THREAT_MODEL.md`, including each new parser.
+1. Security review against `THREAT_MODEL.md`, including each new parser. Known and
+   waiting for it: the pages show direction-override characters in evidence text as the
+   browser lays them out (the report files write them out; `KNOWN_LIMITATIONS.md`).
 2. Performance work with million-artifact synthetic cases (ingestion rate, search latency,
    embedding throughput; decide on an approximate vector index and a trigram index).
 3. Broader automated tests: property-based parser tests, end-to-end browser tests.

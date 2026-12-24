@@ -186,6 +186,13 @@ fails without it.
   the SQLite, XML and workbook readers were removed one at a time: every removal failed
   a test, except one or two - depending on the SQLite library - that change nothing).
 
+* **Found by the Windows run of the tests:** Python's `zipfile` gives a member's name with
+  the machine's path separator turned into a slash. A picture in an archive under a name
+  with a backslash was recorded under another name on Windows than on Linux, a member
+  named `folder\` was a folder on one and a file on the other, and a workbook or
+  document whose parts are named with backslashes was read on Windows and refused on
+  Linux. Names are now taken as the archive holds them, on every machine.
+
 Not fixed, and listed in `docs/KNOWN_LIMITATIONS.md`: a message over 64 MiB still ends a
 mailbox; a legitimate SQLite row near the limit costs two and a half times its size; a
 workbook's small parts may each be 64 MiB and slow to read; HTML dense in markup reads

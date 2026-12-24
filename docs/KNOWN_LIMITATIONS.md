@@ -344,9 +344,14 @@ Not shown by any of this: anything listed in the table above.
   pasted from a record into a criterion gets the standing of the examiner's own words.
   A link to the Translation page can carry a language name in its address; it is shown
   in the form before anything is asked of a model.
-* **Text from a model can contain invisible direction marks** (Unicode bidirectional
-  controls, zero-width characters). Control characters are removed from what a model
-  returns; these are not, and they can make a line read differently from what it holds.
+* **Text can contain invisible direction marks** (Unicode bidirectional controls,
+  zero-width characters), and the pages show text as the browser lays it out. That
+  holds for what a model returns (control characters are removed from it; these are
+  not) and for evidence: a file name that holds a right-to-left override reads in the
+  page differently from what is stored - the classic way of making `...gpj.exe` look
+  like `...exe.jpg`. The stored value is unchanged, the report files (HTML, DOCX)
+  write such characters out as `[U+202E]`, and the record's stored original can be
+  copied; the pages themselves do not write them out yet.
 * **A failed job's message** is the error as the program raised it and can name a path
   on the workstation. It is shown in the job list and written to the audit log.
 * **Requests are not limited in size** except uploads. A local program that may call
@@ -405,7 +410,10 @@ Not shown by any of this: anything listed in the table above.
   millisecond and never into the next day. Days before 1 March 1900 are counted
   differently by different programs (observed with the LibreOffice file) and carry a
   warning. The time zone of a date in a workbook is never stored in the file.
-  Password-protected workbooks, `.xls` and `.xlsb` are not read. Comments, charts,
+  A workbook or document whose parts are named with backslashes inside the archive (some
+  programs other than Excel and Word have written such files) is refused: the parts are
+  looked for under the names the format defines. Password-protected workbooks, `.xls`
+  and `.xlsb` are not read. Comments, charts,
   images, defined names, phonetic guides and macros are ignored (macros are never
   run). Rows are read where they stand in the file: a row whose number is missing or
   impossible is counted from the row before, rows out of order are not sorted, and

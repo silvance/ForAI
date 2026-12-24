@@ -32,7 +32,7 @@ from typing import Any
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
 from forai.ingest.importers import _xml
-from forai.ingest.importers._ooxml import UNREADABLE, Package
+from forai.ingest.importers._ooxml import UNREADABLE, Package, stored_names
 from forai.ingest.registry import register
 
 _MAX_PART = 4 * 2**30                  # one part of text, unpacked
@@ -349,7 +349,7 @@ class DocxImporter(Importer):
             return None
         try:
             with zipfile.ZipFile(path) as archive:
-                names = set(archive.namelist())
+                names = set(stored_names(archive))
         except UNREADABLE:
             return None
         if "[Content_Types].xml" not in names or not any(n.startswith("word/") for n in names):
