@@ -37,6 +37,10 @@ jobs:
         # Each test by name, the slowest listed, and a dump of every thread's stack if one
         # test runs for three minutes: a hang on one platform must name itself.
         run: python -m pytest -v -o faulthandler_timeout=180 --durations=20
+      - name: The PDF reading process behind a virtual environment's interpreter
+        # An installed workbench runs in a virtual environment, whose interpreter is a
+        # launcher on Windows: the reading process is started and ended through it.
+        run: python ../.github/scripts/pdf-behind-launcher.py
       - name: Lint
         run: python -m ruff check . ../scripts
       - name: Import speed on this machine

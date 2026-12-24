@@ -377,8 +377,12 @@ high, 12 medium, 9 low, and 25 of 27 one-line changes that no test noticed.
 * **On Windows** the first run of all this passed but for one test: its stand-in for
   the reading process wrote the line of exactly the largest size with `print`, which
   ends a line with two bytes there, so the line was one byte over. The stand-in writes
-  bytes now, as the reading process itself always did. The reading process behind the
-  virtual environment's launcher was started, read, stopped and ended in those runs.
+  bytes now, as the reading process itself always did. In that run the test with a
+  launcher put before the reading process passed on Windows too (the process behind it
+  ended and let go of the file). The test job uses the machine's Python, not a virtual
+  environment, so it now runs the PDF tests once more with the interpreter of one
+  (`.github/scripts/pdf-behind-launcher.py`) - on Windows that is the launcher an
+  installed workbench has.
 * **Phase gate:** `tests/test_phase3_gate.py` - one case with a file for every
   importer, a described picture, the comparisons across evidence and a stored report
   with its files is exported, deleted and imported, verifies, and reads the same

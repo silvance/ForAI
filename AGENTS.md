@@ -316,7 +316,9 @@ The workbench will primarily be run on Windows; Linux is where it is developed. 
 is not finished because it works on Linux.
 
 * `.github/workflows/tests.yml` runs on every push, on a hosted Windows machine: the
-  backend suite, the frontend checks, and `.github/scripts/windows-install-check.ps1`
+  backend suite (and the PDF tests once more with a virtual environment's interpreter,
+  which is a launcher there: `.github/scripts/pdf-behind-launcher.py`), the frontend
+  checks, and `.github/scripts/windows-install-check.ps1`
   (offline bundle, `install-offline.bat`, both start scripts, the second-copy refusal,
   the demonstration). Read its result after pushing (`gh api
   repos/<owner>/<repo>/actions/runs`) and fix what it finds before calling a change done.
