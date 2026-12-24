@@ -6,6 +6,43 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### Phase 4: hardening (in progress)
+
+Plan and order of work: `docs/PHASE4_PLAN.md`.
+
+#### Added: the application used in a real browser by the checks (package 3b)
+
+* Browser tests (`frontend/e2e`, Playwright 1.63.0, a development tool only: nothing of
+  it is in the built interface or in the offline bundle). The built interface is used in
+  Chromium against the real server, with the generated data and the scripted model: 44
+  tests, from the first start of an empty workbench (examiner profile, a case, a file
+  chosen and one dropped, preview, mapping, import with its progress) through search,
+  a streamed answer with its references, the examiner's notes and a confirmed finding,
+  every other page, a report file that is downloaded and compared with its hash, the
+  audit log and its verification, export, deletion and import of a case, themes, panes,
+  keys and a list of 3,000 records, to accounts over HTTPS. A new job of the checks runs
+  them on Windows and on Linux on every push.
+* Every one of them fails for any request to another address than the server's, any
+  error in the console, any violation of the content policy and any dialog that the test
+  did not announce; one test opens all 16 pages and looks for a control without a name.
+* 26 things were broken one at a time in a copy, among them unseen characters no longer
+  written out, a model's text drawn as markup, a web font from another address, a cookie
+  without `HttpOnly`: a test noticed each.
+* **Found by them and fixed:** when `j` or `k` was held, or pressed again quickly, rows
+  were skipped - twenty presses moved the selection by seventeen rows, ten at once by
+  one. The next row was counted from the selection as the page last drew it.
+* Seen while writing them and corrected:
+  * The Evidence page named two file formats as those that are read; it now says that
+    the importer is named after the file's format and that the preview says which.
+  * The coverage statement of a keyword and of a regular-expression search did not say
+    how many records the scope held, as the full-text one does; a scope narrowed by a
+    forgotten filter could not be seen in it.
+  * The import dialog offers the file's name as the dataset's name in a field, which
+    draws a direction-changing character instead of writing it out; the name is now
+    written out beside the field when it holds such a character.
+  * The progress of an import was two numbers without saying that they are bytes.
+* **Not tried**: any browser but Chromium without a window; Edge; a real screen.
+
 ### Phase 3: advanced capabilities
 
 Plan and order of work: `docs/PHASE3_PLAN.md`.

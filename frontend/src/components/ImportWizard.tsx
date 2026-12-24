@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, post } from "../api/client";
 import type { EvidenceItem, Mapping, PreviewResult, SourceFile } from "../api/types";
 import { formatBytes, formatUtc } from "../lib/format";
+import { holdsUnseen } from "../lib/unseen";
 import { useApp } from "../state/app";
 import { ErrorNote, Modal, Note, TsBadge } from "./common";
 import { changedOptions, ImporterOptions } from "./ImporterOptions";
@@ -297,6 +298,12 @@ export function ImportWizard({
                 <div className="field">
                   <label htmlFor="wiz-name">Dataset name</label>
                   <input id="wiz-name" type="text" value={name} onChange={(e) => setName(e.target.value)} />
+                  {holdsUnseen(name) ? (
+                    // A field shows a name as the browser draws it; here it is written out.
+                    <p className="muted" role="note">
+                      This name holds characters that cannot be seen. Written out: {name}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="field">
                   <label htmlFor="wiz-evidence">Evidence item</label>

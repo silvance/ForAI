@@ -92,6 +92,10 @@ export function VirtualTable<T>({
       const current = state.rows.findIndex((row) => state.rowKey(row) === state.selectedKey);
       const next = Math.max(0, Math.min(state.rows.length - 1, current === -1 ? 0 : current + delta));
       state.onSelect(state.rows[next], next);
+      // The selection comes back only after the page has drawn itself again. A key that is
+      // held, or pressed again before that, would start from the row before: presses were
+      // lost (seen in the browser tests). The next press starts from where this one went.
+      state.selectedKey = state.rowKey(state.rows[next]);
       virtualizer.scrollToIndex(next, { align: "auto" });
     };
     window.addEventListener(ROW_MOVE_EVENT, onMove);

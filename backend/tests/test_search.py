@@ -117,6 +117,14 @@ def test_keyword_and_regex_scans(env, case: str) -> None:
     exact = search(env, case, "4471#", mode="keyword")
     assert exact["total"] == 1 and "\x024471#\x03" in exact["hits"][0]["snippet"]
     assert exact["coverage"]["scan_complete"] is True
+    # The statement names the size of the scope, so that a narrowed one is seen as that.
+    whole = exact["coverage"]["scope_artifacts"]
+    assert whole > 10 and exact["coverage"]["statement"] == (
+        f"Every artifact in scope was scanned: the scope holds {whole}.")
+    for mode in ("keyword", "regex"):
+        narrow = search(env, case, "pier", mode=mode, scope={"artifact_types": ["web visit"]})
+        held = narrow["coverage"]["scope_artifacts"]
+        assert 0 < held < whole and narrow["coverage"]["statement"].endswith(f"the scope holds {held}.")
     assert search(env, case, "PIER 9", mode="keyword")["total"] >= 5
     assert search(env, case, "PIER 9", mode="keyword", case_sensitive=True)["total"] == 0
     assert search(env, case, "müller", mode="keyword")["total"] == 1  # Unicode case folding

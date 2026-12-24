@@ -111,6 +111,7 @@ backend/forai/
   security.py               Host/Origin/application-header checks, response headers, safe 500s
 backend/tests/              pytest suite; fake_inference.py is a scripted fake endpoint
 frontend/src/               React UI (pages/, components/, api/, lib/, state/)
+frontend/e2e/               browser tests (Playwright); server.py starts the real server for them
 samples/synthetic/          generator + generated fictional data
 scripts/                    launch, offline bundle, smoke test, toy-model builder, demo,
                             import measurement
@@ -125,12 +126,15 @@ docs/                       design and user documentation
 # backend (from backend/)
 uv sync                         # or: pip install --require-hashes -r requirements.lock.txt -r requirements-dev.lock.txt
 .venv/bin/python -m pytest      # must pass
-.venv/bin/ruff check .          # must be clean
+.venv/bin/ruff check . ../scripts ../frontend/e2e    # must be clean
 
 # frontend (from frontend/)
 npm ci
 npm run typecheck && npm test   # must pass
 npm run build                   # output: frontend/dist (not committed)
+npm run e2e -- --trace off      # browser tests against the real server and the built UI; needs
+                                # backend/.venv (or FORAI_E2E_PYTHON) and, once, on a development
+                                # machine with a network: npx playwright install chromium
 
 # whole application with synthetic data and a fake model
 backend/.venv/bin/python scripts/demo.py
@@ -350,6 +354,13 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   same set as `reports/render.py`: change both together). Do not call `createElement`
   or set text or markup on a DOM node in a page (`tests/test_hardening.py` refuses it);
   take a selection with `selectedText`, which puts the stored characters back.
+* A browser test imports `test` from `e2e/support/test.ts`, never from Playwright: its
+  guard fails the test for any request elsewhere, console error, policy violation or
+  dialog. One that is meant to happen is announced with `guard.expect` (a refused request
+  is a console error too). Find controls by role and name, wait for what the page says
+  and never for a time, and give a test that changes something its own case
+  (`workbench.newCase`). `e2e/server.py` stays out of `scripts/`, which is copied into
+  the offline bundle; Playwright stays a development dependency at one exact version.
 * Tests accompany behaviour. Use the fake inference server for anything involving a
   model; never make tests depend on a real model or on the network. An assertion that
   cannot fail is not a test. The full backend suite takes a few minutes
@@ -431,7 +442,7 @@ record the result in `docs/KNOWN_LIMITATIONS.md` when they do.
 
 ## Before finishing a change
 
-1. `pytest`, `ruff check`, `npm run typecheck`, `npm test`, `npm run build` all pass, and
+1. `pytest`, `ruff check`, `npm run typecheck`, `npm test`, `npm run build`, `npm run e2e` all pass, and
    after the push the Windows jobs of `.github/workflows/tests.yml` pass too.
 2. New behaviour has tests, including a hostile-input case where input is evidence-derived.
 3. Documentation, changelog and limitations are updated.

@@ -11,6 +11,8 @@ build/
 # Node
 node_modules/
 frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 # Runtime data — never commit case data
 /data/
 forai-data/

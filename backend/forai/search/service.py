@@ -291,8 +291,11 @@ def _scan(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, Any]) 
     cov = result["coverage"]
     cov.update(scan_complete=complete, scanned_through_id=scanned_through, max_id=max_id)
     if complete:
+        # With the number, as the full-text statement has it: a scope narrowed by a filter
+        # that was forgotten is seen by its size.
         cov["statement"] = (f"Every artifact in scope was scanned"
-                            f"{' from the continuation point' if req.after_id else ''}.")
+                            f"{' from the continuation point' if req.after_id else ''}: "
+                            f"the scope holds {cov['scope_artifacts']}.")
     else:
         cov["statement"] = (f"Scan stopped at artifact ART-{scanned_through} of ART-{max_id} "
                             "(result limit or time budget reached). Artifacts after that point "

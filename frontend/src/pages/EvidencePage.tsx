@@ -291,7 +291,7 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
         <section className="panel">
           <header>
             <h2>Import a file</h2>
-            <span className="muted">CSV / TSV and JSON / JSON Lines (generic importers)</span>
+            <span className="muted">read by an importer named after the file's format; the preview says which</span>
           </header>
           <div className="body stack">
             <div
@@ -516,6 +516,7 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                           <span className="mono">
                             {formatCount(job.progress_current)}
                             {job.progress_total > 0 ? ` / ${formatCount(job.progress_total)}` : ""}
+                            {job.kind === "ingest" ? " bytes" : ""}
                           </span>
                         </td>
                         <td>
