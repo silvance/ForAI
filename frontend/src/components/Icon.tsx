@@ -34,6 +34,7 @@ const PATHS: Record<string, string> = {
   flag: "M3.5 14V2.5M3.5 3h8l-1.5 2.8L11.5 8.5h-8",
   dup: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
   bookmark: "M4 2h8v12l-4-3-4 3z",
+  pages: "M5.5 3.5h5L13 6v8.5H5.5zM10.5 3.5V6H13M3 12V1.5h6",
   picture: "M2 3h12v10H2zM2 11l3.5-3.5 2.5 2.5 2-2 4 4M10.5 6.2a.7.7 0 1 0 0-1.4.7.7 0 0 0 0 1.4",
   clock: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM8 4.5V8l2.5 1.5",
   note: "M2.5 2.5h11v8l-3 3h-8zM10.5 13.5v-3h3M5 5.5h6M5 8h4",

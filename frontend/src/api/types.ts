@@ -933,6 +933,66 @@ export interface CommSummary {
   review: Review;
 }
 
+export interface DocumentDataset {
+  dataset_id: number;
+  name: string;
+  importer: string;
+  import_status: string;
+  withdrawn: boolean;
+  evidence_number: string | null;
+  records: number;
+  summaries: number;
+  contradiction_lists: number;
+}
+
+export interface DocumentRef {
+  label: string;
+  artifact_id: number;
+  dataset_id: number;
+  dataset_name: string;
+  locator: string;
+  position: number | null;
+}
+
+export interface DocumentSide {
+  label: string;
+  given_label: string;
+  quote: string;
+  quote_status: string;
+  ref: DocumentRef | null;
+}
+
+export interface DocumentResult {
+  run_id: number;
+  kind: string;
+  status: "completed" | "cancelled" | "failed";
+  started_at: string;
+  finished_at: string;
+  model: string;
+  examiner_name: string;
+  template_version: string;
+  error: string;
+  parts: { dataset_id: number; dataset_name: string; import_status: string; total: number; first_position: number; last_position: number; records: number }[];
+  records: number;
+  flagged: string[];
+  coverage_statement: string;
+  unusable: string;
+  statements: { text: string; status: string; labels: string[]; unverified_quotes: string[]; refs: DocumentRef[] }[];
+  items: { about: string; status: string; first: DocumentSide; second: DocumentSide }[];
+  dropped: Record<string, number>;
+  summary: Record<string, number>;
+  method: string;
+  warnings: string[];
+  withdrawn_datasets: string[];
+  review: Review;
+}
+
+export interface DocumentResults {
+  items: DocumentResult[];
+  total: number;
+  statement: string;
+}
+
 export interface CommThread {
   id: number;
   dataset_id: number;

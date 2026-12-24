@@ -156,6 +156,18 @@ def seed(base: str, fake_url: str, data: Path) -> None:
         ok(c.post(f"/api/cases/{case}/pictures/describe",
                   json={"dataset_id": datasets["pictures.zip"], "max_pictures": 3}))
         wait(c, case)
+        # What the scripted model returns about documents: a "summary" of the statement and
+        # a "list of contradictions" over the statement and the delivery note. It compares
+        # nothing - it pairs the first two records with a number - which shows how such a
+        # list and the checks of its quotations look, not what a model would find.
+        if "statement.docx" in datasets and "delivery_note.pdf" in datasets:
+            ok(c.post(f"/api/cases/{case}/documents/analyse", json={
+                "task": "summary", "parts": [{"dataset_id": datasets["statement.docx"]}]}))
+            wait(c, case)
+            ok(c.post(f"/api/cases/{case}/documents/analyse", json={
+                "task": "contradictions", "parts": [{"dataset_id": datasets["statement.docx"]},
+                                                    {"dataset_id": datasets["delivery_note.pdf"]}]}))
+            wait(c, case)
         spanish = ok(c.post(f"/api/cases/{case}/search", json={
             "query": "Córdoba", "scope": {"dataset_ids": [chat["dataset_id"]]}}))["hits"]
         if spanish:

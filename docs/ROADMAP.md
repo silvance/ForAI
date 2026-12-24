@@ -77,8 +77,15 @@ state what they do not show, and nothing is merged).
    one file or a ZIP archive: metadata read, picture not decoded). *Not built:*
    tool-specific profiles built from sanitised
    samples of AXIOM, Cellebrite, ALEAPP, iLEAPP, KAPE, X-Ways and Autopsy exports.
-2. **Document analysis** – page/paragraph references, collection summaries, multi-document
-   questions, contradiction reports.
+2. **Document analysis** – *built:* page and paragraph references (each page or
+   paragraph is a record, so a question over documents cites one); a model's summary of
+   a stretch of one dataset, read in the order of the file; a model's list of what in
+   the records of up to eight datasets it reads as contradicting, each entry with the
+   words of both records, looked for by the server in the record named. Each is a
+   recorded run that says which records the model was and was not given. *Not built:*
+   a summary of a whole collection in one step (a long file is read in stretches, each
+   its own run; nothing joins them), and any statement by the software that two records
+   do contradict each other - that is the examiner's.
 3. **Multimodal** – *built:* a locally hosted vision model describes one picture per
    request; the description is a recorded run, labelled as a model's, reviewed by the
    examiner like any run, and not searchable as if it were evidence. *Not built:* local

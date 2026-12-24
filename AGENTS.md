@@ -83,6 +83,10 @@ backend/forai/
                             values near a record's in time (computed on request, never stored)
   reports/                  a report as a stored record (records.py), its assembling from
                             the case (build.py), its files and the page's layout (render.py)
+  documents/                what a model wrote about the records of datasets read in the
+                            order of the file: a summary of one, a list of what it reads
+                            as contradicting in several (recorded runs, nothing stored
+                            beside them); the checks of labels and quotations, the job
   pictures/                 the picture behind a picture record, read again from the stored
                             source and compared with the record's hash (service.py); what a
                             model wrote about one, as recorded runs, and the job (describe.py)
@@ -256,6 +260,12 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   nothing of `forai`, and is never imported by it; whatever it writes back is checked
   value by value. Do not call `pypdf` from the server process, and do not add a second
   such parser without the same separation.
+* A model's list of contradictions (`forai/documents/analysis.py`) is shown as a list a
+  model made. The server says of each quotation whether it stands in the record named,
+  and never that two records contradict each other; no entry is removed for failing a
+  check, an empty list is said not to be a finding, and the result names the records
+  the model was and was not given. A record with instruction-like text is part of the
+  document and is given with the others: the whole result then carries the warning.
 * A picture is never decoded by this software: the importer reads what a file says about
   itself, block by block. Whatever does decode one - the browser, the model server - gets
   it only through `pictures/service.py::load`, which checks the record's SHA-256 and then

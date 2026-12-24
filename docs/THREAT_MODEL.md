@@ -458,6 +458,16 @@ Controls
   because of its writing system or because a model returned nothing for it. A writing
   system is not reported as a language.
 
+* Documents: a model's list of contradictions is shown as a list a model made. Each
+  quotation is looked for in the record the model named for it, as that record was
+  given, and the result is shown per quotation; a pair is never removed and never
+  promoted - "both quotations stand in their records" is the most the software says,
+  with the sentence that this does not mean they contradict. An empty list is shown
+  with the sentence that it is not a finding. The result says which records of which
+  dataset were given and which were not. A record with instruction-like text cannot be
+  asked about alone here (it is part of the document): it is given fenced with the
+  others and the whole result carries a warning that names it.
+
 * Triage: a model's rating only orders a list. The queue contains every record in scope
   whatever its rating; "not assessed" is shown as such and ranked above "low"; the
   coverage statement counts what was not rated; "low" is explained wherever it is shown

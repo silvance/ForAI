@@ -1067,6 +1067,37 @@ Not shown by any of this: anything listed in the table above.
   connected, and the interface has not been tried against one.
 * Not measured on a large case: the queue is counted per request over the dataset.
 
+## Documents: summaries and lists of contradictions
+
+* **The software does not find contradictions; a model lists what it reads as one.**
+  The server checks only that each quotation stands in the record the model named. Two
+  quotations that are both found can be about different things, can agree, or can be a
+  text and its own correction. A model can also miss a contradiction that is there: an
+  empty list is not a result about the documents.
+* **Only what fits is compared.** One request holds at most 200 records and what the
+  model's context window takes; of a record over 8,000 characters the beginning is
+  given. Records in different stretches of a long file are never compared with each
+  other, and nothing joins the summaries of several stretches into one. The result says
+  which records were given; it cannot say what the others would have changed.
+* **A "document" is a dataset in the order of its records.** That is the order of pages
+  or paragraphs for a PDF or DOCX. For a spreadsheet or a database table it is the order
+  of rows, which may mean nothing. A document imported as several datasets is several.
+* **The record text is the searchable text**, in which each value follows the name of
+  its field ("text: …", "author: …"). A model may quote a field name with the words;
+  such a quotation is found, since it stands in what the model was given.
+* **A record with instruction-like text is given with the others.** It is part of the
+  file, and leaving it out would leave out what the document says. It is fenced and
+  marked like every record, and the result carries a warning that names it - but a model
+  that follows it can leave pairs out or make statements up, and no check of quotations
+  shows what is missing. A triage batch asks about such a record alone; a summary or a
+  comparison cannot, by its nature.
+* **Quotations are compared ignoring case and spacing**, as everywhere else. A quotation
+  the model shortened in the middle, corrected or translated is "not found".
+* **Not built:** a comparison the examiner directs ("compare these two paragraphs"),
+  contradictions between a document and other kinds of record beyond what choosing
+  their datasets gives, and any carrying over of a result when a dataset is imported
+  again.
+
 ## Pictures and their descriptions
 
 * **The model is given no guidance** beyond "Describe this picture." - nothing tells it

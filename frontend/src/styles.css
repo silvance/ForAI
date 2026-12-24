@@ -1941,3 +1941,55 @@ button.ent-group {
   flex-direction: column;
   gap: 6px;
 }
+
+/* Documents: what a model wrote about the records of datasets */
+.doc-datasets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.doc-datasets > li {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.doc-datasets > li[aria-current="true"] {
+  background: var(--accent-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.doc-from {
+  width: 64px;
+  margin-left: 4px;
+}
+.doc-ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 10px;
+  border-bottom: 1px solid var(--border-strong);
+}
+.doc-results {
+  padding: 10px;
+}
+.doc-pairs {
+  margin: 0;
+  padding-left: 22px;
+}
+.doc-pairs > li {
+  padding: 4px 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+.doc-pairs > li:last-child {
+  border-bottom: 0;
+}
+.doc-side {
+  margin-top: 4px;
+}
+.doc-quote {
+  margin: 2px 0 0;
+  padding: 3px 8px;
+  border-left: 3px solid var(--border-strong);
+  background: var(--surface-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

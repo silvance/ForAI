@@ -144,7 +144,59 @@ def translation_reply(messages: list[dict[str, Any]]) -> str:
     return json.dumps({"translations": out})
 
 
+def _given(messages: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """(label, header line, text) of the records in a request."""
+    out = []
+    for _, label, inner in _RECORD.findall(messages[-1]["content"]):
+        lines = [line[2:] for line in inner.split("\n")]
+        out.append((label, lines[0], " ".join(" ".join(lines[2:]).split())))
+    return out
+
+
+def document_summary_reply(messages: list[dict[str, Any]]) -> str:
+    """Scripted stand-in for the document summary: one statement per record that repeats
+    its first words as a quotation, one statement with no reference and one with a
+    reference that was never issued. Not a summary - a demonstration of how statements
+    and their checks are shown."""
+    statements = [{"text": f'Record {label} begins "{" ".join(text.split()[:6])}".', "labels": [label]}
+                  for label, _, text in _given(messages) if text][:12]
+    statements.append({"text": "Interpretation: this statement names no record.", "labels": []})
+    statements.append({"text": "This statement cites a record that was not supplied.", "labels": ["S999"]})
+    return json.dumps({"statements": statements})
+
+
+_NUMBER = re.compile(r"\b\d+\b")
+
+
+def contradictions_reply(messages: list[dict[str, Any]]) -> str:
+    """Scripted stand-in for the list of contradictions. It compares nothing: it pairs the
+    first two records that hold a number, quoting the words around each number, and adds
+    one pair whose second quotation stands in no record and one that names a record that
+    was not supplied. A demonstration of how pairs and their checks are shown."""
+    with_number = []
+    for label, _, text in _given(messages):
+        words = text.split()
+        at = next((index for index, word in enumerate(words) if _NUMBER.search(word)), None)
+        if at is not None:
+            with_number.append((label, " ".join(words[max(0, at - 3):at + 4])))
+    items = []
+    if len(with_number) >= 2:
+        (first, first_words), (second, second_words) = with_number[0], with_number[1]
+        items.append({"first_label": first, "first_quote": first_words, "second_label": second,
+                      "second_quote": second_words, "about": "scripted: two records with a number"})
+        items.append({"first_label": first, "first_quote": first_words, "second_label": second,
+                      "second_quote": "words the record does not contain",
+                      "about": "scripted: a quotation that is not there"})
+        items.append({"first_label": first, "first_quote": first_words, "second_label": "S999",
+                      "second_quote": "anything", "about": "scripted: a record that was not supplied"})
+    return json.dumps({"items": items})
+
+
 def default_reply(messages: list[dict[str, Any]]) -> str:
+    if "document-reading step" in messages[0]["content"]:
+        return document_summary_reply(messages)
+    if "comparing step" in messages[0]["content"]:
+        return contradictions_reply(messages)
     if "translating step" in messages[0]["content"]:
         return translation_reply(messages)
     if "prioritising step" in messages[0]["content"]:

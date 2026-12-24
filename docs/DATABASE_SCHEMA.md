@@ -98,6 +98,15 @@ summary of a conversation has no table: it is an `ai_runs` row of kind
 `conversation_summary` whose retrieval record names the dataset, the basis and the
 thread key.
 
+What a model wrote about documents has no table and needed no migration: an `ai_runs`
+row of kind `document_summary` or `document_contradictions`, with one `ai_run_sources`
+row per record given. `retrieval_json` names the datasets (`parts`: id, name, number of
+records, first and last position given), the position of each label (`positions`), the
+labels of records with instruction-like text (`flagged`) and the sentence saying what
+was given; `validation_json` holds the statements or pairs with what the server's check
+found for each. The results of a dataset are found through the records a run was given,
+not through a stored dataset number.
+
 A model's description of a picture has no table either (and needed no migration): it is
 an `ai_runs` row of kind `image_description` with one `ai_run_sources` row for the
 picture's record. `messages_json` holds the fixed question that was sent and names the

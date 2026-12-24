@@ -725,7 +725,57 @@ number, as many as you allow.
 Not done: reading text out of pictures (OCR), recognising faces or objects, comparing
 pictures with each other, video.
 
-## 16. Reports
+## 16. Documents
+
+The **Documents** page (`g` `o`) asks the configured local model about the records of
+datasets read *in the order of the file* - the pages of a PDF, the paragraphs of a DOCX,
+the lines of a text file, or the records of any other dataset. Nothing about the format
+is assumed. Tick one or more datasets on the left (at most eight; a withdrawn dataset
+and one without records cannot be ticked), then:
+
+* **Summarise** (one dataset): what the records say, statement by statement, each with
+  the records it names.
+* **List contradictions** (one or more datasets): places where two records say things
+  that cannot both be true as written - another number, date, name or order of events
+  for the same thing - each with the words of both records.
+
+The model is given as many records as fit its context window (at most 200; of a long
+record the first 8,000 characters). The room is shared between the ticked datasets:
+each first gets an equal part, and what one does not need goes to the others. *From
+record* starts a dataset later, so a long file is read in stretches, each its own run.
+One such request runs at a time in a case.
+
+Every result is a recorded AI run, marked *Written by a model*, and shows:
+
+* a sentence saying exactly which records of which dataset the model was given and
+  which it was not ("records 1 to 40 of the 212 record(s) of … (records 41 to 212 were
+  not given)"), how many long records were given in part, and whether an import had not
+  finished;
+* for a summary, each statement with its records (`ART-…` opens the record on the
+  right). *No record cited* and *Quotation not in the cited records* mean what they
+  mean for a conversation's summary (§12);
+* for a list of contradictions, each pair with what the model says they differ on, the
+  two quotations, and for each quotation whether the server **found it in the record
+  the model named** - as that record was given to the model. A pair whose quotations
+  are both found is marked so; one with a quotation that is not there, one that names
+  the same record twice and one that names a record the model was never given are
+  marked as that. No pair is removed for failing a check;
+* a warning when any record given holds text that reads like an instruction to an AI
+  system. Such a record is part of the file and is given with the others (fenced and
+  marked as data, like every record), so *anything* in that result may have been
+  written under its influence: read those records yourself.
+
+**The software never says that two records contradict each other.** The check shows
+that the quoted words stand where the model said, nothing more: the two may be about
+different things, and a model can miss what does contradict. A list with no entries is
+not a finding that nothing contradicts. Records the model was not given were not
+compared. Record your decision with *Confirm*, *Needs follow-up* or *Reject*; what you
+conclude goes into a finding of your own (§9), with the records it rests on.
+
+The link under a dataset ("1 summary, 2 lists of contradictions") shows only the
+results that rest on records of that dataset.
+
+## 17. Reports
 
 **Reports** (`g p`) assembles a report from what you confirmed and from what the case
 itself records, stores it, and writes it as files.
@@ -784,7 +834,7 @@ change the direction of text are written out, for example `[U+202E]`: with that
 character a file name stored as `gnp.exe` would otherwise be displayed as `exe.png`. The
 CSV and JSON files hold every value as stored.
 
-## 17. Audit log
+## 18. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -806,12 +856,12 @@ passage list to see it as imported.
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 18. Keyboard shortcuts
+## 19. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `x` `u` `a` `n` `p` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, Translation, Pictures, AI Analysis, Notes, Reports, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `x` `u` `o` `a` `n` `p` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, Translation, Pictures, Documents, AI Analysis, Notes, Reports, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -819,7 +869,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 19. If something goes wrong
+## 20. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

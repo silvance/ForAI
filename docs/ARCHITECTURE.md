@@ -561,7 +561,29 @@ and both results are recomputed from the case at each request.
 Both results carry a statement of what the comparison does not show. Neither creates an
 identity group, a link or a mark on a record.
 
-### 3.16 User interface
+### 3.16 Documents: summaries and lists of contradictions
+
+`documents/analysis.py`. Nothing is stored beside the AI run: a result is an `ai_runs`
+row of kind `document_summary` or `document_contradictions`, built for showing from its
+`retrieval_json` (which records of which dataset, the position of each label, the
+coverage sentence) and `validation_json` (what the server's check found). It goes
+through `rag/structured.py` like the other tasks with a fixed reply structure.
+
+* **What is given.** The examiner names up to eight datasets and where in each to begin.
+  `build` shares the record budget: an equal part to each dataset, then what is left
+  over to each in the order named; within a dataset the records follow `source_seq`
+  without a gap. The route builds the request once to refuse what cannot be asked
+  before a job exists, and the job builds it again and compares the number of records
+  of each dataset with what the route saw.
+* **What is checked.** Labels against those issued; each quotation with
+  `citations.stands_in` in the text of the record named for it, as that text was given.
+  Every statement and pair is kept with its status. No status says that two records
+  contradict each other.
+* **Instruction-like text.** A triage or translation batch asks about such a record
+  alone. A document cannot be read that way, so the record is given with the others
+  (fenced, lines marked) and the result as a whole carries the warning.
+
+### 3.17 User interface
 
 The Reports page shows the server's layout as text, block by block; it holds no report
 logic of its own.

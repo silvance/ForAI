@@ -12,6 +12,32 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
 
 #### Added
 
+* **Documents: summaries and lists of contradictions** (`forai/documents/`, the
+  **Documents** page, `g` `o`; `ROADMAP.md` Phase 3 item 2).
+  * Two model tasks with a fixed reply structure (`document_summary` and
+    `document_contradictions`, each version 1): what a stretch of one dataset says, and
+    what in the records of up to eight datasets cannot both be true as written. A
+    dataset is read in the order of its records - the pages of a PDF, the paragraphs of
+    a DOCX, the records of any other dataset.
+  * One recorded AI run per request, no new table and no migration. The room in the
+    model's context window is shared between the datasets named (an equal part each,
+    what is left over to the others in order); within a dataset the records are taken
+    without a gap from a position the examiner chooses.
+  * Every result says record by record what the model was given and was not given, how
+    many long records were given in part, and whether an import had not finished.
+  * The server checks every label against those it issued and looks for every quotation
+    in the record it is said to be from. Nothing is removed for failing a check: a
+    statement is marked *no record cited* or *quotation not in the cited records*; a
+    pair is marked per quotation and as a whole (both found, one not found, the same
+    record twice, a record that was not supplied).
+  * The software never says that two records contradict each other, and says that an
+    empty list is not a finding.
+  * A record with instruction-like text is given with the others, fenced, and the whole
+    result carries a warning that names it. Nothing of a withdrawn dataset is given; a
+    dataset withdrawn while the model was asked is said on the result.
+  * Run so far with the scripted stand-in for a model only: the wording of the two
+    tasks has not been tried with a real model.
+
 * **Pictures.**
   * `image_files` (standard library) - a picture file or a ZIP archive of pictures: PNG,
     JPEG, GIF, BMP, WebP, TIFF. One record per picture with what the file says about

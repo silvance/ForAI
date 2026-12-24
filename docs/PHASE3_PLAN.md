@@ -45,9 +45,11 @@ audio, and the camera formats HEIC, AVIF and RAW. Package 4 reads DOCX (standard
 rows, tracked changes kept apart, comments, notes, the document's properties) and PDF
 (text per page through `pypdf` in a separate process, D-30; no OCR, Q-17). A question
 over documents cites a page or a paragraph because each is a record; nothing was added
-to the prompt for it. Not built in package 4: summaries of a collection of documents
-and reports of contradictions between them (`ROADMAP.md`, Phase 3 item 2) - they are
-model tasks of their own and were not in this package's definition. Package 3 reads six formats (plain text, one table of an
+to the prompt for it. Summaries of documents and lists of contradictions between them
+(`ROADMAP.md`, Phase 3 item 2) were not in this package's definition; they were built
+after the gate as two model tasks of their own (`forai/documents/`, the **Documents**
+page): one recorded run per request, the records of each dataset in the order of the
+file, and a server-side check of every label and quotation. Package 3 reads six formats (plain text, one table of an
 SQLite database, one sheet of an XLSX workbook, XML, HTML, e-mail as `.eml` or mbox); the
 import wizard shows the controls each importer has; one file of each format is in the
 synthetic data and in the demonstration. What it did not get: a file written by any
