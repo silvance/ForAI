@@ -63,7 +63,8 @@ configured local model; no external translation tool has been connected or teste
 
 ## Phase 3 – Advanced capabilities
 
-In progress; plan, order and decisions in [PHASE3_PLAN.md](PHASE3_PLAN.md). Built so far:
+Built, except what is named below as not built; plan, order, decisions and what the
+checks at its end showed in [PHASE3_PLAN.md](PHASE3_PLAN.md). Built:
 **reporting** (item 5: stored reports written as HTML, DOCX, CSV and JSON; PDF by
 printing the HTML file) and **cross-evidence correlation** (item 4: identifiers in more
 than one evidence item, and values of other items near a record's in time; both lists
@@ -101,6 +102,8 @@ one machine only (`KNOWN_LIMITATIONS.md`).
    embedding endpoints, deployment guide for an isolated forensic LAN.
 
 ## Phase 4 – Hardening
+
+In progress; packages, order and what counts as done in [PHASE4_PLAN.md](PHASE4_PLAN.md).
 
 1. Security review against `THREAT_MODEL.md`, including each new parser. (Done ahead
    of it: the pages write out direction-changing and other unseen characters in every

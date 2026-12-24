@@ -126,8 +126,9 @@ the application by the tests - never from a second machine.
 
 1. The backend suite, the lint, the frontend type check, tests and build pass on Linux
    (Python 3.13 and 3.12), and on every push on a hosted Windows Server machine. The
-   Windows runs of this phase found one defect that Linux had not shown (the names of
-   archive members, `CHANGELOG.md`).
+   Windows runs of this phase found two defects that Linux had not shown (the names of
+   archive members; a connection left open to a file that is no database, which kept
+   such a case from being deleted - both in `CHANGELOG.md`).
 2. `backend/tests/test_phase3_gate.py`: one case with a file of the generated data for
    every importer (twelve datasets in two evidence items), identifiers found, a picture
    described by the scripted model and the description rejected, the comparisons

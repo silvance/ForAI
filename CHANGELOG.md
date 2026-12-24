@@ -6,7 +6,7 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
-### Phase 3: advanced capabilities (in progress)
+### Phase 3: advanced capabilities
 
 Plan and order of work: `docs/PHASE3_PLAN.md`.
 

@@ -7,8 +7,8 @@ before making changes; update it when a rule or command changes.
 
 ForAI Workbench: an offline, single-workstation web application for reviewing digital
 forensic artifact exports with the help of a **local** language model (Ollama). Python /
-FastAPI backend, React / TypeScript frontend, one SQLite database per case. Phases 1 and
-2 are implemented and Phase 3 is in progress (`docs/PHASE3_PLAN.md`); see
+FastAPI backend, React / TypeScript frontend, one SQLite database per case. Phases 1 to
+3 are implemented and Phase 4, hardening, is in progress (`docs/PHASE4_PLAN.md`); see
 `docs/ROADMAP.md` for what is and is not built.
 
 ## Non-negotiable rules

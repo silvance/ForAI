@@ -8,7 +8,7 @@ the records it used.
 It complements acquisition and extraction tools. It does not replace them, and it does
 not make findings.
 
-> **Status: Phase 1 (0.1.0), development software.**
+> **Status: version 0.1.0, development software; Phases 1 to 3 of four are built.**
 > It is meant for a Windows workstation. Its test suites, the offline installer and the
 > launch scripts run on a hosted Windows Server machine on every push, with synthetic
 > data and a scripted stand-in for the model; a real Ollama server was run on Linux only,
@@ -19,7 +19,7 @@ not make findings.
 > reliability, or compatibility with any third-party forensic product. Read
 > [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) before using it.
 
-## What Phase 1 does
+## What it does
 
 * **Cases** – one folder and SQLite database per case; create, archive, reopen, export to
   a hash-manifested archive, import (the archive and the database in it are checked
@@ -51,12 +51,14 @@ not make findings.
   Verification also recomputes the stored records, AI runs and review decisions against
   the hashes logged when they were written, and says what it does not cover. AI runs
   start "unreviewed"; only the examiner can mark one confirmed.
-* **Local only** – the server listens on loopback; the inference endpoint must be given
+* **Local only** – the server listens on loopback (on a network address only with
+  accounts and HTTPS, see below); the inference endpoint must be given
   as an IP address (or `localhost`), and anything other than loopback is refused unless
   the configuration file allows a private network; models served from a remote host are
   refused; no CDN, telemetry or external service is used.
 
-Phase 3 has begun with **reports** ([docs/PHASE3_PLAN.md](docs/PHASE3_PLAN.md)): a report
+Phase 3 (advanced capabilities) is built, and its end-of-phase checks are recorded in
+[docs/PHASE3_PLAN.md](docs/PHASE3_PLAN.md). **Reports**: a report
 is assembled from the examiner's confirmed findings and the case's own facts, stored
 unchangeably, and written as HTML, DOCX, CSV and JSON, with drafts and model output
 marked as such. **Correlation across evidence** followed: identifiers that stand in
@@ -66,6 +68,10 @@ a local model's summary of a dataset read in the order of the file, and its list
 what in the records of several datasets it reads as contradicting - each quotation
 looked for by the server in the record named, every result saying which records the
 model was given, and the software never saying that two records contradict.
+**Use by several examiners** (off unless configured): local accounts and sign-in over
+HTTPS, every action recorded under the signed-in examiner, and no start on a network
+address without both - tried on one machine only, never from a second one
+([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
 Phase 2 (specialised workflows) is built, and its end-of-phase checks are recorded in
 [docs/PHASE2_PLAN.md](docs/PHASE2_PLAN.md): the examiner's notes, bookmarks and findings
@@ -82,8 +88,13 @@ decisions; and translation - a local model's translation of a field of a record,
 beside the original, as versions the examiner can correct, with a count of each record's
 letters by writing system as the only "language detection" and a side-by-side file.
 
-Not built yet: image analysis, other file formats (documents, mail, spreadsheets,
-databases), multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Not built: profiles for the exports of named forensic tools (no sample exports were
+available, and no compatibility with any is claimed), text recognition in pictures and
+scanned pages (OCR), video and audio, permissions per case. Phase 4, hardening, is in
+progress ([docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md)). What was never run - a GPU, a
+model of casework size, Windows 10 or 11, a second machine - is in
+[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md). See
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout
 
