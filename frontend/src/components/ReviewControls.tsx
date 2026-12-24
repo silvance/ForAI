@@ -16,10 +16,14 @@ const REVIEW_CHOICES: { status: ReviewStatus; label: string; icon: string }[] = 
 export function ReviewControls({
   run,
   disabled,
+  confirmable = true,
   onReview,
 }: {
   run: { id: number; review: Review };
   disabled: boolean;
+  /** False for a run whose request failed or whose reply could not be used: there is
+   *  nothing to confirm, and the server refuses it. */
+  confirmable?: boolean;
   onReview: (status: ReviewStatus, note: string) => Promise<void>;
 }) {
   const [note, setNote] = useState("");
@@ -56,7 +60,7 @@ export function ReviewControls({
           style={{ flex: 1, minWidth: 180 }}
           disabled={disabled}
         />
-        {REVIEW_CHOICES.map((choice) => (
+        {REVIEW_CHOICES.filter((choice) => confirmable || choice.status !== "confirmed").map((choice) => (
           <button
             key={choice.status}
             className={`btn small${review.status === choice.status ? " active" : ""}`}

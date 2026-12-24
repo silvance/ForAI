@@ -395,6 +395,9 @@ describe("CommunicationsPage", () => {
     const card = await screen.findByRole("region", { name: "Summary from AI run 31" });
     expect(within(card).getByText(/could not be used/)).toBeInTheDocument();
     expect(within(card).queryByRole("list")).toBeNull();
+    // There is nothing to confirm; the other decisions stay.
+    expect(within(card).queryByRole("button", { name: "Confirm" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "Reject" })).toBeInTheDocument();
   });
 
   it("asks the model from a position the examiner chooses", async () => {

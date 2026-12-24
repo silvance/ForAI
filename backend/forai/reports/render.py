@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from forai.errors import Invalid, Unavailable
+from forai.reports.shape import UNUSABLE_REPLY
 from forai.util import utc_now
 
 FORMATS = ("html", "docx", "csv", "json")
@@ -133,9 +134,9 @@ def _checks_line(ref: dict[str, Any]) -> str:
     if not lines:
         lines.append("no label that was never issued and no quotation that was not found"
                      if checks["of_labels_and_quotations"] else
-                     "labels and quotations: nothing is recorded with this run")
+                     "labels and quotations: this report holds no such check of this run")
     if checks["cautions_count"]:
-        lines.append(_found("caution(s) recorded with the run", checks["cautions"], checks["cautions_count"]))
+        lines.append(_found("caution(s) about this run", checks["cautions"], checks["cautions_count"]))
     lines.append("Whether a cited record supports a statement is not checked by the workbench.")
     return "\n".join(lines)
 
@@ -169,15 +170,23 @@ def reference_lines(ref: dict[str, Any]) -> list[tuple[str, str]]:
                                   if ref["reviewed_at"] else "")),
              ("The examiner's note on that review", ref["review_note"]),
              ("Asked", ref["question"])]
+    # A report stored by an earlier version can hold the text of a reply that is no answer.
+    unusable = ref["checks"] is not None and any(caution.startswith(UNUSABLE_REPLY)
+                                                 for caution in ref["checks"]["cautions"])
     if ref["quote"]:
-        lines.append((f"Quoted from the model's answer ({AI_LABEL})", ref["quote"]))
+        lines.append((f"Quoted from the model's {'reply' if unusable else 'answer'} ({AI_LABEL})",
+                      ref["quote"]))
     if ref["review_status"] == "confirmed":
-        cut = ref["model_text_chars"] > len(ref["model_text"])
-        lines += [(f"The model's answer ({AI_LABEL}, confirmed by the examiner"
-                   + ("; read it with the examiner's note above" if ref["review_note"] else "")
-                   + (f"; the first {len(ref['model_text'])} of {ref['model_text_chars']} characters"
-                      if cut else "") + ")", ref["model_text"] or "the run gave no text"),
-                  ("Records its labels stand for", _labels_line(ref)),
+        part = (f"; the first {len(ref['model_text'])} of {ref['model_text_chars']} characters"
+                if ref["model_text_chars"] > len(ref["model_text"]) else "")
+        if unusable:
+            lines.append((f"The model's reply ({AI_LABEL}, which could not be used as an answer{part})",
+                          ref["model_text"] or "not repeated here"))
+        else:
+            lines.append((f"The model's answer ({AI_LABEL}, confirmed by the examiner"
+                          + ("; read it with the examiner's note above" if ref["review_note"] else "")
+                          + part + ")", ref["model_text"] or "the run gave no text"))
+        lines += [("Records its labels stand for", _labels_line(ref)),
                   ("Checks of this answer by the workbench", _checks_line(ref))]
     elif ref["quote"]:
         lines.append(("The rest of the model's answer", "only what the examiner quoted above is repeated "

@@ -1112,8 +1112,28 @@ Not shown by any of this: anything listed in the table above.
   that follows it can leave pairs out or make statements up, and no check of quotations
   shows what is missing. A triage batch asks about such a record alone; a summary or a
   comparison cannot, by its nature.
-* **Quotations are compared ignoring case and spacing**, as everywhere else. A quotation
-  the model shortened in the middle, corrected or translated is "not found".
+* **Quotations of a pair are compared more strictly than in the chat**: as whole words
+  and whole numbers, after NFC, ignoring letter case, the amount of white space and
+  control characters; punctuation and quotation marks at the ends are left aside.
+  "10²" is not "102". A quotation the model shortened in the middle, corrected or
+  translated is "not found" - and so is a part of a compound word, or a Korean word
+  without its particle. In scripts written without spaces (Chinese, Japanese, Thai,
+  Khmer and similar) word limits are not looked at. Fewer than 8 characters is not
+  checked, which in Chinese or Japanese can be a whole sentence.
+* **Results recorded before this rule keep what the laxer one found**, and case
+  verification does not make these checks again: it shows that a run is the one that
+  was recorded, not that its recorded checks are right.
+* **A prompt shortened without a word is not always noticed.** The model server's own
+  count is compared with the estimate after a run about documents (and after a chat
+  answer): that shows a filled window or a count above the estimate. An endpoint that
+  shortens a prompt to less than the window and reports the smaller count is not
+  noticed. The other batch tasks (triage, translation, names, conversation summaries)
+  do not make the comparison.
+* **A request that is with the model cannot be stopped**; its result is recorded when
+  it comes. Leaving the page while a request runs loses the wait, not the result.
+* An examiner's quotation from a run whose reply could not be used, in a finding, is
+  still headed "Quoted from the model's answer" in a report, with the run's review
+  status beside it; nothing there says that the reply could not be used.
 * **Not built:** a comparison the examiner directs ("compare these two paragraphs"),
   contradictions between a document and other kinds of record beyond what choosing
   their datasets gives, and any carrying over of a result when a dataset is imported

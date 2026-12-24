@@ -31,7 +31,8 @@ def analyse(body: analysis.AnalyseRequest, case: CaseRef = Depends(get_open_case
     # and the page waits for the one it started. Said before the endpoint is asked anything.
     if state.jobs.running(case, _ONE_JOB):
         raise Conflict("records of this case are being given to the model by a job of this kind that "
-                       "is still running; wait for it, or stop it", code="job_running")
+                       "is still running; wait for it: a request that is with the model is not broken "
+                       "off, and its result is recorded", code="job_running")
     # Fails here, before a job exists, when there is nothing to give or no usable model.
     with state.store.open_db(case) as conn:
         analysis.check_request(conn, body)

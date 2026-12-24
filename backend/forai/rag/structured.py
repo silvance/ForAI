@@ -28,7 +28,7 @@ from forai.util import canonical_json, replace_surrogates, sha256_hex, utc_now
 
 _ESTIMATE_NONCE = "0a" * 6
 _MARGIN = 256
-_FENCE_TOKENS = 60      # the two fence lines of a record, generously
+_BETWEEN_RECORDS = 4     # the empty line between two records, generously
 MIN_RECORD_TOKENS = 200
 
 
@@ -65,13 +65,18 @@ def model_context(store: CaseStore) -> ModelContext:
     return ModelContext(provider, endpoint.url, model, options, warnings)
 
 
-def record_budget(ctx: ModelContext, task: tasks.Task, values: dict[str, str] | None = None) -> int:
-    """Tokens left for records once the task's own text and the reply are set aside."""
+def _base_tokens(task: tasks.Task, values: dict[str, str] | None) -> int:
+    """What a request takes before any record: the task's own text, and a margin for what
+    the endpoint puts around the messages."""
     system = tasks.system_prompt(task, _ESTIMATE_NONCE, 99, values)
     # The task's wording is English; what an examiner typed into it may be anything.
-    base = prompts.estimate_tokens(system, english=not values) \
-        + prompts.estimate_tokens(task.closing, english=True)
-    available = ctx.options.num_ctx - ctx.options.max_output_tokens - base - _MARGIN
+    return (prompts.estimate_tokens(system, english=not values)
+            + prompts.estimate_tokens(task.closing, english=True) + _MARGIN)
+
+
+def record_budget(ctx: ModelContext, task: tasks.Task, values: dict[str, str] | None = None) -> int:
+    """Tokens left for records once the task's own text and the reply are set aside."""
+    available = ctx.options.num_ctx - ctx.options.max_output_tokens - _base_tokens(task, values)
     if available < MIN_RECORD_TOKENS:
         raise Invalid("the context window is too small for this task with the configured output "
                       "length; increase the context window or reduce the maximum output tokens",
@@ -91,8 +96,16 @@ class Record:
     flagged: bool = False     # the record holds instruction-like text and is asked about alone
 
     def tokens(self) -> int:
-        return (prompts.estimate_tokens(guard.neutralise(self.text))
-                + prompts.estimate_tokens(self.header) + _FENCE_TOKENS)
+        """Counted is the record as it will be sent: between its fence lines, with control
+        tokens broken and the mark on every line."""
+        return _BETWEEN_RECORDS + prompts.estimate_tokens(
+            guard.fence(self.label, _ESTIMATE_NONCE, self.header, self.text))
+
+
+def prompt_estimate(task: tasks.Task, batch: list[Record], values: dict[str, str] | None = None) -> int:
+    """The most tokens the prompt with these records should take: what the endpoint's own
+    count is compared with after the run (``prompts.count_warnings``)."""
+    return _base_tokens(task, values) + sum(record.tokens() for record in batch)
 
 
 def flagged(artifact: sqlite3.Row) -> bool:

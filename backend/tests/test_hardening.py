@@ -597,6 +597,12 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
                                                "parts": [{"dataset_id": 1}] * 9}),
         ("POST", f"{base}/documents/analyse", {"task": "contradictions", "parts": "all"}),
         ("POST", f"{base}/documents/analyse", {"task": "summary", "parts": [{"dataset_id": 1}]}),  # no model
+        ("POST", f"{base}/documents/analyse", {"task": "summary", "parts": [{"dataset_id": True}]}),
+        ("POST", f"{base}/documents/analyse", {"task": "summary", "parts": [{"dataset_id": "1"}]}),
+        ("POST", f"{base}/documents/analyse", {"task": "summary", "parts": [{"dataset_id": 1, "from": 3}]}),
+        ("POST", f"{base}/documents/analyse", {"task": "summary", "parts": [{"dataset_id": 1}], "to": 3}),
+        ("POST", f"{base}/documents/results", {"dataset_id": True}),
+        ("POST", f"{base}/documents/results", {"dataset": 1}),
         ("POST", f"{base}/documents/results", []),
         ("POST", f"{base}/documents/results", {"dataset_id": huge}),
         ("POST", f"{base}/documents/results", {"dataset_id": 99999}),

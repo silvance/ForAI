@@ -6,8 +6,8 @@ paragraphs of a DOCX, or the records of any other dataset: nothing is assumed ab
 format. The examiner names the datasets and where in each to begin; the model is given as
 many records as fit, the space shared out between the datasets, and the result says
 record by record what it was and was not given. The server then checks what can be
-checked: that every label was issued for this request, and that the words a reply quotes
-stand in the record it names. Nothing the model returns is acted on, nothing is stored
+checked (``checks.py``): that every label was issued for this request, and that the words
+a reply quotes stand in the record it names. Nothing the model returns is acted on, nothing is stored
 outside the run, and no result says that two things do contradict each other: it says
 that a model listed them, and which of its quotations were found.
 """
@@ -15,16 +15,24 @@ that a model listed them, and which of its quotations were found.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
+from collections import Counter
+from dataclasses import replace
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from forai.db import tx
+from forai.documents.checks import (
+    NOT_A_FINDING,
+    ContradictionsReply,
+    SummaryReply,
+    check_contradictions,
+    check_summary,
+)
 from forai.errors import Conflict, Invalid, NotFound
 from forai.jobs import JobContext
-from forai.rag import citations, guard, records, structured, tasks
+from forai.rag import guard, prompts, records, structured, tasks
 from forai.rag import service as rag
 
 TASKS = {"summary": tasks.DOCUMENT_SUMMARY, "contradictions": tasks.DOCUMENT_CONTRADICTIONS}
@@ -33,161 +41,38 @@ MAX_PARTS = 8                # datasets named in one request
 MAX_RECORDS = 200            # records given to the model in one request
 MAX_RECORD_CHARS = 8000      # characters of one record given to the model
 MAX_LISTED = 200             # recorded results returned by one request
-_MAX_STATEMENTS = 80
-_MAX_ITEMS = 60
-_MAX_STATEMENT = 1000
-_MAX_QUOTE = 600
-_MAX_ABOUT = 200
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LEAST_CHARS = 200           # a record is not given in a smaller part than this
+_LONGEST_LABEL = "S000"      # what a record is counted under before it has its label
+_NAMED = 12                  # labels named in one of the sentences about a result
 _MAX_ID = 2 ** 62
 _PAGE = 50
 
 WITHDRAWN = "nothing of a withdrawn dataset is given to a model"
-NOT_A_FINDING = ("A model listed these. It can miss what contradicts and list what does not; that two "
-                 "quotations stand in their records does not mean that they contradict each other. "
-                 "Records it was not given were not compared.")
 
 
-class Part(BaseModel):
+class _Body(BaseModel):
+    """What the page sends: a field that is not known is refused, and so is a value that
+    would have to be made into the kind asked for (``true`` is not dataset 1)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Part(_Body):
     dataset_id: int = Field(ge=1, le=_MAX_ID)
     from_position: int = Field(default=1, ge=1, le=_MAX_ID)
 
 
-class AnalyseRequest(BaseModel):
+class AnalyseRequest(_Body):
     task: Literal["summary", "contradictions"]
     parts: list[Part] = Field(min_length=1, max_length=MAX_PARTS)
 
 
-class ResultsRequest(BaseModel):
+class ResultsRequest(_Body):
     dataset_id: int | None = Field(default=None, ge=1, le=_MAX_ID)
     limit: int = Field(default=50, ge=1, le=MAX_LISTED)
 
 
-# The structure asked of the model names every field as required; the reader below still
-# takes a reply without them (and shows it as one without a quotation). A small real model
-# under a required structure wrote exactly the required fields: asked for quotations that
-# it was free to leave out, it left out every one.
-def _all_required(*names: str) -> ConfigDict:
-    return ConfigDict(json_schema_extra={"required": list(names)})
-
-
-class Statement(BaseModel):
-    model_config = _all_required("text", "labels")
-    text: str
-    labels: list[str] = Field(default_factory=list)
-
-
-class SummaryReply(BaseModel):
-    statements: list[Statement]
-
-
-class Pair(BaseModel):
-    model_config = _all_required("first_label", "first_quote", "second_label", "second_quote", "about")
-    first_label: str
-    first_quote: str = ""
-    second_label: str
-    second_quote: str = ""
-    about: str = ""
-
-
-class ContradictionsReply(BaseModel):
-    items: list[Pair]
-
-
 REPLIES: dict[str, type[BaseModel]] = {"summary": SummaryReply, "contradictions": ContradictionsReply}
-
-
-def _plain(text: str, limit: int) -> tuple[str, bool]:
-    """A model's words for showing: control characters out, and whether they fit."""
-    text = _CONTROL.sub(" ", text).strip()
-    return text, len(text) <= limit
-
-
-def check_summary(batch: list[structured.Record], reply: SummaryReply) -> dict[str, Any]:
-    """Keep every statement the model made, and say of each what could be checked. A
-    statement is never dropped for lacking support: it is marked."""
-    known = {record.label: record for record in batch}
-    dropped = {"unknown_label": 0, "empty": 0, "too_long": 0, "over_limit": 0}
-    statements: list[dict[str, Any]] = []
-    used: set[str] = set()
-    too_short = 0
-    for entry in reply.statements:
-        text, fits = _plain(entry.text, _MAX_STATEMENT)
-        if not text:
-            dropped["empty"] += 1
-        elif not fits:
-            dropped["too_long"] += 1
-        elif len(statements) >= _MAX_STATEMENTS:
-            dropped["over_limit"] += 1
-        else:
-            labels: list[str] = []
-            for label in entry.labels:
-                label = label.strip().upper()
-                if label not in known:
-                    dropped["unknown_label"] += 1
-                elif label not in labels:
-                    labels.append(label)
-            quotes = citations.check_quotes(text, {label: known[label].text for label in labels})
-            too_short += quotes["too_short"]
-            status = ("unreferenced" if not labels else
-                      "quote_not_found" if quotes["not_found"] else "referenced")
-            used.update(labels)
-            statements.append({"text": text, "labels": labels, "status": status,
-                               "unverified_quotes": quotes["not_found"]})
-    counts = {name: sum(1 for s in statements if s["status"] == name)
-              for name in ("referenced", "unreferenced", "quote_not_found")}
-    return {"statements": statements, "dropped": dropped,
-            "summary": {**counts, "statements": len(statements), "quotes_too_short_to_check": too_short},
-            "unused_labels": [label for label in known if label not in used],
-            "method": ("A reference is accepted when its label was issued for this request. "
-                       "Quotations of 8+ characters are checked verbatim (ignoring case and spacing) "
-                       "against the records a statement names. This does not verify that a record "
-                       "supports the statement.")}
-
-
-def check_contradictions(batch: list[structured.Record], reply: ContradictionsReply) -> dict[str, Any]:
-    """Keep every pair the model listed, and say of each what could be checked: whether
-    both labels were issued, and whether each quotation stands in the record it is said to
-    be from. Whether the two contradict each other is not checked and cannot be."""
-    known = {record.label: record for record in batch}
-    dropped = {"empty": 0, "too_long": 0, "over_limit": 0}
-    items: list[dict[str, Any]] = []
-    for entry in reply.items:
-        about, about_fits = _plain(" ".join(entry.about.split()), _MAX_ABOUT)
-        sides = []
-        fits = about_fits
-        for label, quote in ((entry.first_label, entry.first_quote),
-                             (entry.second_label, entry.second_quote)):
-            label = label.strip().upper()
-            quote, quote_fits = _plain(quote, _MAX_QUOTE)
-            fits = fits and quote_fits and len(label) <= 16
-            record = known.get(label)
-            found = ("unknown_label" if record is None else "no_quote" if not quote else
-                     "found" if citations.stands_in(quote, record.text) else "not_found")
-            sides.append({"label": label if record is not None else "", "given_label": label[:16],
-                          "quote": quote, "quote_status": found})
-        if not about and not sides[0]["quote"] and not sides[1]["quote"]:
-            dropped["empty"] += 1
-        elif not fits:
-            dropped["too_long"] += 1
-        elif len(items) >= _MAX_ITEMS:
-            dropped["over_limit"] += 1
-        else:
-            found = [side["quote_status"] for side in sides]
-            status = ("unreferenced" if "unknown_label" in found else
-                      "same_record" if sides[0]["label"] == sides[1]["label"] else
-                      "quotes_found" if found == ["found", "found"] else "quote_not_found")
-            items.append({"about": about, "first": sides[0], "second": sides[1], "status": status})
-    names = ("quotes_found", "quote_not_found", "same_record", "unreferenced")
-    return {"items": items, "dropped": dropped,
-            "summary": {**{name: sum(1 for i in items if i["status"] == name) for name in names},
-                        "items": len(items)},
-            "method": ("A pair is listed as the model gave it. Each quotation is looked for verbatim "
-                       "(ignoring case and spacing) in the text of the record it is said to be from, "
-                       "as that text was given to the model. Whether the two records contradict each "
-                       "other is not checked.")}
-
-
 CHECKS = {"summary": check_summary, "contradictions": check_contradictions}
 _EMPTY: dict[str, dict[str, Any]] = {
     "summary": {"statements": [], "dropped": {}, "summary": {}, "unused_labels": [], "method": ""},
@@ -227,79 +112,172 @@ def _count(conn: sqlite3.Connection, dataset_id: int) -> int:
     return int(row[0])
 
 
-def _header(conn: sqlite3.Connection, label: str, row: sqlite3.Row, position: int, total: int) -> str:
-    header, _ = rag.record_header(conn, label, row)
-    return (f"{header} | Record {position} of {total} of this file"
-            f" | Place: {guard.header_value(row['source_locator'] or 'not given')}")
+def _header(conn: sqlite3.Connection, label: str, row: sqlite3.Row, position: int,
+            total: int) -> tuple[str, list[str]]:
+    """The header line of a record, and where in it text reads like an instruction."""
+    header, matched = rag.record_header(conn, label, row)
+    place = row["source_locator"] or "not given"
+    where = [name for name, found in (("header", matched), ("place", guard.scan(place))) if found]
+    return (f"{header} | Record {position} of {total} of this file | Place: {guard.header_value(place)}",
+            where)
+
+
+def _least(record: structured.Record) -> structured.Record:
+    return replace(record, text=record.text[:_LEAST_CHARS])
+
+
+def _shorten(record: structured.Record, tokens: int) -> structured.Record:
+    """The record with as much of the beginning of its text as takes at most ``tokens``;
+    ``_LEAST_CHARS`` of it are known to fit."""
+    if record.tokens() <= tokens:
+        return record
+    low, high = min(_LEAST_CHARS, len(record.text)), len(record.text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if replace(record, text=record.text[:middle]).tokens() <= tokens:
+            low = middle
+        else:
+            high = middle - 1
+    return replace(record, text=record.text[:low])
+
+
+def _shares(budget: int, least: list[int]) -> list[int]:
+    """The room of each dataset: an equal part, or what the smallest part of its first
+    record takes where that is more. 0 for a dataset whose first record cannot be given
+    beside those before it."""
+    shares = [0] * len(least)
+    open_, left = [], budget
+    for index, cost in enumerate(least):
+        if cost <= left:
+            open_.append(index)
+            left -= cost
+    left = budget
+    while more := [index for index in open_ if least[index] > left // len(open_)]:
+        for index in more:
+            shares[index] = least[index]
+            left -= least[index]
+            open_.remove(index)
+    for index in open_:
+        shares[index] = left // len(open_)
+    return shares
+
+
+class _Reading:
+    """One of the datasets named, while the records to give are taken from it: in the order
+    of the file, without a gap, beginning where the examiner said."""
+
+    def __init__(self, conn: sqlite3.Connection, part: Part, dataset: sqlite3.Row, total: int) -> None:
+        self.conn, self.dataset, self.total, self.first = conn, dataset, total, part.from_position
+        self.rows: list[sqlite3.Row] = []
+        self.taken: list[structured.Record] = []
+        self.used = 0
+        self.stopped = ""        # why no more was taken: "room", "limit", or "" at the end of the file
+
+    def record(self, index: int) -> structured.Record | None:
+        """The record ``index`` places after the first, with all of its text that may be
+        given. Records are read up to the number counted, not beyond: more can arrive."""
+        position = self.first + index
+        if position > self.total:
+            return None
+        while index >= len(self.rows):
+            page = self.conn.execute(
+                "SELECT * FROM artifacts WHERE dataset_id = ? ORDER BY source_seq LIMIT ? OFFSET ?",
+                (self.dataset["id"], _PAGE, self.first - 1 + len(self.rows))).fetchall()
+            if not page:
+                raise Conflict("the records of a dataset are not those counted; ask again",
+                               code="datasets_changed")
+            self.rows += page
+        row = self.rows[index]
+        text = row["search_text"] or ""
+        header, _ = _header(self.conn, _LONGEST_LABEL, row, position, self.total)
+        return structured.Record(_LONGEST_LABEL, row["id"], header, text[:MAX_RECORD_CHARS], len(text))
+
+    def begin(self, tokens: int) -> None:
+        """Take the first record: whole, or its beginning where it takes more than its share."""
+        first = _shorten(self.record(0), tokens)
+        self.taken, self.used = [first], first.tokens()
+
+    def fill(self, tokens: int, records_: int) -> None:
+        """Take whole records while they fit in what this dataset may use in all."""
+        while (record := self.record(len(self.taken))) is not None:
+            if len(self.taken) >= records_:
+                self.stopped = "limit"
+                return
+            cost = record.tokens()
+            if self.used + cost > tokens:
+                self.stopped = "room"
+                return
+            self.taken.append(record)
+            self.used += cost
+        self.stopped = ""
 
 
 def build(conn: sqlite3.Connection, request: AnalyseRequest,
           budget: int) -> tuple[list[dict[str, Any]], list[structured.Record]]:
     """The datasets named and the records of each that fit, as records for the model.
 
-    The space is shared out: every dataset first gets an equal part of it, and what is
-    left over goes to the datasets in the order named, each continuing where it stopped.
-    Within a dataset the records are taken in the order of the file, without a gap."""
+    Both limits are shared out: the room, and the number of records of one request. Every
+    dataset gets an equal part of each, and its first record in any case - the beginning
+    of it, where the record is longer than that part - as long as the room allows one of
+    every dataset. What is left over goes to the datasets in the order named: a first
+    record that was cut is given more of, then each dataset continues where it stopped."""
+    readings = [_Reading(conn, part, dataset, total) for part, (dataset, total)
+                in zip(request.parts, check_request(conn, request), strict=True)]
+    shares = _shares(budget, [_least(reading.record(0)).tokens() for reading in readings])
+    for reading, share in zip(readings, shares, strict=True):
+        if share:
+            reading.begin(share)
+            reading.fill(share, MAX_RECORDS // len(readings))
+        else:
+            reading.stopped = "room"
+    for reading in readings:
+        if reading.taken:
+            room = reading.used + budget - sum(other.used for other in readings)
+            if len(reading.taken) == 1:
+                reading.begin(room)
+            reading.fill(room, MAX_RECORDS - sum(len(o.taken) for o in readings if o is not reading))
+
     parts: list[dict[str, Any]] = []
-    for part, (dataset, total) in zip(request.parts, check_request(conn, request), strict=True):
-        parts.append({"dataset_id": dataset["id"], "dataset_name": dataset["name"],
-                      "importer": dataset["importer"], "import_status": dataset["status"],
-                      "total": total, "first_position": part.from_position,
-                      "next": part.from_position, "taken": [], "full": False})
-
-    taken = 0
-
-    def fill(part: dict[str, Any], allowance: int) -> int:
-        nonlocal taken
-        used = 0
-        while not part["full"] and part["next"] <= part["total"] and taken < MAX_RECORDS:
-            rows = conn.execute("SELECT * FROM artifacts WHERE dataset_id = ? ORDER BY source_seq"
-                                " LIMIT ? OFFSET ?",
-                                (part["dataset_id"], _PAGE, part["next"] - 1)).fetchall()
-            if not rows:
-                break
-            for row in rows:
-                full = row["search_text"] or ""
-                record = structured.Record("S000", row["id"], _header(conn, "S000", row, part["next"],
-                                                                      part["total"]),
-                                           full[:MAX_RECORD_CHARS], len(full), structured.flagged(row))
-                while record.tokens() > budget and len(record.text) > 200:
-                    record.text = record.text[:len(record.text) // 2]
-                cost = record.tokens()
-                if taken >= MAX_RECORDS or (taken and used + cost > allowance):
-                    part["full"] = True
-                    return used
-                part["taken"].append((row, record.text, len(full), part["next"]))
-                part["next"] += 1
-                used += cost
-                taken += 1
-        return used
-
-    left = budget
-    for part in parts:
-        left -= fill(part, min(budget // len(parts), max(left, 0)))
-    for part in parts:
-        part["full"] = False
-        left -= fill(part, max(left, 0))
-
     batch: list[structured.Record] = []
-    for part in parts:
-        for row, text, chars_total, position in part.pop("taken"):
-            label = f"S{len(batch) + 1}"
-            header = _header(conn, label, row, position, part["total"])
-            batch.append(structured.Record(label, row["id"], header, text, chars_total,
-                                           structured.flagged(row)))
-            part.setdefault("labels", {})[label] = position
-        part.setdefault("labels", {})
-        part["records"] = len(part["labels"])
-        part["last_position"] = part["first_position"] + part["records"] - 1
-        del part["next"], part["full"]
+    for reading in readings:
+        labels: dict[str, int] = {}
+        where: dict[str, list[str]] = {}
+        for index, taken in enumerate(reading.taken):
+            label, row = f"S{len(batch) + 1}", reading.rows[index]
+            header, found = _header(conn, label, row, reading.first + index, reading.total)
+            # The flags stored at import, and what today's patterns find in what is given: a
+            # case imported by an older version is still checked with the current ones.
+            if structured.flagged(row) or guard.scan(taken.text):
+                found.insert(0, "text")
+            if found:
+                where[label] = found
+            batch.append(replace(taken, label=label, header=header, flagged=bool(found)))
+            labels[label] = reading.first + index
+        parts.append({
+            "dataset_id": reading.dataset["id"], "dataset_name": reading.dataset["name"],
+            "importer": reading.dataset["importer"], "import_status": reading.dataset["status"],
+            "total": reading.total, "first_position": reading.first,
+            "last_position": reading.first + len(labels) - 1, "records": len(labels),
+            "stopped": reading.stopped, "labels": labels, "flagged": where})
     if not batch:
         raise Invalid("none of the records fits the context window with this task", code="no_records")
     return parts, batch
 
 
-def coverage_statement(task: str, parts: list[dict[str, Any]], cut: int) -> str:
+def _named(labels: list[str]) -> str:
+    more = len(labels) - _NAMED
+    return ", ".join(labels[:_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
+_STOPPED = {"room": "there was no room for more in the model's context window",
+            "limit": f"one request holds at most {MAX_RECORDS} records"}
+
+
+def coverage_statement(task: str, parts: list[dict[str, Any]], batch: list[structured.Record],
+                       outcome: structured.Outcome) -> str:
+    """Which records the model was given and which not, and why no more. For a request that
+    failed: which it was to be given."""
+    failed = outcome.status != "completed"
     said = []
     for part in parts:
         name, total = part["dataset_name"], part["total"]
@@ -317,14 +295,43 @@ def coverage_statement(task: str, parts: list[dict[str, Any]], cut: int) -> str:
             text += (f" (its import did not finish - status \"{part['import_status']}\" - so the file "
                      "may hold more)")
         said.append(text)
-    text = "The model was given, in the order of each file: " + "; ".join(said) + "."
+    text = ("The request failed, so nothing was read. The model was to be given" if failed else
+            "The model was given") + ", in the order of each file: " + "; ".join(said) + "."
+    for reason, words in _STOPPED.items():
+        stopped = [part["dataset_name"] for part in parts if part["records"] and part["stopped"] == reason]
+        if stopped:
+            text += " No more of " + ", ".join(f"\"{name}\"" for name in stopped) + f" was given: {words}."
+    if failed:
+        return text
     if any(part["records"] < part["total"] for part in parts):
         text += " What it was not given is not reflected in the result."
+    cut = sum(1 for record in batch if len(record.text) < record.chars_total)
     if cut:
         text += f" {cut} long record(s) were given in part only."
-    if task == "contradictions":
+    empty = [record.label for record in batch if not record.text.strip()]
+    if empty:
+        text += (f" {len(empty)} of the records given hold no text ({_named(empty)}): the model could "
+                 "read nothing of them.")
+    if task == "contradictions" and outcome.data is not None:
         text += " " + NOT_A_FINDING
     return text
+
+
+_WHERE = {"text": "in their text", "place": "in their place in the file (a name from inside the file)",
+          "header": "in the name of their dataset or another value of their header line"}
+
+
+def flagged_warning(parts: list[dict[str, Any]]) -> str:
+    """The warning on a result that rests on records with instruction-like text, saying where
+    it was found; "" when there is none."""
+    found = {label: where for part in parts for label, where in part["flagged"].items()}
+    if not found:
+        return ""
+    places = "; ".join(f"{words} ({_named(labels)})" for name, words in _WHERE.items()
+                       if (labels := [label for label, where in found.items() if name in where]))
+    return (f"{len(found)} of the records given hold text that reads like an instruction to an AI system: "
+            f"{places}. They are part of the file and were given with the others: anything in this result "
+            "may have been written under their influence. Read those records.")
 
 
 def identity(parts: list[dict[str, Any]]) -> list[list[int]]:
@@ -333,7 +340,9 @@ def identity(parts: list[dict[str, Any]]) -> list[list[int]]:
 
 
 def run_analysis(ctx: JobContext) -> None:
-    """Job handler: one request to the model, recorded whatever comes back."""
+    """Job handler: one request to the model, recorded whatever comes back. A request that
+    is with the model is not broken off, as in the other jobs that ask one: a cancel that
+    arrives before it is sent ends the job, a later one finds the result recorded."""
     request = AnalyseRequest.model_validate({"task": ctx.params["task"], "parts": ctx.params["parts"]})
     task = TASKS[request.task]
     model = structured.model_context(ctx.store)
@@ -346,34 +355,40 @@ def run_analysis(ctx: JobContext) -> None:
         ctx.set_progress(0, 1, f"asking the model about {len(batch)} record(s)")
         ctx.check()
         outcome = structured.ask(model, task, batch, REPLIES[request.task])
+        failed = outcome.status != "completed"
+        estimated = structured.prompt_estimate(task, batch)
         cut = [r.label for r in batch if len(r.text) < r.chars_total]
-        flagged = [r.label for r in batch if r.flagged]
-        statement = coverage_statement(request.task, parts, len(cut))
+        statement = coverage_statement(request.task, parts, batch, outcome)
         checked = CHECKS[request.task](batch, outcome.data) if outcome.data is not None \
             else dict(_EMPTY[request.task])
-        warnings = list(model.warnings)
+        warnings = [*model.warnings,
+                    *prompts.count_warnings(outcome.stats.get("prompt_eval_count"), estimated,
+                                            model.options.num_ctx, "records")]
         if outcome.unusable:
             warnings.append(f"The reply could not be used: {outcome.unusable}.")
-        if cut:
-            warnings.append(f"{len(cut)} record(s) were given to the model in part only ({', '.join(cut)}).")
-        if flagged:
-            warnings.append(
-                f"{len(flagged)} of the records given hold text that reads like an instruction to an AI "
-                f"system ({', '.join(flagged)}). They are part of the file and were given with the others: "
-                "anything in this result may have been written under their influence. Read those records.")
+        if cut and not failed:
+            warnings.append(f"{len(cut)} record(s) were given to the model in part only ({_named(cut)}).")
+        flagged = flagged_warning(parts)
+        if flagged and not failed:
+            warnings.append(flagged)
         retrieval = {"mode": "documents", "task": task.id,
                      "parts": [{name: part[name] for name in (
                          "dataset_id", "dataset_name", "importer", "import_status", "total",
-                         "first_position", "last_position", "records")} for part in parts],
+                         "first_position", "last_position", "records", "stopped")} for part in parts],
                      "positions": {label: [part["dataset_id"], position]
                                    for part in parts for label, position in part["labels"].items()},
-                     "records": len(batch), "records_in_part": len(cut), "flagged": flagged,
+                     "records": len(batch), "records_in_part": len(cut),
+                     "records_without_text": sum(1 for r in batch if not r.text.strip()),
+                     "flagged": [r.label for r in batch if r.flagged],
+                     "flagged_where": {label: where for part in parts
+                                       for label, where in part["flagged"].items()},
+                     "estimated_prompt_tokens": estimated,
                      "context_window": model.options.num_ctx, "coverage_statement": statement}
         with tx(conn):
             # The model took its time; nothing else writes while this stands.
             gone = [part["dataset_name"] for part in parts
                     if _dataset(conn, part["dataset_id"])["withdrawn"]]
-            if gone:
+            if gone and not failed:
                 note = (f"{len(gone)} of the datasets were withdrawn while the model was asked. This "
                         "result rests on their records as they were given.")
                 warnings.append(note)
@@ -383,7 +398,7 @@ def run_analysis(ctx: JobContext) -> None:
                 scope={"documents": [part.model_dump() for part in request.parts]},
                 retrieval=retrieval, in_transaction=True,
                 validation={**checked, "unusable": outcome.unusable, "run_warnings": warnings})
-        if outcome.status != "completed":
+        if failed:
             raise RuntimeError(f"the model could not be asked: {outcome.error} (recorded as AI run "
                                f"#{run_id})")
         if outcome.data is None:
@@ -394,12 +409,15 @@ def run_analysis(ctx: JobContext) -> None:
 
 
 def datasets(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Every dataset of the case with how many records it has and how many recorded
-    results rest on records of it."""
-    counts = {(row[0], row[1]): row[2] for row in conn.execute(
-        "SELECT a.dataset_id, r.kind, COUNT(DISTINCT r.id) FROM ai_runs r"
-        " JOIN ai_run_sources s ON s.run_id = r.id JOIN artifacts a ON a.id = s.artifact_id"
-        f" WHERE r.kind IN ({', '.join('?' for _ in KINDS)}) GROUP BY a.dataset_id, r.kind", KINDS)}
+    """Every dataset of the case with how many records it has, how many recorded results
+    rest on records of it, and how many requests with records of it gave none."""
+    marks = ", ".join("?" for _ in KINDS)
+    came_of = {row["id"]: "none" if records.not_usable(row["kind"], row["status"], row["validation_json"])
+               else row["kind"] for row in conn.execute(
+                   f"SELECT id, kind, status, validation_json FROM ai_runs WHERE kind IN ({marks})", KINDS)}
+    counts = Counter((row[0], came_of.get(row[1])) for row in conn.execute(
+        "SELECT DISTINCT a.dataset_id, r.id FROM ai_runs r JOIN ai_run_sources s ON s.run_id = r.id"
+        f" JOIN artifacts a ON a.id = s.artifact_id WHERE r.kind IN ({marks})", KINDS))
     items = []
     for row in conn.execute(
             "SELECT d.id, d.name, d.importer, d.status, d.withdrawn, e.evidence_number,"
@@ -408,8 +426,9 @@ def datasets(conn: sqlite3.Connection) -> dict[str, Any]:
         items.append({"dataset_id": row["id"], "name": row["name"], "importer": row["importer"],
                       "import_status": row["status"], "withdrawn": bool(row["withdrawn"]),
                       "evidence_number": row["evidence_number"], "records": row["records"],
-                      "summaries": counts.get((row["id"], tasks.DOCUMENT_SUMMARY.id), 0),
-                      "contradiction_lists": counts.get((row["id"], tasks.DOCUMENT_CONTRADICTIONS.id), 0)})
+                      "summaries": counts[row["id"], tasks.DOCUMENT_SUMMARY.id],
+                      "contradiction_lists": counts[row["id"], tasks.DOCUMENT_CONTRADICTIONS.id],
+                      "without_result": counts[row["id"], "none"]})
     return {"items": items, "max_parts": MAX_PARTS}
 
 
@@ -418,7 +437,7 @@ def _stored(text: Any, shape: type) -> Any:
     can hold anything in such a column."""
     try:
         value = json.loads(text) if isinstance(text, str) else None
-    except ValueError:
+    except (ValueError, RecursionError):
         value = None
     return value if isinstance(value, shape) else shape()
 
@@ -440,6 +459,10 @@ def _counts(value: Any) -> dict[str, int]:
         return {}
     return {name: count for name, count in value.items()
             if isinstance(count, int) and not isinstance(count, bool)}
+
+
+def _number(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _parts(value: Any) -> list[dict[str, Any]]:
@@ -485,7 +508,7 @@ def results(conn: sqlite3.Connection, request: ResultsRequest) -> dict[str, Any]
                 "dataset_id": source["dataset_id"], "dataset_name": source["name"],
                 "locator": source["source_locator"],
                 "position": place[1] if isinstance(place, list) and len(place) == 2
-                and isinstance(place[1], int) else None}
+                and type(place[1]) is int else None}
             if source["withdrawn"] and source["name"] not in withdrawn:
                 withdrawn.append(source["name"])
 
@@ -495,6 +518,10 @@ def results(conn: sqlite3.Connection, request: ResultsRequest) -> dict[str, Any]
         statements = [{"text": _text(item.get("text")), "status": _text(item.get("status")),
                        "labels": _texts(item.get("labels")),
                        "unverified_quotes": _texts(item.get("unverified_quotes")),
+                       "unknown_labels": _texts(item.get("unknown_labels")),
+                       "cut": item.get("cut") is True,
+                       **{name: _number(item.get(name)) for name in (
+                           "quotes_too_short", "quotes_without_record", "marks_without_partner")},
                        "refs": [found for label in _texts(item.get("labels"))
                                 if (found := ref(label)) is not None]}
                       for item in _dicts(validation.get("statements"))]
@@ -507,7 +534,8 @@ def results(conn: sqlite3.Connection, request: ResultsRequest) -> dict[str, Any]
                                "given_label": _text(side.get("given_label")),
                                "quote": _text(side.get("quote")),
                                "quote_status": _text(side.get("quote_status")), "ref": ref(side.get("label"))}
-            pairs.append({"about": _text(item.get("about")), "status": _text(item.get("status")), **sides})
+            pairs.append({"about": _text(item.get("about")), "status": _text(item.get("status")),
+                          "cut": item.get("cut") is True, **sides})
         items.append({
             "run_id": row["id"], "kind": row["kind"], "status": row["status"],
             "started_at": row["started_at"], "finished_at": row["finished_at"], "model": row["model"],
@@ -515,7 +543,9 @@ def results(conn: sqlite3.Connection, request: ResultsRequest) -> dict[str, Any]
             "error": row["error"], "parts": _parts(retrieval.get("parts")),
             "records": len(refs), "flagged": _texts(retrieval.get("flagged")),
             "coverage_statement": _text(retrieval.get("coverage_statement")),
-            "unusable": _text(validation.get("unusable")),
+            # Why nothing of a reply that came stands as a result (and cannot be confirmed).
+            "unusable": records.not_usable(row["kind"], row["status"], row["validation_json"])
+            if row["status"] == "completed" else "",
             "statements": statements, "items": pairs,
             "dropped": _counts(validation.get("dropped")), "summary": _counts(validation.get("summary")),
             "method": _text(validation.get("method")),

@@ -330,6 +330,9 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "files written to the exports directory, such as a translation file or a file of a "
             "report: its hash is in the log entry made when it was written, and the file is yours "
             "to keep and compare",
+            "whether the checks of labels and quotations recorded with a model's run about documents or "
+            "a conversation, or with an answer, say what such a check would find: the run is compared "
+            "with its hash as it was stored, and the checks are not made again",
             "whether what a stored report says was true of the case when it was assembled: a report "
             "is checked to be the one that was stored, not to be right",
             "the request kept beside a stored report (reports.options_json): what was chosen for the "

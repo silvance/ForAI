@@ -10,7 +10,8 @@ from typing import Any
 from forai import audit
 from forai.audit import Actor
 from forai.db import tx
-from forai.errors import Invalid, NotFound
+from forai.errors import Conflict, Invalid, NotFound
+from forai.rag import tasks
 from forai.util import canonical_json, sha256_hex, utc_now
 
 _RUN_FIELDS = ("run_uuid", "conversation_id", "kind", "status", "examiner_name", "examiner_id",
@@ -64,6 +65,27 @@ def record_run(conn: sqlite3.Connection, case_uuid: str, actor: Actor, run: dict
             f" VALUES (?, {', '.join('?' * len(_SOURCE_FIELDS))})",
             [(run_id, *(s[k] for k in _SOURCE_FIELDS)) for s in sources])
     return run_id, seq
+
+
+def not_usable(kind: str, status: str, validation_json: Any) -> str:
+    """Why nothing of a run's reply may stand as its result, or "" when it may: the request
+    did not complete, or the server recorded that the reply could not be used. A run of a
+    task with a fixed reply structure always says whether its reply had it; one that does
+    not say so (another software's, an altered one) is not known to be usable. An answer
+    to a question has no such structure and says nothing of the kind."""
+    if status != "completed":
+        return "the request did not complete" if status == "failed" else f"the run was {status}"
+    try:
+        found = json.loads(validation_json) if isinstance(validation_json, str) else None
+    except (ValueError, RecursionError):
+        found = None
+    unusable = found.get("unusable") if isinstance(found, dict) else None
+    if isinstance(unusable, str) and unusable:
+        return unusable
+    if isinstance(unusable, str) or (unusable is None and kind not in tasks.KINDS):
+        return "the run is recorded as not usable" if isinstance(found, dict) \
+            and found.get("usable") is False else ""
+    return "it is not recorded whether the reply had the required structure"
 
 
 def _review(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
@@ -124,11 +146,17 @@ def add_review(conn: sqlite3.Connection, case_uuid: str, actor: Actor, run_id: i
                note: str) -> dict[str, Any]:
     if status not in REVIEW_STATES:
         raise Invalid("unknown review status")
-    row = conn.execute("SELECT run_uuid, status FROM ai_runs WHERE id = ?", (run_id,)).fetchone()
+    row = conn.execute("SELECT run_uuid, status, kind, validation_json FROM ai_runs WHERE id = ?",
+                       (run_id,)).fetchone()
     if row is None:
         raise NotFound("AI run not found")
-    if status == "confirmed" and row["status"] != "completed":
-        raise Invalid("only completed runs can be confirmed")
+    if status == "confirmed":
+        reason = not_usable(row["kind"], row["status"], row["validation_json"])
+        if reason and (row["kind"] in tasks.KINDS or row["status"] == "completed"):
+            raise Conflict(f"nothing of this run's reply can be confirmed: {reason}. Mark the run for "
+                           "follow-up or reject it, or ask again.", code="run_not_usable")
+        if reason:
+            raise Invalid("only completed runs can be confirmed")
     with tx(conn):
         conn.execute(
             "INSERT INTO ai_run_reviews (run_id, status, note, reviewer_name, reviewer_id,"

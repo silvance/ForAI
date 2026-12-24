@@ -434,7 +434,8 @@ Controls
   checked (for example a dataset whose import is unfinished).
 * The head hash is shown and exported so it can be recorded outside the system.
 
-Not covered by verification: the source files on disk (hashed when registered and before
+Not covered by verification: whether the recorded checks of labels and quotations are
+right (they are not made again), the source files on disk (hashed when registered and before
 and after each import, not at verification time), the derived full-text and vector
 indexes, case details, evidence item descriptions, conversations and job history.
 
@@ -456,7 +457,9 @@ Controls
   statement still listed them. Chat requests therefore ask the server to refuse instead
   (Ollama provider), the context budget is taken from the smaller of the configured and
   the model's own window with a deliberately high token estimate, and the server's prompt
-  count is compared with the estimate after each run.
+  count is compared with the estimate after each chat answer and each run about
+  documents (not after the other batch tasks). That shows a filled window or a count
+  above the estimate, not a prompt silently shortened to less.
 
 * Names suggested by a model are shown as *model-suggested* wherever they appear, with
   the run that produced them, and are never mixed into what patterns found. The check
@@ -474,10 +477,13 @@ Controls
 
 * Documents: a model's list of contradictions is shown as a list a model made. Each
   quotation is looked for in the record the model named for it, as that record was
-  given, and the result is shown per quotation; a pair is never removed and never
+  given - as whole words and numbers, so that "16" is not found in "116" - and the
+  result is shown per quotation; a pair is never removed for failing a check, for its
+  length or for its label, and never
   promoted - "both quotations stand in their records" is the most the software says,
   with the sentence that this does not mean they contradict. An empty list is shown
-  with the sentence that it is not a finding. The result says which records of which
+  with the sentence that it is not a finding. A reply that could not be used cannot be
+  confirmed, and no report prints it as an answer. The result says which records of which
   dataset were given and which were not. A record with instruction-like text cannot be
   asked about alone here (it is part of the document): it is given fenced with the
   others and the whole result carries a warning that names it.

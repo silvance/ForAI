@@ -762,37 +762,60 @@ and one without records cannot be ticked), then:
   for the same thing - each with the words of both records.
 
 The model is given as many records as fit its context window (at most 200; of a long
-record the first 8,000 characters). The room is shared between the ticked datasets:
-each first gets an equal part, and what one does not need goes to the others. *From
-record* starts a dataset later, so a long file is read in stretches, each its own run.
-One such request runs at a time in a case.
+record the first 8,000 characters). The room and the number of records are shared
+between the ticked datasets: each first gets an equal part of both, and what one does
+not need goes to the others in the order ticked. Every dataset gets at least its first
+record - the beginning of it, if it is long - as long as there is room for one of each;
+otherwise the request is refused before the model is asked. The result says why no more
+was given: no room, or the limit of 200. *From record* starts a dataset later, so a long
+file is read in stretches, each its own run. One such request runs at a time in a case;
+a request that is with the model is not broken off.
 
 Every result is a recorded AI run, marked *Written by a model*, and shows:
 
 * a sentence saying exactly which records of which dataset the model was given and
   which it was not ("records 1 to 40 of the 212 record(s) of … (records 41 to 212 were
-  not given)"), how many long records were given in part, and whether an import had not
-  finished;
+  not given)"), how many long records were given in part, how many records had no text,
+  and whether an import had not finished. A request that failed says that nothing was
+  read, and is not counted as a result;
 * for a summary, each statement with its records (`ART-…` opens the record on the
   right). *No record cited* and *Quotation not in the cited records* mean what they
-  mean for a conversation's summary (§12);
+  mean for a conversation's summary (§12); *Also names what was not supplied* marks a
+  statement that names a record the model was never given beside one it was. Quotations
+  that were not checked are counted on the statement and below the list;
 * for a list of contradictions, each pair with what the model says they differ on, the
   two quotations, and for each quotation whether the server **found it in the record
   the model named** - as that record was given to the model. A pair whose quotations
   are both found is marked so; one with a quotation that is not there, one that names
   the same record twice and one that names a record the model was never given are
-  marked as that. No pair is removed for failing a check;
-* a warning when any record given holds text that reads like an instruction to an AI
-  system. Such a record is part of the file and is given with the others (fenced and
-  marked as data, like every record), so *anything* in that result may have been
-  written under its influence: read those records yourself.
+  marked as that. **A quotation is found only where it stands as whole words and whole
+  numbers** ("16 pallets" is not found in "116 pallets"); one of fewer than 8 characters
+  is *too short to check*, never "found";
+* **No pair and no statement is left out for failing a check, for its length or for a
+  wrong label**: what is too long is cut and says so. Left out, and counted, are only
+  entries with nothing in them and entries beyond the number kept (60 pairs, 80
+  statements) - and then the page says how many and why, not that the model listed
+  nothing;
+* a warning when anything given holds text that reads like an instruction to an AI
+  system, saying where it was found: in the records' text, in the dataset's name or
+  another value of the header, or in the place in the file. Such a record is part of
+  the file and is given with the others (fenced and marked as data, like every record),
+  so *anything* in that result may have been written under its influence: read those
+  records yourself;
+* a warning when the model server counted more of the request than was estimated, or
+  the request filled the context window.
 
 **The software never says that two records contradict each other.** The check shows
 that the quoted words stand where the model said, nothing more: the two may be about
 different things, and a model can miss what does contradict. A list with no entries is
 not a finding that nothing contradicts. Records the model was not given were not
 compared. Record your decision with *Confirm*, *Needs follow-up* or *Reject*; what you
-conclude goes into a finding of your own (§9), with the records it rests on.
+conclude goes into a finding of your own (§9), with the records it rests on. A run
+whose request failed or whose reply could not be used cannot be confirmed (this holds
+for every task with a fixed reply structure); *Needs follow-up* and *Reject* remain.
+In a report, a confirmed list of contradictions comes with what the checks found -
+quotations not found, labels never supplied - and with the sentence saying what the
+model was given.
 
 The link under a dataset ("1 summary, 2 lists of contradictions") shows only the
 results that rest on records of that dataset.

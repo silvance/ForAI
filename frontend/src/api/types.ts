@@ -943,6 +943,7 @@ export interface DocumentDataset {
   records: number;
   summaries: number;
   contradiction_lists: number;
+  without_result: number;
 }
 
 export interface DocumentRef {
@@ -962,6 +963,19 @@ export interface DocumentSide {
   ref: DocumentRef | null;
 }
 
+export interface DocumentStatement {
+  text: string;
+  status: string;
+  cut: boolean;
+  labels: string[];
+  unknown_labels: string[];
+  unverified_quotes: string[];
+  quotes_too_short: number;
+  quotes_without_record: number;
+  marks_without_partner: number;
+  refs: DocumentRef[];
+}
+
 export interface DocumentResult {
   run_id: number;
   kind: string;
@@ -977,8 +991,8 @@ export interface DocumentResult {
   flagged: string[];
   coverage_statement: string;
   unusable: string;
-  statements: { text: string; status: string; labels: string[]; unverified_quotes: string[]; refs: DocumentRef[] }[];
-  items: { about: string; status: string; first: DocumentSide; second: DocumentSide }[];
+  statements: DocumentStatement[];
+  items: { about: string; status: string; cut: boolean; first: DocumentSide; second: DocumentSide }[];
   dropped: Record<string, number>;
   summary: Record<string, number>;
   method: string;

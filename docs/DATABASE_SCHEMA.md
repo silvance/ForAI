@@ -102,9 +102,14 @@ What a model wrote about documents has no table and needed no migration: an `ai_
 row of kind `document_summary` or `document_contradictions`, with one `ai_run_sources`
 row per record given. `retrieval_json` names the datasets (`parts`: id, name, number of
 records, first and last position given), the position of each label (`positions`), the
-labels of records with instruction-like text (`flagged`) and the sentence saying what
-was given; `validation_json` holds the statements or pairs with what the server's check
-found for each. The results of a dataset are found through the records a run was given,
+labels of records with instruction-like text (`flagged`, and `flagged_where` for a hit
+in a header value or the place), `records_without_text`, `estimated_prompt_tokens`, why
+each part stopped (`parts[].stopped`) and the sentence saying what was given;
+`validation_json` holds the statements or pairs with what the server's check found for
+each (`cut` where an entry was shortened; for a statement also `unknown_labels`,
+`quotes_too_short`, `quotes_without_record`, `marks_without_partner`). Statuses added
+after the first version: `quote_too_short` (pair), `too_short` (quotation),
+`partly_unsupplied` (statement); `dropped.too_long` occurs only in runs of the first. The results of a dataset are found through the records a run was given,
 not through a stored dataset number.
 
 A model's description of a picture has no table either (and needed no migration): it is

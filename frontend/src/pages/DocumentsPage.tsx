@@ -4,10 +4,10 @@
 // was not given, and shows beside each statement or quotation what the server could check.
 // Nothing here says that two things contradict each other: a model listed them.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { get, post } from "../api/client";
-import type { DocumentDataset, DocumentRef, DocumentResult, DocumentResults, Job, ReviewStatus } from "../api/types";
+import type { DocumentDataset, DocumentRef, DocumentResult, DocumentResults, DocumentStatement, Job, ReviewStatus } from "../api/types";
 import { ReviewLabel } from "../components/AnswerView";
 import { Empty, ErrorNote, Note } from "../components/common";
 import { Icon } from "../components/Icon";
@@ -20,12 +20,22 @@ import { useInterval, useLoad } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { useApp } from "../state/app";
 
-const DROPPED_LABEL: Record<string, string> = {
-  unknown_label: "reference(s) to a record that was not supplied",
-  empty: "empty entr(y/ies)",
-  too_long: "entr(y/ies) longer than is kept",
-  over_limit: "entr(y/ies) beyond the number kept",
+// Entries of a reply that are not shown. (too_long: results of an earlier version, which
+// left such entries out; now they are cut and shown.)
+const LEFT_OUT: Record<string, string> = {
+  empty: "with nothing in it",
+  too_long: "longer than was kept",
+  over_limit: "beyond the number kept",
 };
+
+const NOT_CHECKED: Record<string, string> = {
+  quotes_too_short_to_check: "quotation(s) too short to check",
+  quotes_without_record: "quotation(s) in a statement that names no supplied record",
+  marks_without_partner: "quotation mark(s) without a partner",
+};
+
+// The wait for a request ends after this many answers in a row that did not come.
+const MAX_FAILED_POLLS = 5;
 
 const PAIR_STATUS: Record<string, { text: string; kind: string; title: string }> = {
   quotes_found: {
@@ -37,6 +47,11 @@ const PAIR_STATUS: Record<string, { text: string; kind: string; title: string }>
     text: "A quotation was not found in its record",
     kind: "danger",
     title: "At least one of the two quotations does not stand in the record the model named for it, or the model gave none.",
+  },
+  quote_too_short: {
+    text: "A quotation is too short to check",
+    kind: "warn",
+    title: "At least one of the two quotations has fewer than 8 characters. It was not looked for: so few would be found almost anywhere.",
   },
   same_record: {
     text: "Both from the same record",
@@ -53,6 +68,7 @@ const PAIR_STATUS: Record<string, { text: string; kind: string; title: string }>
 const QUOTE_STATUS: Record<string, string> = {
   found: "found in the record",
   not_found: "not found in the record",
+  too_short: "too short to check",
   no_quote: "no quotation given",
   unknown_label: "the record was not supplied",
 };
@@ -88,12 +104,42 @@ function Side({ name, side, onOpen }: { name: string; side: DocumentResult["item
             </span>
           </>
         ) : (
-          <span className="faint">label “{side.given_label}” was not supplied</span>
+          <span className="faint">{side.given_label ? `label “${side.given_label}” was not supplied` : "no label given"}</span>
         )}
-        <span className={`badge ${side.quote_status === "found" ? "plain" : "danger"}`}>{QUOTE_STATUS[side.quote_status] ?? side.quote_status}</span>
+        <span className={`badge ${side.quote_status === "found" ? "plain" : side.quote_status === "too_short" ? "warn" : "danger"}`}>{QUOTE_STATUS[side.quote_status] ?? side.quote_status}</span>
       </div>
       <blockquote className="doc-quote">{side.quote || <span className="faint">(no quotation)</span>}</blockquote>
     </div>
+  );
+}
+
+/** What could not be found or not be checked of one statement. */
+function StatementMarks({ statement }: { statement: DocumentStatement }) {
+  const unchecked = [
+    [statement.quotes_too_short, NOT_CHECKED.quotes_too_short_to_check],
+    [statement.quotes_without_record, NOT_CHECKED.quotes_without_record],
+    [statement.marks_without_partner, NOT_CHECKED.marks_without_partner],
+  ].filter(([count]) => Number(count) > 0);
+  return (
+    <>
+      {statement.status === "unreferenced" ? (
+        <span className="badge warn" title="The model named no record for this statement, or only labels that were never issued.">
+          No record cited
+        </span>
+      ) : null}
+      {statement.status === "quote_not_found" ? (
+        <span className="badge danger" title={`Not found in the cited records: ${statement.unverified_quotes.join(" | ")}`}>
+          Quotation not in the cited records
+        </span>
+      ) : null}
+      {statement.unknown_labels.length ? (
+        <span className="badge warn" title="The model gave a label that was never issued for this request: nothing stands behind it.">
+          Also names what was not supplied: {statement.unknown_labels.join(", ")}
+        </span>
+      ) : null}
+      {unchecked.length ? <span className="faint">Not checked: {unchecked.map(([count, what]) => `${count} ${what}`).join("; ")}.</span> : null}
+      {statement.cut ? <span className="faint">Cut: the whole statement is in the run’s record.</span> : null}
+    </>
   );
 }
 
@@ -110,7 +156,10 @@ function Result({
   onOpenRun: (id: number) => void;
   onReview: (status: ReviewStatus, note: string) => Promise<void>;
 }) {
-  const dropped = Object.entries(result.dropped).filter(([, count]) => count > 0);
+  const leftOut = Object.entries(LEFT_OUT).filter(([name]) => (result.dropped[name] ?? 0) > 0);
+  const leftOutWords = leftOut.map(([name, words]) => `${formatCount(result.dropped[name])} ${words}`).join("; ");
+  const notChecked = Object.entries(NOT_CHECKED).filter(([name]) => (result.summary[name] ?? 0) > 0);
+  const unknown = result.dropped.unknown_label ?? 0;
   const usable = result.status === "completed" && !result.unusable;
   const kind = KIND_LABEL[result.kind] ?? result.kind;
   return (
@@ -149,21 +198,14 @@ function Result({
                 {statement.refs.map((doc) => (
                   <Ref key={doc.label} doc={doc} onOpen={onOpen} />
                 ))}
-                {statement.status === "unreferenced" ? (
-                  <span className="badge warn" title="The model named no record for this statement, or only labels that were never issued.">
-                    No record cited
-                  </span>
-                ) : null}
-                {statement.status === "quote_not_found" ? (
-                  <span className="badge danger" title={`Not found in the cited records: ${statement.unverified_quotes.join(" | ")}`}>
-                    Quotation not in the cited records
-                  </span>
-                ) : null}
+                <StatementMarks statement={statement} />
               </li>
             ))}
           </ol>
         ) : (
-          <div className="muted">The model returned no statements.</div>
+          <div className="muted">
+            {leftOut.length ? `Nothing of what the model returned is shown. Left out: entries ${leftOutWords}.` : "The model returned no statements."}
+          </div>
         )
       ) : null}
       {usable && result.kind === "document_contradictions" ? (
@@ -180,6 +222,12 @@ function Result({
                     <span className={`badge ${status.kind}`} title={status.title}>
                       {status.text}
                     </span>
+                    {item.status !== "quote_not_found" && (item.first.quote_status === "not_found" || item.second.quote_status === "not_found") ? (
+                      <span className="badge danger" title={PAIR_STATUS.quote_not_found.title}>
+                        {PAIR_STATUS.quote_not_found.text}
+                      </span>
+                    ) : null}
+                    {item.cut ? <span className="faint">Cut: the whole entry is in the run’s record.</span> : null}
                   </div>
                   <Side name="First" side={item.first} onOpen={onOpen} />
                   <Side name="Second" side={item.second} onOpen={onOpen} />
@@ -188,14 +236,19 @@ function Result({
             })}
           </ol>
         ) : (
-          <div className="muted">The model listed nothing. That is not a finding that nothing contradicts: it can miss what does.</div>
+          <div className="muted">
+            {leftOut.length ? `Nothing of what the model listed is shown. Left out: entries ${leftOutWords}.` : "The model listed nothing."} That is not a finding that
+            nothing contradicts: it can miss what does.
+          </div>
         )
       ) : null}
-      {usable && dropped.length ? (
-        <div className="muted">Dropped by the checks: {dropped.map(([name, count]) => `${count} ${DROPPED_LABEL[name] ?? name}`).join("; ")}.</div>
+      {usable && leftOut.length && (result.statements.length || result.items.length) ? <div className="muted">Left out: entries {leftOutWords}.</div> : null}
+      {usable && unknown > 0 ? <div className="muted">{formatCount(unknown)} reference(s) to a record that was not supplied.</div> : null}
+      {usable && notChecked.length ? (
+        <div className="muted">Not checked: {notChecked.map(([name, words]) => `${formatCount(result.summary[name])} ${words}`).join("; ")}.</div>
       ) : null}
       {usable ? <div className="faint">{result.method}</div> : null}
-      <ReviewControls run={{ id: result.run_id, review: result.review }} disabled={readOnly} onReview={onReview} />
+      <ReviewControls run={{ id: result.run_id, review: result.review }} disabled={readOnly} confirmable={usable} onReview={onReview} />
     </section>
   );
 }
@@ -219,21 +272,39 @@ export function DocumentsPage({ caseUuid, params }: { caseUuid: string; params: 
   const [starting, setStarting] = useState(false);
   const [runId, setRunId] = useState<number | null>(null);
 
-  // A request is a job: wait for it, then show what was recorded.
-  useInterval(
-    () => {
-      void get<{ jobs: Job[] }>(`${base}/jobs`).then(({ jobs }) => {
-        const job = jobs.find((j) => j.id === jobId);
-        if (!job || job.status === "queued" || job.status === "running") return;
-        setJobId(null);
-        void results.reload();
-        void datasets.reload();
-        if (job.status === "failed") notify(job.error, "error");
-      });
-    },
-    1000,
-    jobId !== null,
-  );
+  // A request is a job: wait for it, then show what was recorded. One question at a time,
+  // and an end to the wait when the answers stop coming or the job is not listed.
+  const polling = useRef(false);
+  const failedPolls = useRef(0);
+  const endWait = () => {
+    setJobId(null);
+    failedPolls.current = 0;
+    void results.reload();
+    void datasets.reload();
+  };
+  const poll = async () => {
+    if (polling.current) return;
+    polling.current = true;
+    try {
+      const { jobs } = await get<{ jobs: Job[] }>(`${base}/jobs`);
+      failedPolls.current = 0;
+      const job = jobs.find((j) => j.id === jobId);
+      if (job && (job.status === "queued" || job.status === "running")) return;
+      endWait();
+      if (!job) notify("The request is not in the list of jobs any more. If the model answered, its result is recorded and listed here.", "error");
+      else if (job.status === "failed") notify(job.error, "error");
+      else if (job.status !== "complete") notify(`The request was ${job.status}. What was recorded of it, if anything, is listed here.`, "error");
+    } catch (err) {
+      failedPolls.current += 1;
+      if (failedPolls.current >= MAX_FAILED_POLLS) {
+        endWait();
+        notifyError(err);
+      }
+    } finally {
+      polling.current = false;
+    }
+  };
+  useInterval(() => void poll(), 1000, jobId !== null);
 
   const items = datasets.data?.items ?? [];
   const maxParts = datasets.data?.max_parts ?? 8;
@@ -302,7 +373,7 @@ export function DocumentsPage({ caseUuid, params }: { caseUuid: string; params: 
           {jobId !== null ? <span className="muted">The model is being asked…</span> : null}
           {!positionsValid ? <span className="faint">“From record” must be a record of the dataset.</span> : null}
           <div className="faint">
-            The records are given in the order of the file, as many as fit the model’s context window; the room is shared between the chosen datasets.
+            The records are given in the order of the file, as many as fit the model’s context window; at most 200 of them; the room and that number are shared between the chosen datasets.
             Each result says which records were given. A summary is of one dataset.
           </div>
         </div>
@@ -334,7 +405,7 @@ export function DocumentsPage({ caseUuid, params }: { caseUuid: string; params: 
                   {!dataset.withdrawn && dataset.import_status !== "complete" ? ` · import ${dataset.import_status}` : ""}
                 </div>
                 <div className="row wrap">
-                  {dataset.summaries + dataset.contradiction_lists > 0 ? (
+                  {dataset.summaries + dataset.contradiction_lists + dataset.without_result > 0 ? (
                     <button
                       className="linklike"
                       title="Show only the results that rest on records of this dataset"
@@ -342,6 +413,7 @@ export function DocumentsPage({ caseUuid, params }: { caseUuid: string; params: 
                     >
                       {dataset.summaries} summar{dataset.summaries === 1 ? "y" : "ies"}, {dataset.contradiction_lists} list
                       {dataset.contradiction_lists === 1 ? "" : "s"} of contradictions
+                      {dataset.without_result ? `, ${dataset.without_result} without a result` : ""}
                     </button>
                   ) : null}
                   {on ? (
@@ -381,9 +453,13 @@ export function DocumentsPage({ caseUuid, params }: { caseUuid: string; params: 
       <div className="pane-body doc-results">
         {results.error ? <ErrorNote error={results.error} /> : null}
         {results.data && results.data.items.length === 0 ? (
-          <Empty title="Nothing has been asked yet.">
-            Choose one or more datasets on the left. What a model returns is recorded as an AI run and shown here with what could be checked.
-          </Empty>
+          shownFor ? (
+            <Empty title="No recorded result rests on records of this dataset.">Other datasets may have some: “Show all” above lists every result of the case.</Empty>
+          ) : (
+            <Empty title="Nothing has been asked yet.">
+              Choose one or more datasets on the left. What a model returns is recorded as an AI run and shown here with what could be checked.
+            </Empty>
+          )
         ) : null}
         {(results.data?.items ?? []).map((result) => (
           <Result

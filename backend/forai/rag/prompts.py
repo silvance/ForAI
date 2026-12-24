@@ -188,3 +188,21 @@ def estimate_tokens(text: str, *, english: bool = False) -> int:
         else:
             total += _char_tokens(first)
     return math.ceil(total)
+
+
+def count_warnings(reported: object, estimated: object, window: int, given: str) -> list[str]:
+    """What the endpoint's own count of the prompt says about it, once a run is over: that
+    the prompt filled the window, or was larger than estimated. ``given`` names what the
+    prompt held ("passages", "records"). An endpoint need not report a count, and one that
+    shortened a prompt to less than the window shows neither."""
+    if not isinstance(reported, int):
+        return []
+    if reported >= window - 8:
+        return ["The prompt filled the model's context window; the endpoint may have "
+                f"truncated it, so some {given} may not have been read."]
+    if isinstance(estimated, int) and reported > estimated:
+        return [f"The endpoint counted {reported} prompt tokens where the workbench had "
+                f"estimated at most {estimated}. With this model the estimate is not a safe upper "
+                "limit, so a longer prompt could exceed the context window; consider a larger "
+                f"context window or fewer {given}."]
+    return []

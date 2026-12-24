@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import textwrap
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -23,8 +24,11 @@ from pydantic import BaseModel, Field
 from forai import __version__, audit, integrity
 from forai.cases import CaseRef
 from forai.comms.derive import DERIVER_VERSION
+from forai.documents.checks import NOT_A_FINDING
 from forai.entities.extract import EXTRACTOR_VERSION
 from forai.errors import Invalid
+from forai.rag import tasks
+from forai.rag.records import not_usable
 from forai.reports.shape import (
     CONTENT_FORMAT,
     MAX_CHECKED,
@@ -35,11 +39,13 @@ from forai.reports.shape import (
     MAX_NOT_CHECKED,
     PLACED,
     PROBLEMS_LISTED,
+    UNUSABLE_REPLY,
 )
 from forai.translation.detect import DETECTOR_VERSION
 from forai.util import utc_now
 
 _NAMED = 20                  # datasets named in one of the workbench's statements
+_DOCUMENTS = (tasks.DOCUMENT_SUMMARY.id, tasks.DOCUMENT_CONTRADICTIONS.id)
 
 MODEL_NOTICE = ("Text marked as produced by a model is the output of a language model and can be wrong. "
                 "The workbench checks that the records a model cites exist and that quotations occur in "
@@ -168,24 +174,97 @@ def _listed(values: Any) -> tuple[list[str], int]:
             for text in texts[:MAX_CHECKED]], len(texts)
 
 
-def _checks(stored: Any) -> dict[str, Any]:
+# What a run's record of its checks holds that is said in another way, or is no check.
+_NOT_A_CHECK = frozenset(("run_warnings", "unusable", "usable", "cut_off", "instruction_like", "picture",
+                          "method"))
+_COVERAGE_PARTS = 8          # of the sentence about what a run was given, each one caution long
+
+
+def _checks(stored: Any, kind: str = "", retrieval: Any = None, not_usable: str = "") -> dict[str, Any]:
     """What the server found when it checked a run's answer, as recorded with the run: an
-    answer to a question holds it by label and quotation, a model task by statement."""
+    answer to a question holds it by label and quotation, a model task by statement, a list
+    of contradictions by the two sides of a pair. ``not_usable`` is why nothing of the reply
+    stands as a result: then nothing of it was checked."""
     found = _loads(stored, {})
-    quotes = [q.get("quote") for q in _list(found.get("quotes")) if q.get("verified") is False]
+    quotes: list[Any] = [q.get("quote") for q in _list(found.get("quotes")) if q.get("verified") is False]
+    labels: list[Any] = []
+    said: list[str] = []
     for statement in _list(found.get("statements")):
-        quotes += statement.get("unverified_quotes") or [] \
-            if isinstance(statement.get("unverified_quotes"), list) else []
-    unknown, unknown_count = _listed(found.get("invalid_labels"))
+        for name, into in (("unverified_quotes", quotes), ("unknown_labels", labels)):
+            into += statement[name] if isinstance(statement.get(name), list) else []
+    if kind == tasks.DOCUMENT_CONTRADICTIONS.id and not not_usable:
+        said += [NOT_A_FINDING, *_pairs(found, quotes, labels)]
+    if kind in _DOCUMENTS:
+        said += _of_documents(found, retrieval)
+    if isinstance(found.get("invalid_labels"), list | dict):
+        labels += found["invalid_labels"]
+    unknown, unknown_count = _listed(labels)
     dropped = found.get("dropped")
     if isinstance(dropped, dict) and isinstance(dropped.get("unknown_label"), int):
-        unknown_count += max(0, dropped["unknown_label"])      # a model task counts them only
+        unknown_count = max(unknown_count, dropped["unknown_label"])      # not every one is named
     missing, missing_count = _listed(quotes)
-    cautions, cautions_count = _listed(found.get("run_warnings"))
-    return {"of_labels_and_quotations": "invalid_labels" in found or "statements" in found,
+    checked = not not_usable and ("invalid_labels" in found or "statements" in found
+                                  or kind == tasks.DOCUMENT_CONTRADICTIONS.id and "items" in found)
+    if not_usable:
+        said.insert(0, f"{UNUSABLE_REPLY}: {not_usable}. Its text is not repeated in this report.")
+    elif not checked and any(value for name, value in found.items() if name not in _NOT_A_CHECK):
+        said.append("What the server checked of this reply is recorded with the run in a form this report "
+                    "does not repeat; the run's record in the case holds it.")
+    warnings = found.get("run_warnings")
+    cautions, cautions_count = _listed([*said, *(warnings if isinstance(warnings, list) else [])])
+    return {"of_labels_and_quotations": checked,
             "unknown_labels": unknown, "unknown_labels_count": unknown_count,
             "quotations_not_found": missing, "quotations_not_found_count": missing_count,
             "cautions": cautions, "cautions_count": cautions_count}
+
+
+def _pairs(found: dict[str, Any], quotes: list[Any], labels: list[Any]) -> list[str]:
+    """The pairs of a list of contradictions: what was not found is added to the two lists,
+    a quotation with the label it was given for; the rest is said in words."""
+    same = other = short = none = 0
+    for item in _list(found.get("items")):
+        sides = [item[name] for name in ("first", "second") if isinstance(item.get(name), dict)]
+        same += len(sides) == 2 and bool(sides[0].get("label")) and sides[0]["label"] == sides[1].get("label")
+        for side in sides:
+            status = side.get("quote_status")
+            if status == "not_found":
+                quotes.append(f"{side.get('label') or '(no label)'}: {side.get('quote') or '(no words)'}")
+            elif status == "unknown_label":
+                labels.append(str(side.get("given_label") or "(no label given)"))
+            short += status == "too_short"
+            none += status == "no_quote"
+            other += status not in ("found", "not_found", "unknown_label", "too_short", "no_quote")
+        other += 2 - len(sides)
+    return [text for count, text in (
+        (same, f"{same} pair(s) of this list name one record for both sides."),
+        (short, f"{short} quotation(s) of this list were too short to check."),
+        (none, f"{none} side(s) of a pair in this list came without a quotation."),
+        (other, f"Of {other} side(s) of a pair in this list no check is recorded.")) if count]
+
+
+def _of_documents(found: dict[str, Any], retrieval: Any) -> list[str]:
+    """What else is recorded with a run about documents: quotations in a summary that were
+    not checked, entries left out, and which records the model was and was not given - whole,
+    in as many pieces as one caution is long."""
+    out = []
+    summary, dropped = found.get("summary"), found.get("dropped")
+    for counts, names, words in (
+            (summary if "statements" in found else None,
+             ("quotes_too_short_to_check", "quotes_without_record", "marks_without_partner"),
+             "quotation(s) or single quotation mark(s) in this summary were not checked."),
+            (dropped, ("over_limit", "too_long"), "entr(y/ies) of this reply were left out: more, or longer, "
+                                                  "than is kept.")):
+        numbers = [counts.get(name) for name in names] if isinstance(counts, dict) else []
+        if number := sum(n for n in numbers if type(n) is int and n > 0):
+            out.append(f"{number} {words}")
+    statement = _loads(retrieval, {}).get("coverage_statement")
+    words = statement.replace(NOT_A_FINDING, "").split() if isinstance(statement, str) else []
+    pieces = textwrap.wrap(" ".join(words), MAX_CHECKED_CHARS - 80, break_on_hyphens=False)
+    if len(pieces) > _COVERAGE_PARTS:
+        pieces = pieces[:_COVERAGE_PARTS]
+        pieces[-1] += " \u2026 (the run's record holds the rest)"
+    return out + [f"What it was given{f' ({number} of {len(pieces)})' if len(pieces) > 1 else ''}: {piece}"
+                  for number, piece in enumerate(pieces, start=1)]
 
 
 def _list(value: Any) -> list[dict[str, Any]]:
@@ -226,13 +305,16 @@ def _reference(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]
                 "evidence_number": row["evidence_number"] or "",
                 "dataset_withdrawn": bool(row["withdrawn"])}
     row = conn.execute("SELECT id, kind, status, model, model_digest, started_at, question, response_text,"
-                       " prompt_template, prompt_template_version, validation_json FROM ai_runs WHERE id = ?",
+                       " prompt_template, prompt_template_version, validation_json, retrieval_json"
+                       " FROM ai_runs WHERE id = ?",
                        (link.get("id"),)).fetchone()
     if row is None:
         return {"type": "ai_run", "label": f"RUN-{link.get('id')}", "missing": True, "quote": quote}
     review = _latest_review(conn, row["id"])
     confirmed = review["status"] == "confirmed"
-    text = row["response_text"] or ""
+    # A reply that could not be used is no answer, whatever a review says of the run.
+    unusable = not_usable(row["kind"], row["status"], row["validation_json"])
+    text = "" if unusable else row["response_text"] or ""
     labels, labels_count = _labels(conn, row["id"]) if confirmed else ([], 0)
     return {"type": "ai_run", "label": f"RUN-{row['id']}", "quote": quote, "kind": row["kind"],
             "run_status": row["status"], "model": row["model"], "model_digest": row["model_digest"],
@@ -245,7 +327,8 @@ def _reference(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]
             "model_text_chars": len(text) if confirmed else 0,
             # And never without what its labels stand for and what was found wrong with it.
             "labels": labels, "labels_count": labels_count,
-            "checks": _checks(row["validation_json"]) if confirmed else None}
+            "checks": _checks(row["validation_json"], row["kind"], row["retrieval_json"], unusable)
+            if confirmed else None}
 
 
 def _item(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -480,6 +563,11 @@ def outline(content: dict[str, Any], stored: bool = True) -> dict[str, Any]:
     if failed:
         remarks.append(f"{failed} reference(s) lead to a confirmed answer in which a label was never issued "
                        "or a quotation was not found. The report says so beside the answer.")
+    unusable = sum(1 for ref in runs if ref["checks"] and any(
+        caution.startswith(UNUSABLE_REPLY) for caution in ref["checks"]["cautions"]))
+    if unusable:
+        remarks.append(f"{unusable} reference(s) lead to a confirmed run whose reply could not be used. The "
+                       "report says so beside it.")
     withdrawn = sum(1 for ref in references if ref.get("dataset_withdrawn"))
     if withdrawn:
         remarks.append(f"{withdrawn} reference(s) lead to a record of a withdrawn dataset.")

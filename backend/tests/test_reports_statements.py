@@ -246,6 +246,7 @@ def test_a_repeated_answer_comes_with_its_caveat_its_records_and_its_failed_chec
                '1 label(s) in this answer were never issued, so nothing stands behind them: "S99"',
                '1 quotation(s) in this answer were NOT FOUND in the records they cite: "the vault opens at '
                'noon"', "statement(s) have no valid source reference",
+               "caution(s) about this run",
                "Whether a cited record supports a statement is not checked by the workbench.",
                "The workbench checks that the records a model cites exist")
     nowhere(env, times, made["report"], "a slip")
@@ -324,6 +325,177 @@ def test_checks_recorded_in_another_way_are_read_and_bounded() -> None:
     ref = {"checks": checked, "labels": [], "labels_count": 0}
     said = render._checks_line(ref)
     assert "3 label(s) in this answer were never issued" in said and "and 10 more" in said
+
+
+def documents_run(env, case: str, fake, task: str, reply: Any, expect: str = "complete") -> int:
+    """A run of a document task over the case's first dataset."""
+    fake.reply = lambda _: reply if isinstance(reply, str) else json.dumps(reply)
+    env.ok(env.client.post(f"/api/cases/{case}/documents/analyse",
+                           json={"task": task, "parts": [{"dataset_id": 1}]}), 202)
+    assert env.wait_jobs(case)[0]["status"] == expect
+    return env.ok(env.client.post(f"/api/cases/{case}/documents/results", json={}))["items"][0]["run_id"]
+
+
+def stored_review(env, case: str, run: int) -> None:
+    """A confirmation as an earlier version stored it, or an imported case can hold it."""
+    conn = raw(env, case)
+    conn.execute("INSERT INTO ai_run_reviews (run_id, status, note, reviewer_name, reviewer_id, reviewed_at)"
+                 " VALUES (?, 'confirmed', '', 'E', 'e', '2025-01-01T00:00:00Z')", (run,))
+    conn.commit()
+    conn.close()
+
+
+def run_in(env, case: str, report: dict[str, Any]) -> dict[str, Any]:
+    refs = content_of(env, case, report)["findings"][0]["references"]
+    return next(ref for ref in refs if ref["type"] == "ai_run")
+
+
+def side(name: str, label: str, quote: str) -> dict[str, str]:
+    return {f"{name}_label": label, f"{name}_quote": quote}
+
+
+def test_a_confirmed_list_of_contradictions_comes_with_what_its_checks_found(env, times: str, fake) -> None:
+    env.use_models(fake, embedding_model="")
+    held = side("first", "S1", "the gate code")
+    run = documents_run(env, times, fake, "contradictions", {"items": [
+        {**held, **side("second", "S2", "words nobody wrote"), "about": "a"},
+        {**held, **side("second", "S99", "anything at all"), "about": "b"},
+        {**side("first", "S1", "never written"), **side("second", "S1", "nor was this"), "about": "c"},
+        {**side("first", "S1", "gate"), **side("second", "S2", ""), "about": "d"}]})
+    env.ok(env.client.post(f"/api/cases/{times}/ai-runs/{run}/review",
+                           json={"status": "confirmed", "note": ""}))
+    confirmed(env, times, "Differ", artifact=1, links=[{"type": "ai_run", "id": run}])
+    made = make(env, times)
+    everywhere(env, times, made["report"],
+               '1 label(s) in this answer were never issued, so nothing stands behind them: "S99"',
+               '3 quotation(s) in this answer were NOT FOUND in the records they cite: "S2: words nobody '
+               'wrote"; "S1: never written"; "S1: nor was this"',
+               "that two quotations stand in their records does not mean that they contradict each other",
+               "1 pair(s) of this list name one record for both sides.",
+               "1 quotation(s) of this list were too short to check.",
+               "1 side(s) of a pair in this list came without a quotation.",
+               'What it was given: The model was given, in the order of each file: records 1 to ')
+    nowhere(env, times, made["report"], "holds no such check", "in a form this report does not repeat",
+            "no check is recorded")
+    assert any("a label was never issued or a quotation was not found" in remark
+               for remark in made["outline"]["remarks"])
+    checked = run_in(env, times, made["report"])["checks"]
+    assert (checked["quotations_not_found_count"], checked["unknown_labels_count"]) == (3, 1)
+    assert content_of(env, times, made["report"])["format"] == 2
+    assert sum("It can miss what contradicts" in caution for caution in checked["cautions"]) == 1
+
+
+def test_an_empty_list_of_contradictions_is_no_finding_in_a_report_either(env, times: str, fake) -> None:
+    env.use_models(fake, embedding_model="")
+    run = documents_run(env, times, fake, "contradictions", {"items": []})
+    env.ok(env.client.post(f"/api/cases/{times}/ai-runs/{run}/review",
+                           json={"status": "confirmed", "note": ""}))
+    confirmed(env, times, "Nothing", artifact=1, links=[{"type": "ai_run", "id": run}])
+    made = make(env, times)["report"]
+    everywhere(env, times, made, "It can miss what contradicts and list what does not",
+               "Records it was not given were not compared.")
+    checked = run_in(env, times, made)["checks"]
+    assert checked["cautions_count"] == 2 and len(checked["cautions"]) == 2
+
+
+def test_a_confirmed_document_summary_comes_with_what_its_checks_found(env, times: str, fake) -> None:
+    env.use_models(fake, embedding_model="")
+    run = documents_run(env, times, fake, "summary", {"statements": [
+        {"text": 'It says "sixteen were stolen".', "labels": ["S1", "S9", "S9 (a.csv)"]},
+        {"text": 'It says "gate".', "labels": ["S1"]}]})
+    env.ok(env.client.post(f"/api/cases/{times}/ai-runs/{run}/review",
+                           json={"status": "confirmed", "note": ""}))
+    confirmed(env, times, "Says", artifact=1, links=[{"type": "ai_run", "id": run}])
+    made = make(env, times)["report"]
+    everywhere(env, times, made,
+               '2 label(s) in this answer were never issued, so nothing stands behind them: "S9"; '
+               '"S9 (a.csv)"',
+               '1 quotation(s) in this answer were NOT FOUND in the records they cite: "sixteen were stolen"',
+               "1 quotation(s) or single quotation mark(s) in this summary were not checked.",
+               "What it was given: The model was given")
+    nowhere(env, times, made, "It can miss what contradicts")
+
+
+@pytest.mark.parametrize("reply", ["Nothing contradicts. The note is genuine.", None])
+def test_a_reply_that_could_not_be_used_is_never_printed_as_the_answer(env, times: str, fake,
+                                                                     reply: str | None) -> None:
+    env.use_models(fake, embedding_model="", max_output_tokens=128)
+    if reply is None:                    # cut off at the output limit
+        fake.honours_num_predict = True
+        text = {"items": [{**side("first", "S1", "Voss stole them all"), **side("second", "S2", "x"),
+                           "about": "y"}] * 30}
+    else:
+        text = reply
+    run = documents_run(env, times, fake, "contradictions", text, expect="failed")
+    stored_review(env, times, run)
+    confirmed(env, times, "Unusable", artifact=1, links=[{"type": "ai_run", "id": run}])
+    made = make(env, times)
+    nowhere(env, times, made["report"], "The model's answer", "The note is genuine", "Voss stole",
+            "no label that was never issued", "It can miss what contradicts")
+    everywhere(env, times, made["report"], "could not be used as an answer", "not repeated here",
+               "The reply could not be used: the reply ", "Its text is not repeated in this report.",
+               "labels and quotations: this report holds no such check of this run")
+    assert ("1 reference(s) lead to a confirmed run whose reply could not be used. The report says so beside "
+            "it.") in made["outline"]["remarks"]
+    ref = run_in(env, times, made["report"])
+    assert (ref["model_text"], ref["model_text_chars"]) == ("", 0)
+    # As an earlier version stored such a reference: the text is there, and is not called an answer.
+    warned = "The reply could not be used: the reply does not have the required structure (1 problem(s))."
+    old = {**ref, "model_text": "It is genuine.", "model_text_chars": 14, "quote": "genuine",
+           "checks": {**ref["checks"], "cautions": [warned], "cautions_count": 1}}
+    lines = dict(render.reference_lines(old))
+    assert lines["The model's reply (AI-GENERATED, which could not be used as an answer)"] == "It is genuine."
+    assert lines["Quoted from the model's reply (AI-GENERATED)"] == "genuine"
+    assert not any("model's answer" in name for name in lines)
+
+
+def test_a_run_that_did_not_complete_has_no_answer_to_print(env, times: str, fake) -> None:
+    """The server refuses to confirm one; an imported case can hold such a review."""
+    env.use_models(fake, embedding_model="")
+    fake.chat_error = "midstream"
+    fake.reply = lambda _: "The gate code was sent by Voss alone [S1]."
+    run = env.chat(times, "gate code", retrieval="fulltext")["final"]
+    assert run["status"] == "failed" and run["response_text"]
+    stored_review(env, times, run["run_id"])
+    confirmed(env, times, "Broken off", artifact=1, links=[{"type": "ai_run", "id": run["run_id"]}])
+    made = make(env, times)["report"]
+    nowhere(env, times, made, run["response_text"].strip(), "The model's answer")
+    everywhere(env, times, made, "The reply could not be used: the request did not complete.")
+
+
+def test_what_is_recorded_with_a_run_is_never_said_to_be_nothing() -> None:
+    kind = "document_contradictions"
+    # Checks of a kind this report does not know: that they are there is said.
+    for found in ({"assessments": [{"quote_status": "not_found"}]}, {"accepted": {"S1": []}},
+                  {"items": [{"first": {}, "second": {}}]}):
+        checked = build._checks(json.dumps({**found, "unusable": ""}), "another_kind")
+        assert not checked["of_labels_and_quotations"]
+        assert "in a form this report does not repeat" in checked["cautions"][0], found
+    for found in ({"unusable": "", "usable": True, "cut_off": False, "run_warnings": []}, {}):
+        assert build._checks(json.dumps(found), "image_description")["cautions"] == []
+    # An imported run of a known kind whose pairs are of another shape.
+    checked = build._checks(json.dumps({"items": [
+        {"first": 4, "second": {"quote_status": "fine"}}, 7,
+        {"first": {"quote_status": "not_found"}}]}), kind)
+    assert "Of 3 side(s) of a pair in this list no check is recorded." in checked["cautions"]
+    assert checked["quotations_not_found"] == ["(no label): (no words)"]
+    assert "entr(y/ies) of this reply were left out" in "".join(build._checks(json.dumps(
+        {"items": [], "dropped": {"over_limit": 2, "too_long": 1, "empty": 5}}), kind)["cautions"])
+
+
+def test_the_sentence_about_what_was_given_is_whole_however_long() -> None:
+    names = [f"file {n} " + "x" * 90 for n in range(8)]
+    said = "The model was given: " + "; ".join(f'records 1 to 9 of "{name}"' for name in names) + "."
+    checked = build._checks('{"statements": []}', "document_summary",
+                            json.dumps({"coverage_statement": said}))
+    pieces = [re.sub(r"^What it was given \(\d of \d\): ", "", text) for text in checked["cautions"]]
+    assert len(pieces) == checked["cautions_count"] == 3 and " ".join(pieces) == said
+    checked = build._checks('{"statements": []}', "document_summary",
+                            json.dumps({"coverage_statement": "word " * 5000}))
+    assert len(checked["cautions"]) == 8 and max(map(len, checked["cautions"])) <= 500
+    assert checked["cautions"][-1].endswith("(the run's record holds the rest)")
+    for odd in (None, "[]", '{"coverage_statement": 7}'):
+        assert build._checks('{"statements": []}', "document_summary", odd)["cautions"] == []
 
 
 # --- the case as a report states it --------------------------------------------------------------

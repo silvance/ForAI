@@ -142,6 +142,7 @@ answers to Q-04 (`DECISIONS.md`).
    5, of the DOCX and PDF importers of package 4, and of reports and the comparisons
    across evidence (3 findings rated high, 9 medium, 12 low; 50 of 64 one-line changes
    unnoticed by the tests of the two features) - each in `CHANGELOG.md` with what was
-   found and fixed. Document analysis, built after the gate, has not had such a review.
+   found and fixed. Document analysis, built after the gate, was reviewed the same way
+   afterwards (2 high, 7 medium, 9 low; 55 of 129 changes unnoticed) and fixed.
 5. The documents were updated with each change; what was never run is in
    `KNOWN_LIMITATIONS.md` and at the end of `AGENTS.md`.

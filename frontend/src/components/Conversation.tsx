@@ -190,7 +190,7 @@ function Summary({
           <div className="faint">{summary.method}</div>
         </>
       ) : null}
-      <ReviewControls run={{ id: summary.run_id, review: summary.review }} disabled={readOnly} onReview={onReview} />
+      <ReviewControls run={{ id: summary.run_id, review: summary.review }} disabled={readOnly} confirmable={usable} onReview={onReview} />
     </section>
   );
 }

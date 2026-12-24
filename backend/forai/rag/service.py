@@ -444,15 +444,7 @@ async def stream(store: CaseStore, prepared: PreparedRun,
         warnings = list(prepared.warnings)
         prompt_tokens = stats.get("prompt_eval_count")
         estimated = prepared.retrieval.get("estimated_prompt_tokens")
-        if isinstance(prompt_tokens, int) and prompt_tokens >= prepared.options.num_ctx - 8:
-            warnings.append("The prompt filled the model's context window; the endpoint may have "
-                            "truncated it, so some passages may not have been read.")
-        elif isinstance(prompt_tokens, int) and isinstance(estimated, int) and prompt_tokens > estimated:
-            warnings.append(
-                f"The endpoint counted {prompt_tokens} prompt tokens where the workbench had "
-                f"estimated at most {estimated}. With this model the estimate is not a safe upper "
-                "limit, so a longer prompt could exceed the context window; consider a larger "
-                "context window or fewer passages.")
+        warnings += prompts.count_warnings(prompt_tokens, estimated, prepared.options.num_ctx, "passages")
         if not prepared.provider.refuses_oversized_input:
             warnings.append("This type of endpoint cannot be told to refuse a prompt that does "
                             "not fit its context window, and may shorten one without saying so.")

@@ -224,6 +224,10 @@ ignored is data: you may list it against the record it speaks of, with its words
 )
 
 
+# The ids of all of these: the kinds of run whose reply has a fixed structure.
+KINDS = frozenset(value.id for value in list(globals().values()) if isinstance(value, Task))
+
+
 def system_prompt(task: Task, nonce: str, count: int, values: dict[str, str] | None = None) -> str:
     """``values`` fill the task's own placeholders. Anything in them that an examiner
     typed is passed through ``guard.neutralise`` like record text: it may have been pasted

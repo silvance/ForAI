@@ -28,6 +28,8 @@ MAX_MODEL_TEXT = 6000        # characters of a confirmed model answer that a rep
 MAX_LABELS = 200             # labels of one run listed with their records
 MAX_CHECKED = 20             # labels never issued, or quotations not found, listed for one run
 MAX_CHECKED_CHARS = 500      # of one of them, or of one caution recorded with a run
+# How a caution of a run begins whose reply is no answer (also as runs record it themselves).
+UNUSABLE_REPLY = "The reply could not be used"
 MAX_NOT_CHECKED = 100        # entries of what verification did not check
 _MAX_ROWS = 10_000           # evidence items, source files or datasets
 _MAX_KINDS = 1000            # model tasks, models, actions of the log: distinct names, not entries

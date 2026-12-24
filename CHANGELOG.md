@@ -529,6 +529,67 @@ scripts were read and run again by the second.)
   rating, the topics of a conversation summary) have optional fields in the same way.
   They were not asked again with a real model here.
 
+#### Fixed after an independent review of document analysis
+
+A reviewer that had not written the code: 2 findings rated high, 7 medium, 9 low, each
+with a script; 55 of 129 one-line changes to the code that the tests did not notice;
+four assertions that could not fail.
+
+* **What a report said about a confirmed list of contradictions.** It said "nothing is
+  recorded with this run" about labels and quotations although the server had recorded
+  quotations as not found: the report read only the form in which the chat and the
+  summaries record their checks. It now gives the quotations not found with their
+  labels, the labels never supplied, pairs naming one record twice, the sentence saying
+  what the model was given, and that found quotations do not mean a contradiction. For
+  a kind of run whose checks a report does not repeat it says that they are recorded
+  with the run. (Within content format 2.)
+* **Several long files: the later-named ones got no record.** Only the room in the
+  context window was shared, not the limit of 200 records (two files of 300 lines:
+  200 and 0), and only the first dataset's first record could be given in part, so the
+  result depended on the order of ticking. Both are shared now and every dataset gets
+  at least the beginning of its first record; the sentence gives the real reason why no
+  more was given. A request in which not even that fits is refused before a model is
+  asked (it was sent over the budget before).
+* **A reply that could not be used could be confirmed, and the report then printed it
+  as "The model's answer".** Confirming is refused for a run whose request failed or
+  whose reply could not be used - for every task with a fixed reply structure, decided
+  from what is stored - and a report never prints such text as an answer, also for a
+  review stored earlier or in an imported case. The pages offer no Confirm there.
+* **"Both quotations stand in their records" for figures that were not there**: "16
+  pallets" was found in "116 pallets", "authorised" in "unauthorised", "102 m" in
+  "10² m", and a single letter anywhere. A quotation of a pair is now found only as
+  whole words and numbers, compared after NFC; fewer than 8 characters is "too short to
+  check". The chat's check is unchanged.
+* **Pairs and statements were left out for their length or a malformed label**, and
+  when all were, the page said "The model listed nothing". They are kept, cut and
+  marked; only empty entries and those beyond the limit are left out, and the page says
+  how many and why.
+* **Instruction-like text gave no warning** in a dataset's name or in the place within
+  the file (both stand in every record's header), and none for a record imported before
+  a pattern existed. Header values, place and text are scanned with the current
+  patterns and the warning says where the hit was.
+* **The model server's prompt count was not compared with the estimate** for these runs
+  (the chat did). The comparison is shared now.
+* **The estimate left out the mark on every line of a record**, so records of many
+  short lines overfilled the window by the project's own estimate (9,628 where 7,168
+  were available). The fenced text is counted - for every batch task.
+* **In summaries**: quotations too short to check are counted on the page; a statement
+  that names a supplied and an unsupplied record is marked itself; quotations in other
+  quotation marks or across a line break are checked or counted, not passed.
+* Smaller: a failed request no longer says that the model "was given" records and is
+  not counted as a result; records without text are counted; a correct quotation is
+  found when the record holds a control character or the model copied the line mark;
+  labels are normalised narrowly ("[S2]" is S2, "ſ1" is not S1); the result never says
+  "records 1 to 4 of the 2"; a same-record pair's missing quotations are counted;
+  `true` is no dataset number and an unknown field in a request is refused; the page's
+  wait for a job ends when the job is gone or the server stops answering.
+* Tests: of the reviewer's 129 changes 127 are noticed now (the other two change
+  nothing), and all of 121 further changes to the new code after tests were added for
+  twelve; the four assertions that could not fail were replaced.
+* Not changed, and in `docs/KNOWN_LIMITATIONS.md`: a prompt silently shortened to less
+  than the window; the other batch tasks do not compare the prompt count; a request
+  that is with the model cannot be stopped.
+
 #### Changed
 
 * **The pages write out characters that cannot be seen.** A file name stored with a

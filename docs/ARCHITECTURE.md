@@ -580,22 +580,35 @@ identity group, a link or a mark on a record.
 
 ### 3.16 Documents: summaries and lists of contradictions
 
-`documents/analysis.py`. Nothing is stored beside the AI run: a result is an `ai_runs`
+`documents/analysis.py` (what is given, the job, the listing) and `documents/checks.py`
+(the checks of a reply, with no access to the database). Nothing is stored beside the AI run: a result is an `ai_runs`
 row of kind `document_summary` or `document_contradictions`, built for showing from its
 `retrieval_json` (which records of which dataset, the position of each label, the
 coverage sentence) and `validation_json` (what the server's check found). It goes
 through `rag/structured.py` like the other tasks with a fixed reply structure.
 
 * **What is given.** The examiner names up to eight datasets and where in each to begin.
-  `build` shares the record budget: an equal part to each dataset, then what is left
-  over to each in the order named; within a dataset the records follow `source_seq`
-  without a gap. The route builds the request once to refuse what cannot be asked
+  `build` shares both the room in the context window and the limit of 200 records: an
+  equal part of each to each dataset, then what is left over in the order named, first
+  to a first record that had to be cut. Every dataset gets its first record, cut to its
+  share if needed; one whose smallest piece does not fit is refused. The result does
+  not depend on the order of naming beyond the leftover, and each part records why it
+  stopped (`stopped`: room or the record limit). Within a dataset the records follow
+  `source_seq` without a gap. The route builds the request once to refuse what cannot be asked
   before a job exists, and the job builds it again and compares the number of records
   of each dataset with what the route saw.
-* **What is checked.** Labels against those issued; each quotation with
-  `citations.stands_in` in the text of the record named for it, as that text was given.
-  Every statement and pair is kept with its status. No status says that two records
-  contradict each other.
+* **What is checked.** Labels against those issued; each quotation in the text of the
+  record named for it, as that text was given, by `documents/checks.py::Quotable` - a
+  rule of its own, stricter than the chat's: whole words and numbers, after NFC (not
+  NFKC), case folding and collapsing white space; fewer than 8 characters is "too
+  short", not "found". Every statement and pair is kept, cut where too long and marked
+  so, except empty ones and those beyond the limit, which are counted. No status says
+  that two records contradict each other.
+* **What else is said.** Header values, the place and the text are scanned with the
+  current patterns, as the chat does it, and the warning names where a hit was.
+  `prompts.count_warnings`, shared with the chat, compares the endpoint's prompt count
+  with the estimate. `rag/records.py::not_usable` decides from the stored run whether
+  its reply may be confirmed or printed in a report - for every structured task.
 * **Instruction-like text.** A triage or translation batch asks about such a record
   alone. A document cannot be read that way, so the record is given with the others
   (fenced, lines marked) and the result as a whole carries the warning.
