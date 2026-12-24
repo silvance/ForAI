@@ -546,6 +546,12 @@ is an AI run in the audit log, with the complete prompt and reply.
   model may have followed the instruction instead of translating it. It is given to the
   model in a request of its own, so that it cannot change the translation of another
   record.
+* Of a long text the model is given as much as its reply is expected to hold (set by the
+  maximum output length in Settings); the translation then says that it covers the
+  beginning only. If the reply is cut off all the same, the text is given again, half
+  as much of it.
+* If the endpoint fails on a request for several texts, they are given again one at a
+  time, so that one text cannot keep the others from being translated.
 * **Ask the model** in the record pane translates one record, also when it already has a
   translation: a new version is added and nothing is replaced. If you save a version of
   your own while the model works, the model's is not stored.
@@ -562,6 +568,9 @@ the model about a record that already has any version.
 Where the current version covers only the beginning of a long text, yours is recorded as
 covering the same part - confirming a model's text does not make it a translation of
 the whole. Tick **My version covers the whole original** if you translated all of it.
+A version written after a withdrawal is a translation of its own and counts as covering
+the whole text. The language you stated for the original stays with your later versions
+until you state another.
 
 ### The side-by-side file
 

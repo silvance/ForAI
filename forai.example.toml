@@ -31,7 +31,8 @@ max_concurrent_jobs = 2
 
 # Memory, in MiB, that an import may use to keep pages of the case database at hand
 # (used as needed, not reserved). 0 leaves SQLite's own default of about 2 MB.
-# scripts/measure_import.py --compare-cache shows what it changes on this machine.
+# scripts/measure_import.py --compare-cache shows what it changes on this machine
+# (nothing measurable on the machines it has been tried on, see KNOWN_LIMITATIONS.md).
 import_cache_mb = 256
 
 # Largest single file accepted by browser upload, in bytes (default 64 GiB).

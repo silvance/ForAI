@@ -273,3 +273,24 @@ def test_the_page_cache_of_an_import_is_a_setting_and_only_an_import_gets_it(tmp
     same = connect(tmp_path / "a.db", bulk=True, cache_mb=0)
     assert same.execute("PRAGMA cache_size").fetchone()[0] == default
     same.close()
+
+
+def test_the_store_gives_the_page_cache_to_an_import_and_to_nothing_else(env) -> None:
+    import dataclasses
+    case = env.state.store.get(env.make_case())
+    env.state.store.config = dataclasses.replace(env.state.store.config, import_cache_mb=32)
+    with env.state.store.open_db(case) as conn:
+        default = conn.execute("PRAGMA cache_size").fetchone()[0]
+    with env.state.store.open_db(case, bulk=True) as conn:
+        assert conn.execute("PRAGMA cache_size").fetchone()[0] == -32 * 1024 != default
+
+
+def test_json_that_is_stored_is_json_whatever_number_an_endpoint_answered() -> None:
+    import json
+    import sqlite3
+
+    from forai.util import canonical_json
+    stored = canonical_json({"stats": {"eval_duration": float("nan"), "rate": [float("inf"), 1.5]}, "n": 1})
+    assert json.loads(stored) == {"stats": {"eval_duration": "nan", "rate": ["inf", 1.5]}, "n": 1}
+    assert sqlite3.connect(":memory:").execute("SELECT json_valid(?)", (stored,)).fetchone()[0] == 1
+    assert canonical_json({"b": 1.5, "a": "é"}) == '{"a":"é","b":1.5}'

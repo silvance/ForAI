@@ -205,12 +205,24 @@ def test_the_whole_check_reads_one_view_of_the_database(env, reviewed_case: str,
 
     def watched(conn: sqlite3.Connection, case_uuid: str) -> dict:
         inside.append(conn.in_transaction)
+        if len(inside) == 1:
+            # The check has begun to read; then something is written by another
+            # connection. The check must not see it (read statement by statement, it would).
+            conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()
+            other = raw(env, reviewed_case)
+            other.execute("UPDATE datasets SET withdrawn = 1, withdrawn_reason = 'quietly' WHERE id = 1")
+            other.close()
+            written.append(1)
         return real(conn, case_uuid)
 
+    written: list[int] = []
+
     monkeypatch.setattr(integrity, "_verify_case", watched)
-    assert verify(env, reviewed_case)["ok"] and inside == [True]
+    assert verify(env, reviewed_case)["ok"] and inside == [True] and written == [1]
     conn = raw(env, reviewed_case)
     conn.row_factory = sqlite3.Row
-    assert integrity.verify_case(conn, reviewed_case)["ok"]
+    after = integrity.verify_case(conn, reviewed_case)
+    # The next check sees what was done meanwhile.
+    assert not after["ok"] and any("withdrawn state differs" in p["problem"] for p in after["problems"])
     assert inside == [True, True] and not conn.in_transaction
     conn.close()

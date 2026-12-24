@@ -153,7 +153,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   `structured.order_of_asking` (least-asked first, read from the recorded runs, so that
   records a model will not answer for cannot hold later jobs in place) and ends a request
   at a record with instruction-like text (`structured.takes_alone`: such a record is asked
-  about alone, so that it cannot bear on results that carry no mark).
+  about alone, so that it cannot bear on results that carry no mark; a job that gives one
+  field, not the searchable text, scans what it is about to give). One request holds
+  records of one round, and several records whose request gave nothing - an unusable
+  reply or a failed request - are asked again one at a time.
 * What a model produced and cannot be built again (ratings, translations, suggested
   names) is compared by `forai.integrity` with the run it came from, in both directions.
   The log holds exactly one entry per version of a record; verification reports a second.
@@ -178,7 +181,13 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   is served as a download only; it is written first and its hash logged after.
 * A stored value is of the kind its column declares because this software writes nothing
   else and `forai/cases.py::_check_imported_values` refuses an archive that differs. A
-  new column of JSON is named `*_json` so that the check covers it.
+  new column of JSON is named `*_json` so that the check covers it, and JSON is written
+  with `forai.util.canonical_json` (always JSON, also for a `NaN` an endpoint answered).
+  The shape of a structured value is not checked on import: new code that reads one from
+  the database should take any other shape than the expected one as empty
+  (`translation/records.py::checks_of`), not fail on it.
+* Every file written to the exports folder is named from `forai.cases.export_label`;
+  `exports_of` finds a case's files by that.
 * `forai.integrity` must not import, directly or through another module, anything that
   imports `forai.jobs` (`tests/test_foundations.py` imports every module on its own).
 * Importer output must be deterministic; bump the importer's `version` when output for

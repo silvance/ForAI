@@ -15,6 +15,7 @@ import sqlite3
 from typing import Any
 
 KIND = "entity_names"   # the task id of forai/rag/tasks.py::ENTITY_NAMES; a test compares the two
+NAME_KINDS = ("person_name", "organisation", "place")   # as forai/entities/names.py stores them (same test)
 
 
 def verify(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], int]:
@@ -53,14 +54,32 @@ def verify(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], int]:
         problems.append({"artifact_id": key[0],
                          "problem": "a name suggested in an AI run is missing from the list"})
     listed: set[int] = set()
-    for row in conn.execute("SELECT artifact_id, ai_run_id FROM entity_model_passes ORDER BY artifact_id"):
+    for row in conn.execute(
+            "SELECT p.artifact_id, p.ai_run_id, p.chars_given, p.chars_total,"
+            " a.search_text,"
+            " (SELECT s.char_end - s.char_start FROM ai_run_sources s WHERE s.run_id = p.ai_run_id"
+            "  AND s.artifact_id = p.artifact_id) AS given"
+            " FROM entity_model_passes p JOIN artifacts a ON a.id = p.artifact_id ORDER BY p.artifact_id"):
         checked += 1
         listed.add(row["artifact_id"])
         if row["ai_run_id"] not in answered.get(row["artifact_id"], set()):
             problems.append({"artifact_id": row["artifact_id"],
                              "problem": "a record is listed as answered for by a model in a run "
                                         "that did not answer for it"})
+        elif (row["chars_given"], row["chars_total"]) != (row["given"], len(row["search_text"] or "")):
+            # Decides whether the list says "assessed" or "assessed from its beginning only".
+            problems.append({"artifact_id": row["artifact_id"],
+                             "problem": "how much of a record a model was given for names differs "
+                                        "from the AI run and the record"})
     for artifact_id in sorted(set(answered) - listed):
         problems.append({"artifact_id": artifact_id,
                          "problem": "a record a model answered for is not listed as answered for"})
+    # Patterns never find a name: a name listed as a pattern find was put there, and
+    # would be shown as found and not as suggested.
+    for row in conn.execute(
+            "SELECT DISTINCT m.artifact_id FROM entity_mentions m JOIN entities e ON e.id = m.entity_id"
+            f" WHERE m.source = 'pattern' AND e.kind IN ({','.join('?' * len(NAME_KINDS))})"
+            " ORDER BY m.artifact_id LIMIT 50", NAME_KINDS):
+        problems.append({"artifact_id": row["artifact_id"],
+                         "problem": "a name is listed as found by a pattern; patterns find no names"})
     return problems, checked

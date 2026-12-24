@@ -43,7 +43,7 @@ elsewhere). Environment beats file.
 | `allow_public_inference` | `false` | permit an endpoint on a public address. Leave off |
 | `import_roots` | *(empty)* | folders from which large files may be imported by path |
 | `max_concurrent_jobs` | `2` | simultaneous ingestion/indexing jobs |
-| `import_cache_mb` | `256` | memory, in MiB, an import may use to keep pages of the case database at hand. Used as needed, not reserved. `0` leaves SQLite's own default of about 2 MB. `scripts/measure_import.py --compare-cache` shows what it changes on a given machine |
+| `import_cache_mb` | `256` | memory, in MiB, an import may use to keep pages of the case database at hand. Used as needed, not reserved. `0` leaves SQLite's own default of about 2 MB. `scripts/measure_import.py --compare-cache` shows what it changes on a given machine; on the machines it was tried on (Linux, and a hosted Windows Server at 120,000 records) it changed nothing measurable |
 | `max_upload_bytes` | 64 GiB | largest browser upload (source file or case archive) |
 | `frontend_dist` | `frontend/dist` beside `backend/` | folder holding the built user interface; without it the API runs alone |
 | `extra_importer_modules` | *(empty)* | additional importer modules to load |

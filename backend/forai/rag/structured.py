@@ -104,12 +104,14 @@ def flagged(artifact: sqlite3.Row) -> bool:
         return True
 
 
-def takes_alone(batch: list[Record], artifact: sqlite3.Row) -> tuple[bool, bool]:
+def takes_alone(batch: list[Record], artifact: sqlite3.Row, also: bool = False) -> tuple[bool, bool]:
     """(start a new request before this record, end the request after it). A record with
     instruction-like text is asked about in a request of its own: whatever it makes a
     model do, it does to its own result only, which is marked - not to the results of
-    the records that would have stood beside it, which are not."""
-    if flagged(artifact):
+    the records that would have stood beside it, which are not. ``also``: the caller
+    found such text in what it is about to give, where that is not the record's
+    searchable text (a single field)."""
+    if also or flagged(artifact):
         return bool(batch), True
     return False, False
 
@@ -174,6 +176,7 @@ class Outcome:
     error_kind: str = ""
     data: Any = None          # the validated reply, or None
     unusable: str = ""        # why the reply could not be used, when it could not
+    cut_off: bool = False     # the answer itself ended at the maximum output length
 
 
 def ask(ctx: ModelContext, task: tasks.Task, batch: list[Record], schema: type[BaseModel],
@@ -203,6 +206,7 @@ def ask(ctx: ModelContext, task: tasks.Task, batch: list[Record], schema: type[B
             "raise the output limit or turn thinking off in Settings"
             if outcome.thinking.strip() and not outcome.text.strip()
             else "the reply was cut off at the maximum output length")
+        outcome.cut_off = bool(outcome.text.strip())
         return outcome
     try:
         outcome.data = schema.model_validate_json(outcome.text)

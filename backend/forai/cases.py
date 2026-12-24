@@ -88,6 +88,15 @@ def _check_imported_database(path: Path) -> None:
 
 
 _STORAGE = {"INTEGER": "'integer'", "TEXT": "'text'", "REAL": "'real', 'integer'"}
+_JSON_COLUMNS = ("injection_flags", "parse_warnings")     # JSON in columns not named *_json
+
+
+def _is_text(stored: bytes | None) -> bool:
+    try:
+        (stored or b"").decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def _check_imported_values(conn: sqlite3.Connection) -> None:
@@ -98,6 +107,7 @@ def _check_imported_values(conn: sqlite3.Connection) -> None:
     as what they are declared to be - a number that is written into a file, a column of
     JSON that a query takes apart. The tables and columns are those of the structure
     checked just before, so their names are this software's own."""
+    conn.create_function("forai_is_text", 1, _is_text, deterministic=True)
     tables = [row[0] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         " AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name")]
@@ -108,7 +118,10 @@ def _check_imported_values(conn: sqlite3.Connection) -> None:
             kinds = _STORAGE.get((column[2] or "").upper())
             if kinds:
                 tests.append(f"typeof({name}) NOT IN ('null', {kinds})")
-            if column[1].endswith("_json"):
+            if (column[2] or "").upper() == "TEXT":
+                # Bytes that are no text: SQLite keeps them, and reading them fails later.
+                tests.append(f"(typeof({name}) = 'text' AND NOT forai_is_text(CAST({name} AS BLOB)))")
+            if column[1].endswith("_json") or column[1] in _JSON_COLUMNS:
                 tests.append(f"({name} IS NOT NULL AND NOT json_valid({name}))")
         if tests and conn.execute(
                 f'SELECT 1 FROM "{table}" WHERE {" OR ".join(tests)} LIMIT 1').fetchone() is not None:
@@ -142,6 +155,12 @@ def file_sha256(path: Path) -> str:
 
 def _safe_label(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("._") or "case"
+
+
+def export_label(case_number: str) -> str:
+    """How a case number stands at the start of every file written to the exports folder.
+    One function for all of them: ``exports_of`` finds a case's files by it."""
+    return _safe_label(case_number)
 
 
 class CaseStore:
@@ -491,6 +510,7 @@ class CaseStore:
 
             _check_imported_database(work / "case.db")
             conn = connect(work / "case.db")
+            reading = True
             try:
                 migrate(conn, "case")
                 found = conn.execute("SELECT * FROM case_info WHERE id = 1").fetchone()
@@ -521,6 +541,7 @@ class CaseStore:
                 verification["matches_manifest_head"] = (
                     exported_head.get("hash") == verification["head_hash"]
                 )
+                reading = False
                 # Jobs cannot be running in a freshly imported case.
                 with tx(conn):
                     conn.execute("UPDATE jobs SET status = 'interrupted' WHERE status IN"
@@ -532,6 +553,12 @@ class CaseStore:
                                           "chain_ok_before_import": verification["ok"],
                                           "matches_manifest_head":
                                               verification["matches_manifest_head"]})
+            except sqlite3.Error as exc:
+                if not reading:
+                    raise
+                # Whatever in it SQLite or the check of the records cannot read.
+                raise Invalid("the case database in this archive cannot be read as this software "
+                              "writes it; it was not imported") from exc
             finally:
                 conn.close()
             for sub in ("sources", "vectors"):

@@ -192,8 +192,11 @@ stored carry a hash of what was stored, and verification recomputes it from the 
 
 The declared type of a column is not enforced by SQLite (a column declared `INTEGER`
 stores a text it is given). This software writes values of the declared kind only, and
-an imported case database that holds anything else - or a `*_json` column that is not
-JSON - is refused at import (`forai/cases.py::_check_imported_values`).
+an imported case database that holds anything else - or a column of JSON that is not
+JSON (`*_json`, and `artifacts.injection_flags` and `parse_warnings`), or a text made of
+bytes that are no text - is refused at import (`forai/cases.py::_check_imported_values`).
+What is stored as JSON is written by `forai.util.canonical_json`, which never writes
+`NaN` or `Infinity` (they are stored as text): SQLite would not take them for JSON.
 
 The result lists what was covered (`covers`), what verification does not look at
 (`does_not_cover`: source files on disk, the full-text and vector indexes, the list of

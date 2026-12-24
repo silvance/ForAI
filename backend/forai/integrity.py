@@ -160,11 +160,15 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         elif action == "translation.saved":
             # By what the version is, not by its row number: a row number can be used again
             # after a row was removed behind the application.
-            logged(translation_hashes,
-                   (payload.get("artifact_id"), payload.get("field"), payload.get("target_language"),
-                    payload.get("version")),
-                   (str(entry["object_id"]), str(payload.get("content_sha256"))), "a translation",
-                   entry["seq"])
+            if isinstance(payload.get("version"), int) and isinstance(payload.get("artifact_id"), int):
+                logged(translation_hashes,
+                       (payload["artifact_id"], str(payload.get("field")),
+                        str(payload.get("target_language")), payload["version"]),
+                       (str(entry["object_id"]), str(payload.get("content_sha256"))), "a translation",
+                       entry["seq"])
+            else:
+                problem(audit_seq=entry["seq"],
+                        problem="an entry of the audit log for a translation does not name a version")
         elif action == "triage.criteria.saved":
             if isinstance(payload.get("version"), int):
                 logged(criteria_hashes, (str(payload.get("item_uuid")), payload["version"]),

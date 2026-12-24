@@ -10,7 +10,9 @@ records per second are printed. Two things the import leans on are timed by them
 first: flushing written data to the disk, plain SQLite inserts, and opening a database
 that is being written to. The import itself is run twice, once left alone and once with
 its progress asked for ten times a second, and for each the rate is given for every
-quarter of the records, which shows whether it falls as the case grows. With
+quarter of the records, which shows whether it falls as the case grows. With --where
+the first import is timed from the inside as well: looking for duplicates, inserting,
+committing and the time between batches, for each quarter. With
 --compare-cache it is run a third time with SQLite's own small page cache in place of
 the configured one (import_cache_mb). Together that shows whether a slow import is the
 disk, the workbench, the watching, or memory it was not allowed to use.
@@ -163,12 +165,88 @@ def by_quarter(seen: list[tuple[float, float]], records: int) -> str:
     return "by quarter of the file: " + ", ".join(rates) + " records/s (the last includes finishing)"
 
 
+class Where:
+    """Times each batch of an import from the inside: looking up duplicates, inserting,
+    committing (which includes moving the write-ahead log into the database when SQLite
+    decides to), and how large the write-ahead log is afterwards."""
+
+    def __init__(self) -> None:
+        self.batches: list[dict[str, float]] = []
+        self._now: dict[str, float] = {}
+
+    def attach(self) -> None:
+        import contextlib
+
+        from forai.ingest import pipeline
+        lookup, insert, tx = pipeline._existing_hashes, pipeline._insert_batch, pipeline.tx
+
+        def timed_lookup(conn, hashes):  # noqa: ANN001, ANN202
+            started = time.perf_counter()
+            try:
+                return lookup(conn, hashes)
+            finally:
+                self._now["lookup"] = self._now.get("lookup", 0.0) + time.perf_counter() - started
+
+        def timed_insert(conn, dataset, batch, counters):  # noqa: ANN001, ANN202
+            started = time.perf_counter()
+            insert(conn, dataset, batch, counters)
+            self._now.update(rows=len(batch), insert=time.perf_counter() - started)
+
+        @contextlib.contextmanager
+        def timed_tx(conn):  # noqa: ANN001, ANN202
+            self._now = {"begin": time.perf_counter()}
+            with tx(conn):
+                yield
+                body_done = time.perf_counter()
+            if "rows" in self._now:
+                name = conn.execute("PRAGMA database_list").fetchone()[2]
+                try:
+                    wal = Path(name + "-wal").stat().st_size
+                except OSError:
+                    wal = 0
+                self.batches.append({**self._now, "commit": time.perf_counter() - body_done, "wal": wal,
+                                     "end": time.perf_counter()})
+
+        pipeline._existing_hashes, pipeline._insert_batch, pipeline.tx = timed_lookup, timed_insert, timed_tx
+        self._undo = lambda: (setattr(pipeline, "_existing_hashes", lookup),
+                              setattr(pipeline, "_insert_batch", insert), setattr(pipeline, "tx", tx))
+
+    def detach(self) -> None:
+        self._undo()
+
+    def lines(self, elapsed: float) -> list[str]:
+        if len(self.batches) < 4:
+            return ["too few batches to say where the time went"]
+        out = ["where the time of that import went, by quarter of its batches (ms per 1,000 records):"]
+        size = len(self.batches) // 4
+        for quarter in range(4):
+            part = self.batches[quarter * size:(quarter + 1) * size if quarter < 3 else None]
+            rows = sum(b["rows"] for b in part) / 1000
+            lookup, insert, commit = (sum(b.get(key, 0.0) for b in part) * 1000 / rows
+                                      for key in ("lookup", "insert", "commit"))
+            first = quarter * size
+            # Between two batches: reading the file, preparing the records, reporting progress.
+            between = sum(b["begin"] - self.batches[first + i - 1]["end"]
+                          for i, b in enumerate(part) if first + i > 0) * 1000 / rows
+            slowest = max(b["commit"] for b in part) * 1000
+            out.append(f"  {quarter + 1}: looking for duplicates {lookup:.0f},"
+                       f" inserting {insert - lookup:.0f},"
+                       f" committing {commit:.0f} (slowest commit {slowest:.0f} ms), between batches"
+                       f" {between:.0f}; write-ahead log up to {max(b['wal'] for b in part) / 2**20:.0f} MiB")
+        inside = sum(b.get("insert", 0.0) + b["commit"] for b in self.batches)
+        out.append(f"  in the database {inside:.1f} s of {elapsed:.1f} s; the rest is reading the file, "
+                   "preparing the records and waiting")
+        return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--rows", type=int, default=50_000, help="synthetic records to import")
     parser.add_argument("--data-dir", type=Path, help="folder on the volume to measure")
     parser.add_argument("--profile", action="store_true",
                         help="also print where the import job spends its time")
+    parser.add_argument("--where", action="store_true",
+                        help="time the first import from the inside: duplicates, inserts, commits")
     parser.add_argument("--compare-cache", action="store_true",
                         help="import once more with SQLite's default page cache, for comparison")
     parser.add_argument("--keep", action="store_true", help="do not remove what was written")
@@ -250,13 +328,23 @@ def main() -> int:
             ok(c.put("/api/settings/examiner",
                      json={"name": "Measurement", "examiner_id": "MEASURE", "organization": ""}))
 
+        where = Where() if args.where else None
         with client(app) as c:
             examiner(c)
-            base, records, elapsed, asked, seen = run_import(c, "MEASURE-1", 0.5)
+            if where is not None:
+                where.attach()
+            try:
+                base, records, elapsed, asked, seen = run_import(c, "MEASURE-1", 0.5)
+            finally:
+                if where is not None:
+                    where.detach()
             print(f"  import:    {records:,} records in {elapsed:.1f} s ({rate(records, elapsed)} records/s),"
                   f" progress asked for twice a second; page cache {config.import_cache_mb} MiB")
             if quarters := by_quarter(seen, records):
                 print(f"             {quarters}")
+            if where is not None:
+                for line in where.lines(elapsed):
+                    print(f"             {line}")
             if profile is not None:
                 # From here on the profile would only blur: it is one import's.
                 app.state.forai.jobs.register("ingest", run_ingest)

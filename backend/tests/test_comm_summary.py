@@ -275,3 +275,26 @@ def test_a_summary_asked_for_one_conversation_is_not_made_of_another(env, fake, 
     done = summarise(env, case, ops["id"], expect="failed")
     assert "ask again" in done["job"]["error"] and chats(fake) == []
     assert summaries(env, case, ops["id"]) == []
+
+
+def test_a_summary_made_while_the_conversations_went_out_of_date_says_so(env, fake, case: str,
+                                                                         monkeypatch) -> None:
+    from forai.comms import derive
+    ops = thread_named(env, case, "ops")
+    version = derive.DERIVER_VERSION
+
+    def meanwhile(messages_: list[dict]) -> str:
+        # While the model works, the conversations stop being those of this software's rules.
+        monkeypatch.setattr(derive, "DERIVER_VERSION", "test-2")
+        return honest(messages_)
+
+    fake.reply = meanwhile
+    summarise(env, case, ops["id"])
+    monkeypatch.setattr(derive, "DERIVER_VERSION", version)
+    (made,) = summaries(env, case, ops["id"])
+    assert any("while the model was asked" in w for w in made["warnings"])
+    assert "as the conversation stood before" in made["coverage_statement"]
+    # Asked again with nothing happening meanwhile, nothing of the kind is said.
+    fake.reply = honest
+    summarise(env, case, ops["id"])
+    assert not any("while the model was asked" in w for w in summaries(env, case, ops["id"])[0]["warnings"])

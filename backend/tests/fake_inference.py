@@ -206,6 +206,11 @@ class FakeInference:
         self.honours_truncate = True  # an older server ignores the setting and shortens
         self.chat_capabilities: list[str] | None = ["completion", "thinking"]  # None: not reported
         self.model_context_length = 8192  # what the models say they were built with
+        # A reply longer than the request's "num_predict" ends there, with done_reason
+        # "length". With a real model that was seen for reasoning that used up the limit
+        # (below); for the answer itself it is what the API documentation describes and
+        # was not observed here. A "token" is four characters, as for prompts.
+        self.honours_num_predict = False
 
     # ---- lifecycle ----------------------------------------------------------------------
 
@@ -302,6 +307,10 @@ class FakeInference:
             return JSONResponse({"model": model, "done": True, **stats, "done_reason": "length",
                                  "message": {"role": "assistant", "content": "",
                                              "thinking": self.thinking or "Let me read the records."}})
+        if self.honours_num_predict and isinstance(limit, int) and len(reply) // 4 > limit \
+                and not body.get("stream", True):
+            return JSONResponse({"model": model, "done": True, **stats, "done_reason": "length",
+                                 "message": {"role": "assistant", "content": reply[:limit * 4]}})
         if body.get("format") is not None and not body.get("stream", True):
             return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply},
                                  "done": True, **stats})

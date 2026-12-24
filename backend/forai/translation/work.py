@@ -22,8 +22,8 @@ from forai import audit
 from forai.db import tx
 from forai.errors import Invalid, NotFound
 from forai.jobs import JobContext
+from forai.rag import guard, structured
 from forai.rag import service as rag
-from forai.rag import structured
 from forai.search.filters import Scope, where
 from forai.translation import provider as providers
 from forai.translation import records
@@ -33,6 +33,7 @@ from forai.util import utc_now
 _BATCH = 500
 _PAGE = 200
 _UNUSABLE_IN_A_ROW = 3
+_LEAST_CHARS = 400       # a text is not halved below this for a reply that was cut off
 _MAX_ID = 2 ** 62
 
 
@@ -194,6 +195,8 @@ def run_translation(ctx: JobContext) -> None:
                     source = records.stored_fields(row["original_json"]).get(request.field, "")
                     ready.append(_Item(row, source) if source.strip() else row["id"])
 
+        shorter: dict[int, int] = {}     # texts whose translation did not fit the reply
+
         def checkpoint() -> dict[str, Any]:
             return {"last_artifact_id": last, "phase": phase, "runs_before": runs_before, **totals}
 
@@ -219,10 +222,23 @@ def run_translation(ctx: JobContext) -> None:
                 label = f"S{len(batch) + 1}"
                 header, _ = rag.record_header(conn, label, item.artifact)
                 record = structured.Record(label, item.artifact["id"], header,
-                                           item.source[:providers.MAX_TEXT_CHARS], len(item.source))
-                while not batch and not provider.fits([record]) and len(record.text) > 200:
-                    record.text = record.text[:len(record.text) // 2]
-                alone_before, alone_after = structured.takes_alone(batch, item.artifact)
+                                           item.source[:shorter.get(item.artifact["id"],
+                                                                    providers.MAX_TEXT_CHARS)],
+                                           len(item.source))
+                if not batch and not provider.fits([record]):
+                    # The longest beginning that fits, not less (at least 200 characters).
+                    whole, low, high = record.text, min(_LEAST_CHARS // 2, len(record.text)), \
+                        len(record.text)
+                    while low < high:
+                        middle = (low + high + 1) // 2
+                        record.text = whole[:middle]
+                        low, high = (middle, high) if provider.fits([record]) else (low, middle - 1)
+                    record.text = whole[:low]
+                # The flag stored with a record was made from its searchable text, which
+                # can leave this field out; the text that is about to be given is looked
+                # at itself.
+                alone_before, alone_after = structured.takes_alone(
+                    batch, item.artifact, bool(guard.scan(record.text)))
                 if alone_before or (batch and not provider.fits([*batch, record])):
                     break
                 record.flagged = alone_after
@@ -245,15 +261,22 @@ def run_translation(ctx: JobContext) -> None:
                          "coverage_statement": statement}
             stood = {r.artifact_id: _latest(conn, r.artifact_id, request.field, target) for r in batch}
             outcome = provider.translate(batch)
-            again = len(batch) > 1 and (outcome.error_kind == "context_length" or (
-                outcome.data is None and outcome.status == "completed"))
+            # Nothing usable for several texts at once - a reply without the structure, a
+            # prompt that did not fit, or the endpoint failing: they are given again one
+            # at a time, so that one text cannot take the others with it.
+            # One text whose translation did not fit the reply is given again, half of it.
+            less = len(batch) == 1 and outcome.cut_off and len(batch[0].text) > _LEAST_CHARS
+            again = less or (len(batch) > 1 and (outcome.status != "completed" or outcome.data is None))
             checked = providers.check(batch, segments, outcome.data) if outcome.data is not None \
                 and not again else {"translations": [], "dropped": {},
                                     "not_translated": [r.label for r in batch]}
             warnings = list(provider.warnings)
             if batch[0].flagged:
                 warnings.append(structured.FLAGGED_ALONE)
-            if again:
+            if less:
+                warnings.append("The translation did not fit the maximum output length; the text was "
+                                "given again, half as much of it.")
+            elif again:
                 warnings.append("This run gave nothing usable; the texts were given again one at a time.")
             elif outcome.unusable:
                 warnings.append(f"The reply could not be used: {outcome.unusable}.")
@@ -307,6 +330,8 @@ def run_translation(ctx: JobContext) -> None:
                     totals["asked"] += len(batch)
                 ctx.set_progress(min(total, totals["asked"] + totals["empty"]), total)
                 ctx.save(conn, checkpoint())
+            if less:
+                shorter[batch[0].artifact_id] = len(batch[0].text) // 2
             if again:
                 one_by_one = len(batch)
                 continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -30,11 +31,28 @@ def _default(value: Any) -> Any:
     raise TypeError(f"not JSON serialisable: {type(value).__name__}")
 
 
+def _finite(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(item) for item in value]
+    return value
+
+
 def canonical_json(value: Any) -> str:
-    """Deterministic JSON: sorted keys, compact separators, non-ASCII kept as-is."""
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=_default
-    )
+    """Deterministic JSON: sorted keys, compact separators, non-ASCII kept as-is.
+
+    Always JSON: a number that is none (an endpoint may answer NaN, and Python reads it)
+    is written as the text it would print as, because ``NaN`` is not JSON and SQLite
+    does not take it for JSON either."""
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                          default=_default, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                          default=_default, allow_nan=False)
 
 
 def sha256_hex(data: bytes | str) -> str:

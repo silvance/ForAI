@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from forai.comms import profiles, service
 from forai.db import tx
-from forai.errors import Conflict, Invalid
+from forai.errors import Conflict, Invalid, NotFound
 from forai.jobs import JobContext
 from forai.rag import citations, guard, records, structured, tasks
 
@@ -221,6 +221,19 @@ def run_summary(ctx: JobContext) -> None:
                      "positions": {r.label: first + index for index, r in enumerate(batch)},
                      "context_window": model.options.num_ctx, "coverage_statement": statement}
         with tx(conn):
+            # The model took its time; nothing else writes while this stands.
+            try:
+                now = service.thread(conn, thread_id)
+                moved = now["stale"] or identity(now) != identity(thread) or \
+                    (now["dated"], now["undated"]) != (thread["dated"], thread["undated"])
+            except NotFound:
+                moved = True
+            if moved:
+                note = ("The conversations of this dataset were rebuilt or went out of date while the "
+                        "model was asked. This summary rests on the messages named in it, as the "
+                        "conversation stood before.")
+                warnings.append(note)
+                retrieval["coverage_statement"] = statement + " " + note
             run_id, _ = structured.record(
                 conn, ctx.case.case_uuid, ctx.actor, model, TASK, batch, outcome,
                 scope={"thread": {"dataset_id": thread["dataset_id"], "basis": thread["basis"],

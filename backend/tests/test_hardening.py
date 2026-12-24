@@ -119,6 +119,12 @@ def test_archive_with_altered_database_structure_is_refused(env, exported, state
     ("datasets", "UPDATE datasets SET record_count = '<form action=x>'"),
     ("artifacts", "UPDATE artifacts SET original_json = '{not json' WHERE id = 1"),
     ("artifacts", "UPDATE artifacts SET artifact_type = CAST('chat' AS BLOB) WHERE id = 1"),
+    # JSON in columns whose names do not say so.
+    ("artifacts", "UPDATE artifacts SET injection_flags = 'not json' WHERE id = 1"),
+    ("artifacts", "UPDATE artifacts SET parse_warnings = '{' WHERE id = 1"),
+    # Bytes that are no text, kept by SQLite as text: reading them fails later.
+    ("artifacts", "UPDATE artifacts SET title = CAST(x'ff41' AS TEXT) WHERE id = 1"),
+    ("datasets", "UPDATE datasets SET source_tool = CAST(x'c328' AS TEXT)"),
     ("audit_log", "INSERT INTO audit_log (seq, ts, actor_name, actor_id, action, payload_json,"
                   " software_version, prev_hash, entry_hash) SELECT MAX(seq) + 1, ts, actor_name, actor_id,"
                   " action, 'broken', software_version, entry_hash, 'x' FROM audit_log"),

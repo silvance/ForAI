@@ -144,11 +144,16 @@ def run_name_suggestion(ctx: JobContext) -> None:
         one_by_one = 0
         while pending:
             ctx.check()
-            batch = _batch(conn, pending[:1] if one_by_one else pending, budget)
+            # One request holds records of one round: those asked for the first time are
+            # not put beside records that already came back without a result.
+            same_round = [n for n in pending[:MAX_BATCH_RECORDS] if phases[n] == phases[pending[0]]]
+            batch = _batch(conn, pending[:1] if one_by_one else same_round, budget)
             one_by_one = max(0, one_by_one - 1)
             outcome = structured.ask(model, TASK, batch, Reply)
-            too_long = outcome.error_kind == "context_length"
-            if len(batch) > 1 and (too_long or (outcome.data is None and outcome.status == "completed")):
+            # Nothing usable for several records at once - a reply without the structure, a
+            # prompt that did not fit, or the endpoint failing: they are asked again one at
+            # a time, so that one record cannot take the others with it.
+            if len(batch) > 1 and (outcome.status != "completed" or outcome.data is None):
                 # Unusable for several records at once: record it, then ask them one by one.
                 with tx(conn):
                     structured.record(

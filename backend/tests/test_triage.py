@@ -389,8 +389,35 @@ def test_an_endpoint_failure_is_recorded_and_rates_nothing(env, fake, case: str)
     started = rate(env, case, uuid, expect="failed")
     assert "the model could not be asked" in started["job"]["error"]
     assert queue(env, case, uuid)["counts"]["not_assessed"] == 7
-    (run,) = env.ok(env.client.get(f"/api/cases/{case}/ai-runs"))["runs"]
-    assert run["status"] == "failed"
+    # The request for several records, then the first of them alone: both recorded.
+    runs = env.ok(env.client.get(f"/api/cases/{case}/ai-runs"))["runs"]
+    assert [run["status"] for run in runs] == ["failed", "failed"]
+
+
+def test_a_record_the_endpoint_fails_on_does_not_take_the_others_with_it(env, fake, case: str) -> None:
+    def crashing(messages: list[dict]) -> str:
+        if any(ROWS[3][3] in text for text in shown(messages).values()):
+            raise RuntimeError("the runner dies on this text")      # the fake answers HTTP 500
+        return by_words(messages)
+
+    def given() -> list[list[int]]:
+        asked = [[int(re.search(r"^id: (\d+)", text, re.M).group(1))
+                  for text in shown(b["messages"]).values()] for b in chats(fake)]
+        fake.requests.clear()
+        return asked
+
+    def unrated() -> list[int]:
+        return sorted(i["artifact_id"] for i in queue(env, case, uuid)["items"]
+                      if i["priority"] == "not_assessed")
+
+    uuid = create(env, case)["item_uuid"]
+    fake.reply = crashing
+    fake.requests.clear()
+    rate(env, case, uuid, expect="failed")
+    assert given() == [[1, 2, 3, 4], [1], [2], [3], [4]] and unrated() == [4, 5, 6, 7]
+    # The next job rates the rest - never beside the one that failed - and fails on it last.
+    rate(env, case, uuid, expect="failed")
+    assert given() == [[5], [6, 7], [4]] and unrated() == [4]
 
 
 def test_a_long_record_is_rated_from_a_part_and_that_is_said(env, fake, tmp_path: Path) -> None:

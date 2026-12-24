@@ -334,8 +334,13 @@ Controls
   `integrity_check` and `foreign_key_check`, and not be newer than this software.
 * Every value must be of the kind its column declares - SQLite itself stores a text in a
   column declared as a number, and a text passes a check such as `version >= 1` - and
-  every column of JSON must hold JSON. Found by review: a version "number" holding
-  markup was written into the side-by-side translation file unescaped.
+  every column of JSON must hold JSON, and every text must be text (SQLite keeps bytes
+  that are none, and reading them fails later). Found by review: a version "number"
+  holding markup was written into the side-by-side translation file unescaped. What
+  this does **not** check is the shape of a structured value: valid JSON of another
+  shape than the code expects is refused only where verification compares it with a
+  hash, or is read as empty (the check record of a translation); elsewhere it can make
+  one page of that case fail with an error.
 * Row values that name files must have the form this software writes: stored source
   paths `sources/<sha256>/<name>` matching the row's hash, vector file names
   `index_<id>.f32`. A source recorded as registered by path is resolved against this

@@ -78,10 +78,12 @@ class ModelProvider:
     def fits(self, records_: list[structured.Record]) -> bool:
         tokens = sum(record.tokens() for record in records_)
         # A translation is about as long as its original, and it has to fit the reply: a
-        # reply cut off at the output limit is not usable at all. One text may take the
-        # whole reply, several share half of it.
+        # reply cut off at the output limit is not usable at all. The count used here is
+        # the one made for prompts, which errs high on purpose (a word is costed at two
+        # letters a token); for one text, half of it is taken as the length to expect of
+        # the reply. Several texts keep the wider margin: they share half the reply.
         room = self.context.options.max_output_tokens
-        return tokens <= self.budget and tokens <= (room if len(records_) == 1 else room // 2)
+        return tokens <= self.budget and tokens <= (2 * room if len(records_) == 1 else room // 2)
 
     def translate(self, batch: list[structured.Record]) -> structured.Outcome:
         return structured.ask(self.context, TASK, batch, Reply, self.values)

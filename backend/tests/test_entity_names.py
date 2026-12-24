@@ -240,8 +240,10 @@ def test_an_endpoint_failure_stops_the_job_and_leaves_a_failed_run(env, fake, ca
     fake.chat_error = "http500"
     job = suggest(env, case, expect="failed")
     assert "could not be asked" in job["error"] and "0 of 5" in job["error"]
-    (recorded,) = runs(env, case)
-    assert recorded["status"] == "failed" and recorded["error"] and len(recorded["sources"]) == 3
+    # The request for several records, then the first of them alone: both recorded.
+    several, alone = sorted(runs(env, case), key=lambda run: run["id"])
+    assert several["status"] == alone["status"] == "failed" and several["error"]
+    assert (len(several["sources"]), len(alone["sources"])) == (3, 1)
     assert query(env, case)["coverage"]["model_records"] == 0
 
 
@@ -390,3 +392,40 @@ def test_suggested_names_are_verified_against_the_runs_they_came_from(env, case:
     assert "a record is listed as answered for by a model in a run that did not answer for it" in passes
     unlisted = problems_after("entity_model_passes", "DELETE FROM entity_model_passes WHERE artifact_id = 3")
     assert "a record a model answered for is not listed as answered for" in unlisted
+    # How much of a record the model was given decides between "assessed" and "from its
+    # beginning only"; it is the run's own figure.
+    part = problems_after("entity_model_passes", "UPDATE entity_model_passes SET chars_given = 1,"
+                          " chars_total = 999999 WHERE artifact_id = 1")
+    assert "how much of a record a model was given for names differs from the AI run and the record" in part
+    # A name put among what the patterns found would be shown as found, not as suggested.
+    planted = problems_after(
+        "entity_mentions", "INSERT INTO entity_mentions (entity_id, artifact_id, char_start, char_end, raw,"
+        " source) VALUES (?, 4, 0, 4, 'Kahn', 'pattern')", (entity,))
+    assert "a name is listed as found by a pattern; patterns find no names" in planted
+
+
+def test_a_record_the_endpoint_fails_on_does_not_take_the_others_with_it(env, fake, case: str) -> None:
+    def crashing(messages: list[dict]) -> str:
+        if any(re.search(r"^id: 2\b", text) for text in blocks(messages).values()):
+            raise RuntimeError("the runner dies on this text")      # the fake answers HTTP 500
+        return found(messages)
+
+    def given() -> list[list[int]]:
+        asked = [[int(re.search(r"^id: (\d+)", text).group(1)) for text in blocks(body["messages"]).values()]
+                 for body in chats(fake)]
+        fake.requests.clear()
+        return asked
+
+    found = fake.reply
+    fake.reply = crashing
+    fake.requests.clear()
+    suggest(env, case, expect="failed")
+    # Asked together, then one at a time: the first is answered for, the job ends at the second.
+    assert given() == [[1, 2, 3], [1], [2]]
+    assert query(env, case)["coverage"]["model_records"] == 1
+    # The next job asks about the others first, never beside it, and comes back to it last.
+    suggest(env, case, expect="failed")
+    again = given()
+    assert again[-1] == [2] and all(2 not in request for request in again[:-1])
+    assert sorted(n for request in again[:-1] for n in request) == [3, 4, 5]
+    assert query(env, case)["coverage"]["model_records"] == 4

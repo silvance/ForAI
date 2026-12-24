@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import itertools
 import json
 import sqlite3
 import uuid
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from forai import __version__, audit
 from forai.audit import Actor
+from forai.cases import export_label
 from forai.db import tx
 from forai.errors import Invalid, NotFound, Unavailable
 from forai.search.filters import Scope, where
@@ -194,7 +196,7 @@ def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
     for row in rows:
         fields = records.stored_fields(row["original_json"])
         source = fields.get(query.field, "")
-        checks = json.loads(row["checks_json"]) if row["checks_json"] else {}
+        checks = records.checks_of(row["checks_json"])
         items.append({
             "artifact_id": row["id"], "artifact_type": row["artifact_type"], "title": row["title"],
             "ts_utc": row["ts_utc"], "ts_status": row["ts_status"], "dataset": row["dataset"],
@@ -275,11 +277,7 @@ def _row(row: sqlite3.Row, field: str) -> str:
     """One table row. Every value is escaped, also those that are numbers in a database
     this workbench wrote: an imported case's database was written by someone else."""
     source = records.stored_fields(row["original_json"]).get(field, "")
-    try:
-        checks = json.loads(row["checks_json"])
-        checks = checks if isinstance(checks, dict) else {}
-    except ValueError:
-        checks = {}
+    checks = records.checks_of(row["checks_json"])
     notes = []
     if sha256_hex(source) != row["source_sha256"]:
         notes.append("the stored original differs from the text this translation was made of")
@@ -334,9 +332,7 @@ def export(conn: sqlite3.Connection, exports_dir: Path, case: Any, actor: Actor,
     head_seq, head_hash = audit.head(conn, case.case_uuid)
     now = utc_now()
     stamp = now.replace(":", "").replace("-", "")[:15]
-    label = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_"
-                    for ch in case.case_number).strip("._") or "case"
-    path = exports_dir / f"{label}_{stamp}_{uuid.uuid4().hex[:6]}{EXPORT_SUFFIX}"
+    path = exports_dir / f"{export_label(case.case_number)}_{stamp}_{uuid.uuid4().hex[:6]}{EXPORT_SUFFIX}"
     part = path.with_name(path.name + ".part")
     # The table is written to a file row by row - a field can be very long, and many of
     # them do not belong in memory at once. What stands above the table says how many
@@ -388,21 +384,25 @@ def export(conn: sqlite3.Connection, exports_dir: Path, case: Any, actor: Actor,
         digest = hashlib.sha256()
         total = 0
         with path.open("wb") as out, part.open("rb") as body:
-            for block in (top, *iter(lambda: body.read(1 << 20), b""), b"\n</tbody></table></body></html>"):
+            for block in itertools.chain((top,), iter(lambda: body.read(1 << 20), b""),
+                                         (b"\n</tbody></table></body></html>",)):
                 digest.update(block)
                 out.write(block)
                 total += len(block)
         part.unlink()
-    except OSError as exc:
+    except BaseException as exc:
+        # Whatever went wrong, no half-written file with evidence text stays behind.
         cursor.close()
         for left in (part, path):
             try:
                 left.unlink(missing_ok=True)
             except OSError:
                 pass
-        raise Unavailable("the file could not be written to the exports folder "
-                          f"({exc.strerror or type(exc).__name__}); nothing was recorded",
-                          code="export_not_written") from exc
+        if isinstance(exc, OSError):
+            raise Unavailable("the file could not be written to the exports folder "
+                              f"({exc.strerror or type(exc).__name__}); nothing was recorded",
+                              code="export_not_written") from exc
+        raise
     result = {"file_name": path.name, "sha256": digest.hexdigest(), "size_bytes": total,
               "records": count, "by_model": by_model, "by_examiner": by_examiner, "capped": bool(cut),
               "dataset_id": query.dataset_id, "field": query.field, "target_language": target,

@@ -219,13 +219,61 @@ security), each with a demonstration against the application:
 * The digit comparison of a translation was quadratic in the number of numbers and ran
   inside the write transaction.
 
+Found by a further independent review, of those fixes themselves:
+
+* **The first fix for long texts gave a model far less of a text than it could
+  translate**: the size of the reply was taken from the count made for prompts, which
+  errs high on purpose, and a text that did not fit was halved, not trimmed. A single
+  text is now given as far as twice the maximum output length by that count, cut to the
+  longest beginning that fits; and when the reply is cut off at the output length all
+  the same, the text is given again, half as much of it (each attempt a recorded run).
+* **"Asked about alone" did not hold where the instruction-like text was in a field the
+  import's flag had not seen** (a field left out of the searchable text). For a
+  translation, the text about to be given is looked at itself.
+* **A log entry for a translation with a list where a number belongs made verification,
+  and the import of that case, fail with an error.** It is reported as a problem.
+* **How much of a record a model was given for names was compared with nothing**, though
+  it decides between "assessed" and "from its beginning only". It is compared with the
+  run and the record. A name listed among what the patterns found is reported too:
+  patterns find no names.
+* **A record the endpoint failed on took the records asked with it into every later
+  job** (names, triage): a request could hold records of two rounds, and only an
+  unusable reply - not a failed request - was followed by asking one at a time. A
+  request now holds records of one round, and several records for which the request
+  failed are asked again one at a time, in all three jobs.
+* Translation files of a case whose number has two characters in a row that a file name
+  does not take were named differently from its archives and so missing from the list
+  given when the case is deleted. Both are named by one function.
+* A half-written side-by-side file stayed in the exports folder when anything but the
+  file system stopped the writing. It is removed whatever the cause; and the finished
+  file is copied block by block, where it was first read whole into memory.
+* An examiner's version written after a withdrawn partial translation was recorded as
+  covering the beginning only; and the examiner's own earlier statement of the language
+  was lost across a model's version in between.
+* The import's check of values now covers JSON in two columns whose names do not end in
+  `_json`, and bytes stored as text that are no text; a case database that still cannot
+  be read during the check is refused, not an error. A check record of a translation
+  that is not an object is read as none. What this software stores as JSON is always
+  JSON: a number that is none (`NaN`, which an endpoint can answer and Python reads) is
+  stored as text.
+* Language names: words joined by apostrophes, or written together, were counted as one.
+* A summary whose conversations were rebuilt or went out of date while the model was
+  asked now says so, in its warnings and its statement of what it rests on.
+* Tests that did not test what their names said (the store's use of the page cache, the
+  check reading one view while something is written, a failed write of the export) now
+  do.
+
 #### Changed
 
 * `import_cache_mb` (start-up configuration, default 256): memory an import may use to
   keep pages of the case database at hand, in place of SQLite's default of about 2 MB.
   `scripts/measure_import.py` reports the import rate for each quarter of the file and,
   with `--compare-cache`, once more with SQLite's default, so that the effect can be
-  read on the machine in question. The Windows check runs it that way.
+  read on the machine in question. On the hosted Windows machine it made no measurable
+  difference at 120,000 records (668 and 688 records a second with it, 687 without).
+  With `--where` the script times an import from the inside - looking for duplicates,
+  inserting, committing, the time between batches - for each quarter; the Windows check
+  runs it that way.
 * The review controls of an AI run are one shared component
   (`frontend/src/components/ReviewControls.tsx`), used by AI Analysis and Communications.
 * `forai/rag/citations.py::check_quotes` is public: the verbatim check of quotations

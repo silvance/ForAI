@@ -51,9 +51,11 @@ def target_language(value: str) -> str:
     """The language as the examiner named it. It goes into a prompt and into every
     record made from it, so it is a name and nothing else."""
     name = " ".join(part for part in value.split(" ") if part)
-    # A line break or a sentence is not a language's name; neither is made into one, and
-    # words joined by hyphens or put in brackets are counted as the words they are.
-    if not _TARGET.fullmatch(name) or len(re.findall(r"[A-Za-z']+", name)) > 3:
+    # A line break or a sentence is not a language's name; neither is made into one. Words
+    # joined by hyphens or apostrophes or put in brackets are counted as the words they
+    # are, and a "word" longer than any language's name is several written together.
+    words = re.findall(r"[A-Za-z]+", name)
+    if not _TARGET.fullmatch(name) or len(words) > 3 or max(map(len, words), default=0) > 20:
         raise Invalid("name the language in letters, for example \"English\" (at most three words)",
                       code="invalid_language")
     return name
@@ -139,9 +141,19 @@ def history(conn: sqlite3.Connection, artifact_id: int, field: str, target: str)
         " ORDER BY version DESC", _key(artifact_id, field, target))]
 
 
+def checks_of(stored: Any) -> dict[str, Any]:
+    """The stored result of the checks. In a database this software wrote it is always an
+    object; anything else (an imported database is someone else's) is no result."""
+    try:
+        found = json.loads(stored) if isinstance(stored, str) else None
+    except ValueError:
+        found = None
+    return found if isinstance(found, dict) else {}
+
+
 def shown(row: sqlite3.Row) -> dict[str, Any]:
     item = dict(row)
-    item["checks"] = json.loads(item.pop("checks_json"))
+    item["checks"] = checks_of(item.pop("checks_json"))
     return item
 
 
@@ -190,13 +202,21 @@ def correct(conn: sqlite3.Connection, case_uuid: str, actor: Actor, artifact_id:
         elif not text:
             raise Invalid("the translation is empty", code="empty_text")
         language = " ".join(body.source_language.split())[:60]
-        if not language and latest and latest["origin"] == "examiner":
-            # Their own earlier statement stands; a model's guess is never taken over as theirs.
-            language = latest["source_language"]
+        if not language:
+            # Their own latest statement stands, also across a model's version in
+            # between; a model's guess is never taken over as theirs.
+            stated = conn.execute(
+                "SELECT source_language FROM translations WHERE artifact_id = ? AND field = ? AND"
+                " target_language = ? AND origin = 'examiner' ORDER BY version DESC LIMIT 1",
+                _key(artifact_id, body.field, target)).fetchone()
+            language = stated["source_language"] if stated else ""
         # A corrected or confirmed translation of the beginning of a long text is still a
-        # translation of the beginning, until the examiner says it covers all of it.
+        # translation of the beginning, until the examiner says it covers all of it. That
+        # holds for a version made from the one in force (and for its withdrawal); what
+        # is written after a withdrawal is a translation of its own.
         given = 0
-        if latest and 0 < latest["chars_given"] < len(source) and not body.covers_whole_text:
+        follows = latest is not None and (latest["status"] == "active" or body.status == "withdrawn")
+        if follows and 0 < latest["chars_given"] < len(source) and not body.covers_whole_text:
             given = latest["chars_given"]
         if latest and latest["origin"] == "examiner" and (
                 latest["status"], latest["text"], latest["note"], latest["source_language"],
@@ -211,7 +231,7 @@ def correct(conn: sqlite3.Connection, case_uuid: str, actor: Actor, artifact_id:
 
 def shown_dict(row: dict[str, Any]) -> dict[str, Any]:
     item = dict(row)
-    item["checks"] = json.loads(item.pop("checks_json"))
+    item["checks"] = checks_of(item.pop("checks_json"))
     return item
 
 

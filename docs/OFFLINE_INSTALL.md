@@ -188,8 +188,10 @@ It imports a synthetic chat export through the workbench's own import code (no m
 no server on a port), prints records per second beside the time the disk takes to flush
 a write and the speed of SQLite alone, and removes what it wrote. The figures measured
 so far are in `KNOWN_LIMITATIONS.md` ("Performance at case scale"); the hosted Windows
-machine was two to three times slower than Linux, with its virus scanner's real-time
-protection off. If the workstation's figure is far lower still, look at real-time
+machine was two to five times slower than Linux, more so the larger the import, with its
+virus scanner's real-time protection off. Add `--rows 120000 --where` to see the rate
+for each quarter of the import and where its time goes (looking for duplicates,
+inserting, committing, between batches); that takes several minutes. If the workstation's figure is far lower still, look at real-time
 scanning of the data directory before anything else; whether to exclude that folder is
 a decision for whoever is responsible for the workstation, not something the workbench
 does.
