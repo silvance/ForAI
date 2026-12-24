@@ -4,7 +4,7 @@ An importer turns one family of files into a stream of records. Everything after
 (mapping, timestamp normalisation, hashing, duplicate flagging, indexing, audit) is done
 by the shared pipeline and is the same for every format.
 
-Ten importers are built in. Each is named after a file format and reads that format;
+Eleven importers are built in. Each is named after a file format and reads that format;
 none knows the schema of any forensic product, and none has been tested against exports
 of any named tool. All but the PDF importer use the Python standard library only.
 
@@ -12,14 +12,20 @@ of any named tool. All but the PDF importer use the Python standard library only
 | --- | --- | --- | --- |
 | `csv_generic` | 4 | delimited text (comma, semicolon, tab, pipe) | `csv_generic.py` |
 | `json_generic` | 4 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
-| `text_lines` | 1 | plain text: one record per line, or per paragraph | `text_lines.py` |
-| `sqlite_table` | 1 | one table of an SQLite database file | `sqlite_table.py` |
-| `xlsx_sheet` | 1 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
-| `xml_generic` | 1 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
-| `html_text` | 1 | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
-| `email_message` | 1 | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
+| `text_lines` | 2 | plain text: one record per line, or per paragraph | `text_lines.py` |
+| `sqlite_table` | 2+sqlite-*n* | one table of an SQLite database file | `sqlite_table.py` |
+| `xlsx_sheet` | 2 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
+| `xml_generic` | 2 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
+| `html_text` | 2+python-*n* | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
+| `email_message` | 2+python-*n* | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
 | `docx_paragraphs` | 1 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
 | `pdf_pages` | 1+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
+| `image_files` | 1 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
+
+A version that ends in the version of a library (`+sqlite-3.45.1`, `+python-3.12.10`,
+`+pypdf-7.4.2`) belongs to an importer whose reading is done by that library and has
+been seen to differ between its versions. The same file read with another library
+version is then, for the record, read by another importer version.
 
 What the built-in importers do, as a reference for a new one:
 
@@ -40,24 +46,34 @@ What the built-in importers do, as a reference for a new one:
   unparsed text field with a warning.
 * **`text_lines`** gives each line (or, by option, each run of lines up to an empty line)
   as one field, `text`. Lines that are empty or only white space are not records; a line
-  longer than 4 MiB of characters is split, with a warning. It reads no timestamp out of
+  longer than 4 MiB of characters is split, with a warning (a line of exactly that
+  length is not). It reads no timestamp out of
   a line: the examiner can map `text` as a timestamp field if the lines begin with one.
   Locators: `line:N`, `line:A-B`.
 * **`sqlite_table`** opens the database through SQLite's read-only, immutable mode and
-  additionally: switches `trusted_schema` off, sets `query_only`, lowers the limits on
-  value length and columns, allows no attached database, and installs an authorizer that
-  permits only reading the schema table and the one chosen table. The table's name must
-  be one the file's own schema lists; it is never taken from the request as SQL. Values
-  are stored as SQLite holds them: integers and reals with their exact text, `NULL` as
-  null, a binary value as its length and SHA-256 (its content is not stored). Views and
-  virtual tables are listed in the preview and never read. Rows are read in row
-  identifier order (`table:<name>;rowid:<n>`), or for a table without row identifiers in
-  the order of all its column values (`table:<name>;row:<i>`). What a write-ahead log
-  beside the file holds is not read: only the one file is registered as a source.
+  additionally: switches `trusted_schema` off, sets `query_only`, lowers the limit on
+  value length, allows no attached database, and installs an authorizer that permits
+  only reading the schema table and the one chosen table. The table's name must be one
+  the file's own schema lists - and one whose stored definition reads as an ordinary
+  table's of that name; it is never taken from the request as SQL. Values are stored as
+  SQLite holds them: integers and reals with their exact text, `NULL` as null, a binary
+  value as its length and SHA-256 (its content is not stored), an infinite number as
+  such with a warning. Views and virtual tables are listed in the preview and never
+  read. SQLite limits a value, not a row: the importer asks for the sizes of a row's
+  stored values before it reads the row (`_ROW_LIMIT`). Rows are read in the order the
+  file holds them - row identifiers (`table:<name>;rowid:<n>`), or the primary key of a
+  table without them (`table:<name>;row:<i>`) - and never sorted: SQLite's plan is
+  checked first. Python's `sqlite3` cursor drops the rows it holds when the next step
+  fails; the importer reads so that the rows before a damaged place are kept. What a
+  journal or write-ahead log beside the file holds is not read: only the one file is
+  registered as a source, and the preview says so.
 * **`xlsx_sheet`** reads the workbook as a ZIP archive of XML parts, without any
   spreadsheet library. It follows relationships inside the archive only (an external
   target is never opened), refuses entity declarations, and limits the size of a sheet,
-  of the shared strings and of a row. A cell is stored as the file holds it: a number's
+  of the shared strings, of a cell and of a row (cells and characters) while they are
+  read. Rows are read where they stand, numbered as the file numbers them where that is
+  possible. A character written as `_xHHHH_` is that character in the field and stays
+  as written in the stored record. A cell is stored as the file holds it: a number's
   exact text, a formula with the value the writing program left beside it (nothing is
   calculated here), an error as its text. A number under a date format is written out as
   an ISO date or date-time in the field, with the number and the format kept in the
@@ -67,19 +83,26 @@ What the built-in importers do, as a reference for a new one:
   the element as an ordered tree - attributes as `@name`, repeated child names kept as
   repeated names, text between child elements kept in its place - and the fields are its
   paths (`sender/name`, `to[2]`, `body/@type`). The parser is fed in blocks; a document
-  that declares entities, nests deeper than 256, or is not well formed is refused, and
-  the records before the damage are kept. An external subset is never fetched. Locators:
+  that declares entities or attribute defaults, nests deeper than 256, or is not well
+  formed is refused, and the records before the damage are kept (the event reader in
+  `_xml.py` hands over what it read before it raises). An external subset is never fetched. Locators:
   `xml:<path>[i];line:L`.
 * **`html_text`** uses the standard library's tolerant HTML parser. Scripts, style
-  sheets, comments and attributes other than addresses are not read; text that a browser
-  would hide is. Nothing is rendered or fetched. Locators: `block:N;line:L`,
-  `table:T;row:R;line:L`.
+  sheets, comments and attributes other than addresses are not read (and are counted by
+  kind in the preview); text that a browser would hide is. Nothing is rendered or
+  fetched. Everything the reader keeps per block, per row and per page is counted
+  against a limit as it arrives, so that reading is linear. A character set a file
+  names goes through `html_text.declared_codec` - never straight into a codec lookup.
+  Locators: `block:N;line:L`, `table:T;row:R;line:L` (`row:0` for a first row that is
+  a record and not only the names of the columns).
 * **`email_message`** splits a mailbox itself, on lines that begin with `From ` after an
   empty line (the standard library's mailbox class opens a file for writing and is not
   used). Header fields keep their names and their order; the stored record holds them as
   written, the fields hold them decoded. Attachments are listed with name, type, size
-  and SHA-256 and not stored. A message the parser cannot take is kept as text with a
-  warning. Locators: `message:N` and, in a mailbox, `message:N;byte:O`.
+  and SHA-256 and not stored. A message the parser cannot take, or that breaks a limit
+  on header fields or parts, is kept as text with the reason, and the next message is
+  read. The importer's own field names (`body`, `attachments`, `raw`, ...) are never
+  given to a header field of the same name: that one gets `_` in front. Locators: `message:N` and, in a mailbox, `message:N;byte:O`.
 * **`docx_paragraphs`** reads the document part and the header, footer, footnote,
   endnote and comment parts its relationships name, in that order. A paragraph is a
   record; a table row is a record with its cells side by side. Text of a tracked
@@ -90,6 +113,17 @@ What the built-in importers do, as a reference for a new one:
   first record holds the document's properties and lists every other file in the
   archive (pictures, embedded objects, macros) with size and SHA-256. Locators:
   `docx:<part>;paragraph:N`, `docx:<part>;table:T;row:R`, `docx:properties`.
+* **`image_files`** does not decode a picture: it walks the blocks of the file (chunks,
+  segments, directories) and reads the ones that describe it - size, text values, Exif
+  with position and clock, comments - with a limit on the number of blocks walked, on
+  the length of a value and on what a compressed text may unpack to. A value is stored
+  as the file writes it (`original`) and shown in a form that can be read (`fields`):
+  a date with its fraction and offset only where the file states them, a position as
+  decimal degrees only when both halves are there. Bytes after the end of a picture
+  are counted and not read. One record per picture; for a ZIP archive a last record
+  that lists what was not read and why. `picture_bytes(path, locator)` gives the
+  bytes of a record's picture again - the only way the rest of the software gets at
+  one (`forai/pictures/service.py`).
 * **`pdf_pages`** does not parse the file itself: `pypdf` does, in a separate process
   that is given the path and writes one JSON line per page (`DECISIONS.md` D-30). The
   importer validates every value of every line (the lines are produced from a hostile
@@ -138,6 +172,42 @@ that meets each of them.
    or describe it as supporting one, until it has been developed and tested against
    representative *sanitised* sample exports of that product, and the tested versions are
    written down in this document. Until then, the honest name is the file format.
+
+### What a review of six importers found
+
+Each of these was a defect in an importer that had tests and limits. They are the
+questions to put to a new one.
+
+* **Is it measured while it is read?** A limit checked when a cell, a record or a row is
+  complete does nothing against one that never completes. Count what is kept as it
+  arrives.
+* **A limit on a value is not a limit on a record.** Many values under the limit make a
+  row over any limit. Limit both, and the number of values.
+* **Does the time double when the input doubles?** Naming the k-th repeated field by
+  trying k names, joining text piece by piece, asking a library that is quadratic itself
+  (Python's decoder of encoded header words): each took minutes for a file of a
+  megabyte. Write a test that reads n and 4n of the worst input and compares.
+* **Does anything named by the file reach a lookup that depends on the machine?** A
+  character set name given to `codecs.lookup` finds the machine's code page under
+  `mbcs` on Windows; a collation or a function name finds whatever is registered. Match
+  such names against a fixed table.
+* **Does the library do something to the file that the file did not ask for?** SQLite
+  sorts through a temporary file on disk; expat adds an attribute default from the
+  document type to every element. Find out what the reader does besides reading.
+* **Are the records before the damage really kept?** A generator that raises loses what
+  it had not yet yielded, and a library's cursor can drop rows it holds. Test with a
+  file that is good for a while.
+* **Only `ImportError_` leaves an importer.** `UnicodeDecodeError`, `RecursionError`,
+  `NotImplementedError`, `lzma.LZMAError` all came out of standard library calls on
+  made-up files. (The pipeline now keeps the records and reports any other error as a
+  failure of the import, but the message is then a general one.)
+* **Half of a two-part character cannot be stored.** `\ud800` in JSON, `_xD800_` in a
+  workbook and some character sets produce one. Do not put one into a field; keep the
+  text as written and warn.
+* **Does another version of the library read the file differently?** If so the
+  importer's version names the library's, and what is known to differ is said on the
+  record.
+* **A test names one outcome.** "Either refused or read" passes whatever the code does.
 
 ## The interface
 

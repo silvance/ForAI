@@ -113,11 +113,12 @@ register source  ->  sniff format  ->  preview + suggested mapping  ->  examiner
 ```
 
 * **Importers** are plug-ins implementing a small interface (`sniff`, `preview`,
-  `iter_records`). The core never inspects a file format itself. Ten are built in,
+  `iter_records`). The core never inspects a file format itself. Eleven are built in,
   each named after a file format: delimited text, JSON / JSON Lines, plain text, one
   table of an SQLite database, one sheet of an XLSX workbook, XML, HTML, e-mail (a
   message or an mbox mailbox), DOCX (paragraphs and table rows, tracked changes kept
-  apart) and PDF (the text of each page). All are written with the standard library
+  apart), PDF (the text of each page) and pictures (what a picture file says about
+  itself; the picture is not decoded). All are written with the standard library
   except PDF, whose parser (`pypdf`) runs in a separate process that the importer can
   end (`DECISIONS.md` D-30). The formats that
   can describe themselves expensively are read defensively: the database read-only and

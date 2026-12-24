@@ -11,6 +11,7 @@ import { RecordNotes, useRecordAnnotations } from "./Annotations";
 import { NearInTime } from "./Correlation";
 import { CopyButton, Empty, ErrorNote, Note, TsBadge } from "./common";
 import { Icon } from "./Icon";
+import { PictureView } from "./PictureView";
 
 function displayValue(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -30,11 +31,16 @@ export function SourceViewer({
   artifactId,
   onOpenArtifact,
   withoutTranslations = false,
+  pictureRefresh = 0,
+  onPictureChanged,
 }: {
   caseUuid: string;
   artifactId: number | null;
   onOpenArtifact?: (id: number) => void;
   withoutTranslations?: boolean;
+  /** Changes when a job has written descriptions; a picture record then loads them again. */
+  pictureRefresh?: number;
+  onPictureChanged?: () => void;
 }) {
   const { pinned, togglePin, readOnly } = useApp();
   const annotations = useRecordAnnotations(caseUuid, artifactId);
@@ -250,6 +256,13 @@ export function SourceViewer({
           <div className="v mono">{data.record_sha256}</div>
         </div>
       </div>
+
+      {data.dataset.importer === "image_files" && data.source_locator !== "archive" ? (
+        <div className="section">
+          <h3>Picture</h3>
+          <PictureView caseUuid={caseUuid} artifactId={data.id} refreshKey={pictureRefresh} onChanged={onPictureChanged} />
+        </div>
+      ) : null}
 
       {withoutTranslations ? null : (
         <div className="section">

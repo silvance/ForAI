@@ -29,6 +29,7 @@ export const NAV_KEYS: Record<string, string> = {
   m: "/communications",
   r: "/triage",
   x: "/translation",
+  u: "/pictures",
   n: "/notes",
   p: "/reports",
   l: "/audit",

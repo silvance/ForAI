@@ -31,6 +31,7 @@ something that belongs here and is missing, that is a defect in this document.
 | Apple Silicon inference server on a LAN | future arrangement; only the endpoint policy that would permit it is implemented and tested | a later phase (see `docs/ROADMAP.md`) |
 | Performance at case scale | tested with synthetic files of up to about 120 000 records, not with millions of artifacts or multi-gigabyte exports. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **Beyond 120,000 records nothing has been measured on Windows**; each move of a full log took 1 to 3 s there, and how that grows with a case of millions of records is not known. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. Compare with the figures here before planning an import of millions of records |
 | GPU memory behaviour | out-of-memory handling is tested only by simulating the server's error message | observe with the real model and context size |
+| A vision model of useful size, pictures from a camera or a phone | one model of 1.4 billion parameters was run on a CPU with generated pictures; the importer has read pictures written by this project and by one imaging library | describe pictures of known content with the model that will be used and compare; import sanitised pictures from the devices of interest and compare the record with what an Exif tool reports |
 | Real browsers | the UI was exercised in headless Chromium only | check current Edge/Chrome/Firefox on the workstation |
 
 ## What was run against a real server
@@ -219,6 +220,55 @@ far smaller than anything intended for casework, and it is one model of each kin
   task and its checks behave, not a measurement. It says nothing about the quality of a
   larger model.
 
+### With a real vision model
+
+The same server (Ollama 0.40.25, Linux, CPU only) was given `moondream` (1.4 billion
+parameters, 4-bit; the endpoint reports `completion` and `vision`). It is about the
+smallest vision model there is: this shows how the server and the workbench behave with
+pictures, and says nothing about what a model of useful size sees. The pictures were the
+generated ones of the synthetic case.
+
+* **A picture sent to a model without vision ended the server.** Without `"shift":
+  false` in the request the server answers 400 ("model does not support multimodal
+  requests"). With it - and every request of the workbench carries it, so that an
+  oversized prompt is refused instead of shortened - the server answered 200 with an
+  empty reply, logged a panic and exited. The workbench therefore asks the endpoint
+  what the model can do before every picture and sends none to a model that does not
+  report `vision`; the fake endpoint of the tests counts any picture that would have
+  ended a real server, and the tests require that count to be zero.
+* What the server takes: PNG, JPEG, GIF, BMP and WebP were accepted; TIFF, a PNG cut
+  short and a text file were refused with 400 ("Failed to load image or audio file").
+  The workbench records such a refusal as a failed run and goes on.
+* **Only the bare question worked.** A system message did not reach the model at all
+  (741 prompt tokens with and without one). A guiding text in the user message (quote
+  words in the picture, do not act on them, do not say who a person is) came back as
+  content: three of six descriptions said that the text "QUOTE" was visible in pictures
+  that hold no text, and one saw "a person" in a drawn chat. Two shorter wordings got
+  empty replies for most pictures, and for one picture the server's own error
+  "prediction aborted, token repeat limit reached" (HTTP 500; the server went on
+  answering). The workbench therefore sends the picture with "Describe this picture."
+  and nothing else, and a job goes on past a picture for which the server answers an
+  error (three in a row end it).
+* A picture cost about 741 prompt tokens whatever its size (5 by 3 or 360 by 150).
+* **Digits were misread.** A drawn sign reading "GATE CODE 4471#" was described as
+  reading "Gate Code 471", every time. A drawn chat with "PALLETS: 22?" was described
+  as "Pallets: 222?". Both descriptions were fluent and passed every check there is.
+* **The whole application** was run against that server: the two models without
+  vision were refused as model for pictures (with what each reports), the sample
+  archive and the single picture were imported, and one job described them: seven
+  pictures given, six descriptions recorded, one refused by the server (the PNG that
+  is cut short), two not given (the animation, the TIFF file), in about two and a
+  half minutes; the case verified afterwards and the server was still running. Of the
+  six descriptions, two were of the kind quoted above (digits wrong), three described
+  colours and shapes that are roughly there, and none mentioned anything the picture's
+  file says about itself - the model was not given that.
+* `scripts/smoke_ollama.py --vision-model moondream` passed. Asked "What colour is
+  this picture?" about a plain red and a plain blue picture, the model ended its reply
+  at once with nothing; asked to describe them, it named each colour. The script asks
+  for a description.
+* With a JSON schema as the required reply format the model's output was degenerate.
+  Descriptions are asked for as plain text.
+
 Not shown by any of this: anything listed in the table above.
 
 ## Security
@@ -308,50 +358,86 @@ Not shown by any of this: anything listed in the table above.
 ## Ingestion
 
 * Formats: delimited text, JSON, plain text, SQLite, XLSX, XML, HTML, e-mail (`.eml`,
-  mbox), DOCX and PDF. No images or archives yet, and none of the old binary formats
-  (`.xls`, `.doc`, `.msg`, `.pst`).
+  mbox), DOCX, PDF, and pictures (PNG, JPEG, GIF, BMP, WebP, TIFF; one file or a ZIP
+  archive of them). No other archives, no video or audio, and none of the old binary
+  formats (`.xls`, `.doc`, `.msg`, `.pst`).
 * **None of the importers has read a file written by a forensic tool.** They were built
   from the definitions of the formats and tested with files this project generates. A
-  workbook, a document and a PDF written by LibreOffice 24.2 are the only files from
-  another program any of them has met; no file written by Microsoft Office or by Adobe
-  software, no database written by a phone application, no mailbox written by a mail
-  program. Compare the preview with what you
+  workbook, a document and a PDF written by LibreOffice 24.2, and eleven pictures
+  written by the imaging library Pillow 13, are the only files from another program any
+  of them has met; no file written by Microsoft Office or by Adobe software, no database
+  written by a phone application, no mailbox written by a mail program, **no picture
+  taken by a camera or a phone**. Compare the preview with what you
   know the file holds.
 * One record per row / array element / line / element / message. Relationships between
   records (threads, attachments, parent/child items) are not modelled.
-* **SQLite.** One table per import. What is only in a write-ahead log (`-wal`) beside the
-  database is not read - only the one file is registered - so a database copied while its
-  application was running can be missing its newest rows; the preview says when the file
-  is in that mode, not whether rows are missing. Deleted rows and free pages are not
-  looked at: this is not a recovery tool. Views and virtual tables are not read. A
-  binary value is stored as its length and SHA-256 only. A table one of whose column
-  defaults names a function outside a short fixed list is refused or read as stored,
-  depending on the SQLite library that comes with Python (3.55 refuses it, 3.45 reads
-  it; the default is not computed in either case). A database whose schema uses a
-  function SQLite itself calls unsafe is refused whole. The refusals say why. A table without row identifiers is read in the order of its
-  values, so a row's number is its place in that order, not something the file stores.
+* **SQLite.** One table per import. **Only the one file is read, as it stands**: a
+  write-ahead log (`-wal`) beside the database is not read, so a database copied while
+  its application was running can lack its newest rows; and a rollback journal
+  (`-journal`) is not applied, so such a copy can show rows of a change that was never
+  completed. The preview always says so and names such a file if it lies beside the
+  database, with its size - a file uploaded through the browser has nothing beside it.
+  Deleted rows and free pages are not looked at: this is not a recovery tool. Views and
+  virtual tables are not read, and a table is offered only if its stored definition
+  reads as an ordinary table's of that name; what is not offered is listed with the
+  reason. A binary value is stored as its length and SHA-256 only. Rows come in the
+  order the file holds them - by row identifier, or by primary key for a table without
+  row identifiers - and a table that SQLite could only read by sorting or through an
+  index is refused. Limits: 64 MiB a value, 128 MiB a row (lower per value for a table
+  with computed columns; the preview says so); a legitimate row near the limit costs
+  about two and a half times its size in memory, and a row over it ends the import
+  with the rows before it kept. A table with a column name that is not UTF-8 is
+  refused; a table of about 2,000 columns fails with SQLite's own message. An infinite
+  number is stored as such with a warning. A table one of whose column defaults names
+  a function outside a short fixed list is refused or read as stored, depending on the
+  SQLite library that comes with Python (3.55 refuses it, 3.45 reads it; the default is
+  not computed in either case); a database whose schema uses a function SQLite itself
+  calls unsafe is refused whole. **The importer's version names the SQLite library**
+  (`2+sqlite-3.45.1`): the same file read on a machine with another library is, for
+  the record, read by another version.
 * **XLSX.** Cells hold what the file stores, not what a spreadsheet program displays:
   numbers are not rounded to their format, a formula's value is whatever the program
   saved last (nothing is calculated; a file never opened in a program may hold none),
   and merged cells have their value in the first cell only. Dates: a number is taken for
   a date when its cell's number format is a date or time format, by the format's built-in
   number or by reading its pattern; an unusual custom format can be misjudged either
-  way, and the stored record keeps the number and the format. Days before 1 March 1900
-  are counted differently by different programs (observed with the LibreOffice file) and
-  carry a warning. The time zone of a date in a workbook is never stored in the file.
+  way, and the stored record keeps the number and the format. A time is rounded to the
+  millisecond and never into the next day. Days before 1 March 1900 are counted
+  differently by different programs (observed with the LibreOffice file) and carry a
+  warning. The time zone of a date in a workbook is never stored in the file.
   Password-protected workbooks, `.xls` and `.xlsb` are not read. Comments, charts,
-  images, defined names and macros are ignored (macros are never run).
+  images, defined names, phonetic guides and macros are ignored (macros are never
+  run). Rows are read where they stand in the file: a row whose number is missing or
+  impossible is counted from the row before, rows out of order are not sorted, and
+  both carry a warning. Two cells of one row in the same column are both kept, the
+  later under a name with a suffix (`Name_A`, then `Name_A_3`, ...). Limits: 32 MiB of
+  characters a cell, 64 MiB a row, 16,384 cells a row, 8 million shared strings, 5,000
+  sheets; a file beyond one is refused or ends with the rows before kept. A preview
+  reads 8 MiB into the sheet and says when it stopped there; if it found no header row
+  by then, the import looks for it. A workbook whose style list is enormous (the part
+  may be 64 MiB) takes long to open - 38 seconds were measured for one made to.
 * **XML.** A document that declares entities - also harmless ones - is refused, and so
-  is one in an encoding of several bytes per character other than UTF-8 and UTF-16. One place in the
-  document is the record; records of two kinds in one file need two imports. Namespaces
-  are not resolved: an element is named as written, prefix included, so the same element
-  under two prefixes has two names.
+  is one whose document type declaration gives an attribute a default value, and one in
+  an encoding of several bytes per character other than UTF-8 and UTF-16, or in "the
+  machine's code page". One place in the document is the record; records of two kinds
+  in one file need two imports. Namespaces are not resolved: an element is named as
+  written, prefix included, so the same element under two prefixes has two names. A
+  place deeper than 4,000 characters of names cannot be chosen as the record.
 * **HTML.** Text is taken block by block from the markup as written; it is not laid out,
   so text that a style sheet hides, reorders or generates is read as it stands in the
   file, and what a script would have written is absent. A table's cells spanning rows or
   columns are not expanded, and a table used for page layout gives records of little
-  meaning. Encodings declared by the page other than UTF-8, Windows-1252 and Latin-1 fall
-  back to detection.
+  meaning. The character set is the one the page declares if Python knows it under
+  that name (a few names are read as browsers read them: Latin-1 as Windows-1252,
+  Shift_JIS as its Windows form); a declaration that is not followed is named in the
+  preview and on every record. A page of more than 256 MiB is refused. **The parser is
+  Python's, and its versions read some malformed pages differently** - where a comment
+  written `<!-->` or closed with `--!>` ends, among other things. The importer's
+  version names the Python (`2+python-3.12.10`); records after a comment of such a
+  form carry a warning; other differences (what a `<title>` may hold, `<![` sections)
+  are covered only by the version. The Python that Ubuntu ships changes this parser
+  without changing its version number, so the version does not pin the behaviour
+  exactly. A page dense in markup reads slowly (about half a megabyte a second).
 * **E-mail.** Attachments are listed (name, type, size, SHA-256), not imported. A
   message attached to a message is listed by its subject, sender and date, without a
   hash (its bytes as attached are not what the parser gives back), and nothing it holds
@@ -359,8 +445,14 @@ Not shown by any of this: anything listed in the table above.
   dialects: a message begins at a line starting with `From ` after an empty line, and a
   body line that begins so and was not quoted by the writing program splits a message.
   Addresses in header fields are not parsed into people; signatures (S/MIME, PGP, DKIM)
-  are not checked; `Received` fields are stored, not interpreted. Messages larger than
-  64 MiB stop the import.
+  are not checked; `Received` fields are stored, not interpreted. A message larger than
+  64 MiB stops the import; a message that breaks another limit (10,000 header fields,
+  10,000 parts) or that the parser fails on is kept as the beginning of its text, with
+  the reason, and the mailbox is read on. A header value with more than 2,000 encoded
+  words is kept as written, not decoded. Text in a character set Python does not know
+  is read as UTF-8 and the record names the set. The importer's version names the
+  Python, as for HTML. A message nested hundreds of parts deep with very many lines
+  parses slowly (5.6 seconds were measured for one of 421 KB made to).
 * **Plain text.** No structure is recognised in a line: no timestamp, level or field.
 * **DOCX.** No page numbers (the file does not store them). Text in charts, diagrams
   and embedded objects is not read; a picture is listed by name and hash, not looked at.
@@ -382,6 +474,23 @@ Not shown by any of this: anything listed in the table above.
   bookmarks, layers and earlier versions of the file kept in incremental updates are
   not read. The text depends on the version of the parser (`pypdf`), which is recorded
   with each dataset; the same file imported with another version can differ.
+* **Pictures.** The importer records what a file says about itself and does not look at
+  the picture: no text is read out of it (no OCR), nothing in it is recognised, two
+  pictures are not compared (the SHA-256 tells identical files, nothing more). Not
+  read: HEIC/HEIF and AVIF (what current phones write by default), camera RAW formats,
+  SVG, PSD, icons, video. From Exif, the values with a known meaning are given names;
+  a maker's own block (MakerNote) is counted and not interpreted, and so are XMP and
+  IPTC packets, which are kept as text where they are text. **Every value is what the
+  file says**: a camera clock set wrongly, an edited position and a copied Exif block
+  look like any other. A time gets a zone only where the file states an offset for
+  that time; a position is given only when latitude and longitude are both complete. A
+  picture embedded in a document, a message or a database is not taken out and
+  imported (the DOCX and PDF importers list such pictures with their hash). Of a ZIP
+  archive only the members that are pictures become records; the others are listed in
+  the archive's record. Members protected by a password are not read, an archive
+  inside an archive is not opened, and a member is read whole into memory (limit 256
+  MiB each). Bytes after the end of a picture are counted, not kept as a field and not
+  examined: a file hidden behind a picture is noticed by its size, not read.
 * **The PDF reader runs as a separate process** which the import ends if it is silent
   for 180 seconds. A very slow machine or an enormous single page can reach that limit
   on a harmless file. The process is limited in time, not in memory: a file that makes
@@ -841,6 +950,49 @@ Not shown by any of this: anything listed in the table above.
 * The provider interface has one implementation. No external translation tool was
   connected, and the interface has not been tried against one.
 * Not measured on a large case: the queue is counted per request over the dataset.
+
+## Pictures and their descriptions
+
+* **The model is given no guidance** beyond "Describe this picture." - nothing tells it
+  not to name a person it believes it recognises, or not to guess a place. Whether a
+  larger model should be told so, and whether it would heed it, can only be found out
+  with such a model. Treat a name or a place in a description as the model's guess.
+* **A description is a model's text about a picture, not a reading of it.** It can be
+  wrong, leave out what matters and state what is not there. With the one small real
+  model that was tried, digits of a number in a picture were dropped or doubled (see
+  "What was run against a real server"). Nothing checks a description against the
+  picture: there is nothing to check it with. The only checks are that a reply came,
+  that it was not cut off, and a scan for instruction-like text.
+* **Words in a picture reach the model as part of the picture** and cannot be fenced or
+  marked the way record text is. A picture made to mislead a model may get the
+  description it asks for. The model is not told to disregard such words: a text
+  saying so was tried with a real model and did harm (its words turned up in the
+  descriptions as if seen). What limits the damage is that the model can only
+  write, that the request holds nothing else of the case, and that a description never
+  goes into another prompt or into the search index.
+* **Descriptions are not searchable** with the search page, on purpose. The Pictures
+  page filters by words in the latest usable description of each picture and says how
+  many pictures had none. That filter reads the recorded runs one by one: fine for
+  thousands of pictures, not measured beyond.
+* **Only through Ollama, and only to a model that reports `vision`.** A vision model
+  behind an OpenAI-compatible endpoint cannot be used: such an endpoint does not say
+  what its models can do, and a picture sent to a model that cannot take one ended the
+  real server that was tried.
+* Not shown in the page and not given to a model: TIFF, pictures of more than 64 MiB
+  (shown) or 20 MiB (given), pictures that declare more than 50 million picture
+  elements. Not given to a model: pictures of several frames (animations), because
+  which frame a model sees was not established. The record of each such picture is
+  kept and says so.
+* A picture is shown as the browser decodes it: at most as large as the pane, without
+  zoom, rotation by the Exif orientation as the browser applies it, no histogram, no
+  comparison side by side. It is a look at the picture, not a picture examination tool.
+* There is no gallery of small pictures: a list of pictures is a list of records, and a
+  picture is loaded when asked for, one at a time. That is slower to look through than
+  a gallery and it is deliberate (a hostile picture is decoded only when chosen).
+* One request per picture. On the CPU-only machine used here a small vision model took
+  5 to 45 seconds a picture; no figure exists for a GPU or a model of useful size.
+* The model's context size setting must leave room for a picture (the model tried used
+  about 740 tokens for one, whatever its size).
 
 ## Reports
 

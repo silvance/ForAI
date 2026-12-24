@@ -28,7 +28,9 @@ not make findings.
 * **Ingestion** – importers behind a plug-in interface, each for a file format and none
   for a particular tool: delimited text, JSON / JSON Lines, plain text, SQLite (one
   table), XLSX (one sheet), XML, HTML, e-mail (`.eml`, mbox), DOCX and PDF (text only,
-  no OCR). The examiner confirms the field mapping, including the time zone to assume
+  no OCR), and pictures (what each file says about itself - size, Exif, position, text
+  values; a picture is shown on request and can be described by a local vision model,
+  one recorded run per picture). The examiner confirms the field mapping, including the time zone to assume
   for timestamps that carry none (default: unknown). Each original record is stored as it
   was read, beside any normalised value: JSON key order, number spellings and repeated
   keys are kept. Source files are only ever read, and are hashed before and after each

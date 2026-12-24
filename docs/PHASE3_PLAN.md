@@ -35,7 +35,13 @@ package has to meet them:
 | 5 | Images | `ingest/importers/`, `inference/`, a task in `rag/tasks.py` | image files are registered with their metadata; a locally hosted vision model's description is a recorded run, marked as a model's and never searched as if it were evidence text without that mark |
 | 6 | LAN use | `security.py`, `auth/`, deployment guide | **not started without answers to Q-04**: which authentication, and whether several examiners work on one case at once |
 
-Packages 1 to 4 are built. Package 4 reads DOCX (standard library: paragraphs and table
+Packages 1 to 5 are built. Package 5 registers pictures as records (a picture file or a
+ZIP archive of them; what each file says about itself, read without decoding it, D-32),
+shows a picture from the stored source when the examiner asks, and has a local vision
+model describe one picture per request as a recorded run (D-33): through Ollama only,
+only to a model that reports vision, with nothing of the case in the request but the
+picture. Not built in package 5: OCR (Q-17), descriptions as searchable text, video and
+audio, and the camera formats HEIC, AVIF and RAW. Package 4 reads DOCX (standard library: paragraphs and table
 rows, tracked changes kept apart, comments, notes, the document's properties) and PDF
 (text per page through `pypdf` in a separate process, D-30; no OCR, Q-17). A question
 over documents cites a page or a paragraph because each is a record; nothing was added
@@ -46,6 +52,11 @@ SQLite database, one sheet of an XLSX workbook, XML, HTML, e-mail as `.eml` or m
 import wizard shows the controls each importer has; one file of each format is in the
 synthetic data and in the demonstration. What it did not get: a file written by any
 forensic tool, by Microsoft Excel or by a mail program (see `KNOWN_LIMITATIONS.md`).
+The six importers of package 3 were then reviewed by an independent reviewer that ran
+what it claimed: 31 findings, fixed before package 5 was finished (`CHANGELOG.md`,
+"Fixed after an independent review of the importers"; what the findings have in common
+is in `IMPORTER_DEVELOPMENT.md`). The importers of packages 4 and 5 (DOCX, PDF,
+pictures) have not had such a review yet: it belongs to the end-of-phase gate.
 Package 2 ended up in the Entities page and in the record
 view (which the Timeline page shows too), not in a view of its own on the Timeline page:
 the question "what is near this record" starts from a record.

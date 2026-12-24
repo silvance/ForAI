@@ -4,6 +4,7 @@ and a workbook that is hostile or broken refused with a reason."""
 from __future__ import annotations
 
 import json
+import lzma
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ import pytest
 
 from forai.ingest import registry
 from forai.ingest.base import ImportError_, RawRecord
-from forai.ingest.importers import xlsx_sheet
+from forai.ingest.importers import _ooxml, xlsx_sheet
 from forai.ingest.importers.xlsx_sheet import XlsxSheetImporter
 from forai.util import dumps_preserving
 
@@ -34,8 +35,44 @@ def book(generator, tmp_path: Path):
     return make
 
 
+@pytest.fixture()
+def sheet(book):
+    """A workbook whose one sheet has this XML between its sheetData tags (or, with
+    ``whole``, is this XML), and whose other parts are as given."""
+    def make(body: str, *, whole: bool = False, name: str = "x.xlsx", **others: str) -> Path:
+        def change(parts: dict[str, str]) -> None:
+            parts["xl/worksheets/sheet1.xml"] = body if whole else _sheet(body)
+            parts.update(others)
+        return book(change=change, name=name)
+    return make
+
+
 def rows(path: Path, **options: Any) -> list[RawRecord]:
     return list(XLSX.iter_records(path, options))
+
+
+def rows_until_refused(path: Path, reason: str, **options: Any) -> list[RawRecord]:
+    """The records read before the import ends with this reason."""
+    read: list[RawRecord] = []
+    with pytest.raises(ImportError_, match=reason):
+        for record in XLSX.iter_records(path, options):
+            read.append(record)
+    return read
+
+
+def _cell(text: str, ref: str = "") -> str:
+    reference = f' r="{ref}"' if ref else ""
+    return f'<c{reference} t="inlineStr"><is><t>{text}</t></is></c>'
+
+
+def _central(data: bytes, name: str) -> int:
+    """Where the archive's directory entry for a part begins."""
+    at = -1
+    while True:
+        at = data.index(b"PK\x01\x02", at + 1)
+        length = int.from_bytes(data[at + 28:at + 30], "little")
+        if data[at + 46:at + 46 + length] == name.encode("utf-8"):
+            return at
 
 
 def test_cells_as_stored_and_dates_as_dates(book) -> None:
@@ -61,6 +98,8 @@ def test_cells_as_stored_and_dates_as_dates(book) -> None:
     assert '"Day":{"number":45730,"number_format":"built-in date format 14"}' in stored
     assert '"Took":1.5,' in stored and '"ok":true,' in stored
     assert stored.endswith('"sum":{"formula":"F2*2","value":0.2}}') and not first.warnings
+    # The character is in the field; the stored record keeps how the file wrote it.
+    assert first.original["text"] == "line 1_x000D_\nline 2 <b>"
     # A format with a time shows midnight as a time; a date format shows a time the number has.
     assert second.fields["When"] == "2025-03-15T00:00:00" and second.fields["Day"] == "2025-03-14T18:00:00"
     assert second.fields["n"] == "13390000000123457"
@@ -145,6 +184,10 @@ def test_what_other_programs_write_differently(book) -> None:
     wanted = ("a cell without a readable reference", "more than one cell in column A",
               "shared string '99', which the workbook does not have", "stored as a number does not hold one")
     assert all(any(text in w for w in record.warnings) for text in wanted)
+    # The phonetic run is in no record; the preview says that such runs are not read.
+    assert "PHONETIC" not in dumps_preserving(record.original)
+    notes = XLSX.preview(book(change=change), {}).notes
+    assert any("Not read:" in n and "phonetic guides" in n for n in notes)
 
 
 @pytest.mark.parametrize("declaration,body,reason", [
@@ -173,15 +216,22 @@ def test_nothing_outside_the_file_is_reached_and_sizes_are_limited(book, tmp_pat
     secret.write_text(_sheet('<row r="1"><c r="A1"><v>42</v></c></row>'), encoding="utf-8")
 
     def outside(parts: dict[str, str]) -> None:
+        # Three ways of pointing away: an address said to be outside the file; a path that
+        # climbs out of the archive; and a target said to be outside the file whose words
+        # are also the name of a part inside it - what a relationship says it is decides.
         rels = parts["xl/_rels/workbook.xml.rels"]
         parts["xl/_rels/workbook.xml.rels"] = rels.replace(
             'Target="worksheets/sheet1.xml"', f'Target="{secret.as_uri()}" TargetMode="External"').replace(
-            'Target="worksheets/sheet2.xml"', 'Target="../../secret.xml"')
-    path = book([("Linked", [["a"]]), ("Up", [["a"]]), ("Here", [["a"], ["1"]])], change=outside)
+            'Target="worksheets/sheet2.xml"', 'Target="../../secret.xml"').replace(
+            'Target="worksheets/sheet3.xml"', 'Target="worksheets/sheet3.xml" TargetMode="External"')
+        assert parts["xl/_rels/workbook.xml.rels"].count("TargetMode") == 2
+    path = book([("Linked", [["a"]]), ("Up", [["a"]]), ("Said to be outside", [["a"], ["inside"]]),
+                 ("Here", [["a"], ["1"]])], change=outside)
     preview = XLSX.preview(path, {})
     assert preview.choices == {"sheet": ["Here"]} and preview.options["sheet"] == "Here"
-    assert any("Not worksheets, and not read: 'Linked', 'Up'" in note for note in preview.notes)
-    for name in ("Linked", "Up"):
+    assert any("Not worksheets, and not read: 'Linked', 'Up', 'Said to be outside'" in note
+               for note in preview.notes)
+    for name in ("Linked", "Up", "Said to be outside"):
         with pytest.raises(ImportError_, match="must be the name of a worksheet"):
             rows(path, sheet=name)
 
@@ -267,3 +317,342 @@ def test_a_workbook_through_the_whole_import(env, synthetic_dir: Path) -> None:
                                      json={"scope": {"flagged_only": True}}))["items"]
     assert [i["source_locator"] for i in flagged] == ["sheet:Notes;row:3"]
     assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"] is True
+
+
+# ---- what a file can say that a spreadsheet program would not write -------------------------------
+
+def test_escapes_and_half_characters(book) -> None:
+    path = book([("S", [["a", "b", "c", "d"],
+                        ["x_xD800_y", "_x005F_x000D_", ("inline", "one_x000A_two_xdfff_"), "plain_x"]])])
+    record = rows(path)[0]
+    # A lone half of a character pair is no text: its escape stays as written, and is flagged.
+    assert record.fields == {"a": "x_xD800_y", "b": "_x000D_", "c": "one\ntwo_xdfff_", "d": "plain_x"}
+    assert record.original == {"a": "x_xD800_y", "b": "_x005F_x000D_", "c": "one_x000A_two_xdfff_",
+                               "d": "plain_x"}
+    assert sum("half of a two-part character" in w for w in record.warnings) == 1
+    # Nothing in the record that cannot be written out as text.
+    assert json.dumps(record.fields, ensure_ascii=False).encode("utf-8")
+    assert XLSX.preview(path, {}).records[0] == record
+
+
+def test_a_time_just_before_midnight_stays_on_its_day(book) -> None:
+    path = book([("S", [["d", "t"], [("date", "45730.999999999"), ("datetime", "45730.99999999999")],
+                        [("date", "45730.99999"), ("datetime", "0.9999999999")]])])
+    first, second = rows(path)
+    # Half a millisecond before midnight is not written as the next day.
+    assert first.fields == {"d": "2025-03-14T23:59:59.999", "t": "2025-03-14T23:59:59.999"}
+    assert second.fields == {"d": "2025-03-14T23:59:59.136", "t": "23:59:59.999"}
+    assert first.original["d"]["number"] == "45730.999999999"
+
+
+def test_numbers_that_are_not_ascii_digits_are_not_numbers(sheet) -> None:
+    # str.isdigit() takes a superscript two for a digit; int() does not.
+    path = sheet(f'<row r="1">{_cell("h", "A1")}</row><row r="\u00b2">{_cell("a", "A2")}</row>'
+                 '<row r="3"><c r="A3" s="\u00b2"><v>1</v></c></row>'
+                 '<row r="4"><c r="A4" t="s"><v>\u00b2</v></c></row>')
+    first, second, third = rows(path)
+    assert (first.locator, first.fields) == ("sheet:S;row:2", {"h": "a"})
+    assert first.warnings == ["a row without a readable number: it is counted from the row before"]
+    assert second.fields == {"h": "1"} and not second.warnings
+    assert third.fields == {"h": ""} and third.original == {"h": {"shared_string": "\u00b2"}}
+    assert XLSX.preview(path, {}).records == [first, second, third]
+
+
+def test_rows_numbered_oddly_are_read_where_they_stand_and_said(sheet) -> None:
+    def row(number: str | None, text: str) -> str:
+        return ("<row>" if number is None else f'<row r="{number}">') + _cell(text, "A1") + "</row>"
+
+    path = sheet(row("5", "h") + row("6", "six") + row("3", "three") + row("-5", "minus") + row(
+        "99999999999", "long") + row(None, "none") + row("6", "again") + row("0", "zero") + row("", "empty"))
+    got = rows(path)
+    assert [(r.locator.rpartition(":")[2], r.fields["h"]) for r in got] == [
+        ("6", "six"), ("3", "three"), ("4", "minus"), ("5", "long"), ("6", "none"), ("6", "again"),
+        ("7", "zero"), ("8", "empty")]
+    counted = ["a row without a readable number: it is counted from the row before"]
+    late = ("this row is numbered {} and stands after row 6 in the file; rows are read in the order of "
+            "the file")
+    assert [r.warnings for r in got] == [
+        [], [late.format(3)], counted, counted,
+        [],                             # a row that gives no number is counted, as the format allows
+        [late.format(6)], counted, counted]
+    # The preview shows the same rows, and an import with the options it gives reads the same.
+    preview = XLSX.preview(path, {})
+    assert preview.options["header_row"] == 4 and preview.records == got
+    assert rows(path, **preview.options) == got
+    # A header row named by the examiner: rows that stand before it are passed over, none after it.
+    assert [r.fields for r in rows(path, header_row=5)] == [
+        {"six": text} for text in ("three", "minus", "long", "none", "again", "zero", "empty")]
+    assert XLSX.preview(path, {"header_row": 5}).records == rows(path, header_row=5)
+
+
+def test_what_is_odd_about_the_header_row_is_said_in_the_preview(sheet) -> None:
+    # Row 0 does not exist: the row is counted as the first, so it is the header row here.
+    path = sheet(f'<row r="0">{_cell("zero", "A1")}</row><row r="1">{_cell("h", "A1")}</row>'
+                 f'<row r="2">{_cell("x", "A2")}</row>')
+    preview = XLSX.preview(path, {})
+    assert preview.fields == ["zero"] and preview.options["header_row"] == 0
+    assert any("About the header row, which is no record: a row without a readable number" in n
+               for n in preview.notes)
+    assert [(r.locator, r.fields) for r in preview.records] == [
+        ("sheet:S;row:1", {"zero": "h"}), ("sheet:S;row:2", {"zero": "x"})]
+    assert "numbered 1 and stands after row 1" in preview.records[0].warnings[0]
+    assert rows(path, **preview.options) == preview.records
+    # Two cells in one column of the header row: one names the field, the other is quoted.
+    twice = sheet(f'<row r="1">{_cell("first", "A1")}{_cell("second", "A1")}</row>'
+                  f'<row r="2">{_cell("v", "A2")}</row>', name="twice.xlsx")
+    preview = XLSX.preview(twice, {})
+    assert preview.fields == ["first"] and preview.records[0].fields == {"first": "v"}
+    assert any("more than one cell in column A: the first names the field; another holds 'second'" in n
+               for n in preview.notes)
+
+
+def test_sheets_of_one_name_or_of_none_can_each_be_read(book, monkeypatch) -> None:
+    path = book([("S", [["a"], ["first"]]), ("S", [["a"], ["second"]]), ("", [["a"], ["unnamed"]]),
+                 ("S (2)", [["a"], ["fourth"]]), ("S", [["a"], ["fifth"]])])
+    preview = XLSX.preview(path, {})
+    names = ["S", "S (2)", "(sheet without a name)", "S (2) (2)", "S (3)"]
+    assert preview.choices == {"sheet": names}
+    assert [rows(path, sheet=name)[0].fields["a"] for name in names] == [
+        "first", "second", "unnamed", "fourth", "fifth"]
+    assert rows(path, sheet="S (2)")[0].locator == "sheet:S (2);row:2"
+    note = next(n for n in preview.notes if "share a name or have none" in n)
+    assert ("'S (2)' (written 'S'), '(sheet without a name)' (written ''), 'S (2) (2)' (written 'S (2)'), "
+            "'S (3)' (written 'S')") in note
+    # More sheets than are listed, or a name too long to write into every locator: refused, not cut.
+    long = book([("N" * 255, [["a"]])], name="long.xlsx")
+    assert XLSX.preview(long, {}).choices == {"sheet": ["N" * 255]}
+    with pytest.raises(ImportError_, match="a sheet whose name is longer than 255 characters"):
+        rows(book([("N" * 256, [["a"]])], name="longer.xlsx"))
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SHEETS", 4)
+    with pytest.raises(ImportError_, match="names more than 4 sheets"):
+        rows(path)
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SHEETS", 5)
+    assert len(XLSX.preview(path, {}).choices["sheet"]) == 5
+
+
+# ---- limits ---------------------------------------------------------------------------------------
+
+def test_repeated_cells_and_repeated_names_are_named_without_searching(sheet) -> None:
+    # As many cells as a row can have, all saying they are A2. (Naming the k-th used to take
+    # k steps of k characters each.)
+    seven = '<c r="A2"><v>7</v></c>'
+    path = sheet(f'<row r="1">{_cell("n", "A1")}</row><row r="2">{seven * 16_384}</row>')
+    record = rows(path)[0]
+    names = list(record.fields)
+    assert len(names) == 16_384 and set(record.fields.values()) == {"7"}
+    assert names[:4] == ["n", "n_A", "n_A_3", "n_A_4"] and names[-1] == "n_A_16384"
+    assert record.warnings == ["more than one cell in column A of this row"]
+    # Names of the header row that look like made ones are passed over, not written over.
+    header = _cell("n", "A1") + _cell("n_A", "B1") + _cell("n_A_3", "C1") + _cell("n_A_5", "D1")
+    taken = sheet(f'<row r="1">{header}</row><row r="2">{seven * 5}<c r="B2"><v>8</v></c></row>',
+                  name="taken.xlsx")
+    assert rows(taken)[0].fields == {"n": "7", "n_A_4": "7", "n_A_6": "7", "n_A_7": "7", "n_A_8": "7",
+                                     "n_A": "8"}
+    # A column the header row does not name is treated the same, and flagged the same.
+    bare = rows(taken, has_header=False, header_row=1)[0]
+    assert list(bare.fields) == ["column_A", "column_A_A", "column_A_A_3", "column_A_A_4", "column_A_A_5",
+                                 "column_B"]
+    assert bare.warnings == ["more than one cell in column A of this row"]
+    # A header row of as many cells as a sheet has columns, all with one name.
+    same = sheet("<row>" + _cell("same") * 16_384 + '</row><row r="2"><c r="A2"><v>1</v></c>'
+                 '<c r="XFD2"><v>2</v></c></row>', name="same.xlsx")
+    preview = XLSX.preview(same, {})
+    assert len(preview.fields) == 16_384 and len(set(preview.fields)) == 16_384
+    assert preview.fields[:3] == ["same", "same_2", "same_3"] and preview.fields[-1] == "same_16384"
+    assert preview.records[0].fields == {"same": "1", "same_16384": "2"}
+    # Rows as wide as a sheet, with no header row: every name once in the preview's list.
+    wide = sheet(("<row>" + "<c><v>1</v></c>" * 16_384 + "</row>") * 3, name="wide.xlsx")
+    preview = XLSX.preview(wide, {"has_header": False})
+    assert len(preview.records) == 3 and len(preview.fields) == 16_384
+    assert [preview.fields[n] for n in (0, 26, 16_383)] == ["column_A", "column_AA", "column_XFD"]
+
+
+def test_a_cell_and_a_row_are_limited_while_they_are_read(sheet, monkeypatch) -> None:
+    # The last column a sheet has: a cell there is read, a cell counted on from it is not.
+    last = '<row r="1"><c r="XFD1"><v>1</v></c>'
+    assert rows(sheet(last + "</row>"), has_header=False)[0].fields == {"column_XFD": "1"}
+    with pytest.raises(ImportError_, match="row 1 has cells beyond the last column"):
+        rows(sheet(last + "<c><v>2</v></c></row>"))
+
+    open_sheet = _sheet("").partition("</sheetData>")[0]     # a part that breaks off inside what follows
+    monkeypatch.setattr(xlsx_sheet, "_CELL_LIMIT", 100)
+    assert rows(sheet(f'<row r="1">{_cell("y" * 100)}</row>'), has_header=False)[0].fields == {
+        "column_A": "y" * 100}
+    with pytest.raises(ImportError_, match="a cell in row 1 is longer than 100 characters"):
+        rows(sheet(f'<row r="1">{_cell("y" * 101)}</row>'))
+    # ... also when the cell never ends: it is refused for its length, not held to the end.
+    with pytest.raises(ImportError_, match="a cell in row 7 is longer than 100 characters"):
+        rows(sheet(open_sheet + '<row r="7"><c t="inlineStr"><is><t>' + "y" * 101, whole=True))
+    for inside in ("<c><v>" + "1" * 101, "<c><f>" + "A" * 101):
+        with pytest.raises(ImportError_, match="a cell in row 1 is longer than 100 characters"):
+            rows(sheet(open_sheet + "<row>" + inside, whole=True))
+
+    monkeypatch.setattr(xlsx_sheet, "_ROW_LIMIT", 150)
+    assert len(rows(sheet(f'<row r="1">{_cell("y" * 75) * 2}</row>'), has_header=False)[0].fields) == 2
+    with pytest.raises(ImportError_, match="row 1 holds more than 150 characters"):
+        rows(sheet(f'<row r="1">{_cell("y" * 76) * 2}</row>'), has_header=False)
+    with pytest.raises(ImportError_, match="row 3 holds more than 150 characters"):
+        rows(sheet(f'{open_sheet}<row r="3">{_cell("y" * 76)}<c><v>' + "1" * 76, whole=True))
+    # The same text when it is that of shared strings, which a row only points to.
+    shared = ('<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>'
+              + "y" * 76 + "</t></si></sst>")
+    pointing = '<row r="1">' + '<c t="s"><v>0</v></c>' * 2 + "</row>"
+    with pytest.raises(ImportError_, match="row 1 holds more than 150 characters"):
+        rows(sheet(pointing, **{"xl/sharedStrings.xml": shared}))
+    # And the names made for repeated cells: three of 62 characters and more.
+    again = f'<row r="1">{_cell("n" * 60, "A1")}</row><row r="2">' + '<c r="A2"><v>1</v></c>' * 4 + "</row>"
+    with pytest.raises(ImportError_, match="row 2 holds more than 150 characters"):
+        rows(sheet(again))
+
+    # No row has more cells than a sheet has columns, wherever they say they are.
+    monkeypatch.setattr(xlsx_sheet, "_MAX_COLUMN", 5)
+    assert rows(sheet('<row r="1">' + '<c r="A1"/>' * 4 + _cell("v", "A1") + "</row>"),
+                has_header=False)[0].fields == {"column_A": "v"}
+    with pytest.raises(ImportError_, match="row 9 has more than 5 cells, more than a sheet has columns"):
+        rows(sheet(open_sheet + '<row r="9">' + '<c r="A9"/>' * 6, whole=True))
+
+
+def test_shared_strings_are_read_as_far_as_a_cell_needs_and_limited(book, monkeypatch) -> None:
+    path = book([("S", [["h"], ["one"], ["two"], ["three"]])])
+    assert [r.fields["h"] for r in rows(path)] == ["one", "two", "three"]
+    # Four strings, three allowed: the rows that need only the first three are read.
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SHARED_STRINGS", 3)
+    read = rows_until_refused(path, "the workbook has more than 3 shared strings")
+    assert [r.fields["h"] for r in read] == ["one", "two"]
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SHARED_STRINGS", 4)
+    assert len(rows(path)) == 3
+    # A part that breaks off: the same.
+
+    def cut(parts: dict[str, str]) -> None:
+        text = parts["xl/sharedStrings.xml"]
+        parts["xl/sharedStrings.xml"] = text[:text.index("three")]
+    broken = book([("S", [["h"], ["one"], ["two"], ["three"]])], change=cut, name="cut.xlsx")
+    read = rows_until_refused(broken, "part 'xl/sharedStrings.xml' is not well-formed")
+    assert [r.fields["h"] for r in read] == ["one", "two"]
+
+    monkeypatch.setattr(xlsx_sheet, "_CELL_LIMIT", 100)
+    long = book([("S", [["h"], ["y" * 100], ["y" * 101]])], name="long.xlsx")
+    read = rows_until_refused(long, "a shared string of the workbook is longer than 100 characters")
+    assert [r.fields["h"] for r in read] == ["y" * 100]
+    monkeypatch.setattr(xlsx_sheet, "_CELL_LIMIT", 10**6)
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SHARED_CHARS", 150)
+    assert rows_until_refused(long, "shared strings are longer than 150 characters in all") == read
+    # The size the archive states for the part is looked at before any of it is unpacked.
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SHARED_BYTES", 50)
+    with pytest.raises(ImportError_, match="'xl/sharedStrings.xml' of the workbook would unpack .* the 50 "):
+        rows(path)
+
+
+def test_a_preview_reads_the_beginning_and_says_where_it_stopped(sheet, book, monkeypatch) -> None:
+    filler = "<row/>" * 40_000                              # 240,000 bytes with no value in them
+    path = sheet(filler + f'<row r="50000">{_cell("h")}</row><row r="50001">{_cell("v")}</row>')
+    whole = XLSX.preview(path, {})
+    assert whole.options["header_row"] == 49_999 and [r.fields for r in whole.records] == [{"h": "v"}]
+    assert not any("stopped" in n for n in whole.notes)
+
+    monkeypatch.setattr(xlsx_sheet, "_PREVIEW_BYTES", 100_000)
+    part = XLSX.preview(path, {})
+    # It did not find the header row, and does not say that it did: an import looks for it.
+    assert part.records == [] and part.fields == []
+    assert part.options == {"sheet": "S", "has_header": True, "header_row": None}
+    assert any("read the first 100,000 bytes of the sheet and stopped there, before it had a header row"
+               in n for n in part.notes)
+    assert not any("No row with a value" in n for n in part.notes)
+    assert rows(path, **part.options) == rows(path, **whole.options) == whole.records
+    # Stopped after the header row: what was read is shown, and that there is more is said.
+    later = sheet(f'<row r="1">{_cell("h")}</row><row r="2">{_cell("v")}</row>' + filler
+                  + f'<row r="50000">{_cell("w")}</row>', name="later.xlsx")
+    part = XLSX.preview(later, {})
+    assert [r.fields for r in part.records] == [{"h": "v"}] and part.options["header_row"] == 0
+    assert any("of the sheet and stopped there; rows further on are read by an" in n for n in part.notes)
+    assert [r.fields["h"] for r in rows(later, **part.options)] == ["v", "w"]
+    # The shared strings are read no further either: a row whose text lies beyond is not shown.
+    many = [("S", [["h"]] + [[f"a string that is number {i:06d}"] for i in range(6000)])]
+    strings = book(many, name="s.xlsx")
+    with zipfile.ZipFile(strings) as archive:
+        assert archive.getinfo("xl/sharedStrings.xml").file_size > 250_000
+    assert len(XLSX.preview(strings, {}).records) == 25
+
+    def far(parts: dict[str, str]) -> None:
+        parts["xl/worksheets/sheet1.xml"] = _sheet(
+            '<row r="1"><c t="s"><v>0</v></c></row><row r="2"><c t="s"><v>1</v></c></row>'
+            '<row r="3"><c t="s"><v>6000</v></c></row><row r="4"><c t="s"><v>2</v></c></row>')
+    distant = book(many, change=far, name="far.xlsx")
+    part = XLSX.preview(distant, {})
+    assert [r.fields["h"] for r in part.records] == ["a string that is number 000000"]
+    assert any("of the workbook's shared strings and stopped there; rows further on" in n for n in part.notes)
+    assert [r.fields["h"][-6:] for r in rows(distant, **part.options)] == ["000000", "005999", "000001"]
+
+
+def test_parts_and_options_have_their_limits(book, sheet, monkeypatch) -> None:
+    path = book()
+    for bad in (10_000_000, 2**40):
+        with pytest.raises(ImportError_, match="header_row must be a whole number"):
+            rows(path, header_row=bad)
+    assert rows(path, header_row=9_999_999) == []
+    # A namespace name is written out again for every element of a part.
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    spaced = _sheet(f'<row r="1">{_cell("h")}</row><row r="2">{_cell("v")}</row>')
+    assert len(rows(sheet(spaced.replace(main, main + "n" * (1024 - len(main))), whole=True))) == 1
+    with pytest.raises(ImportError_, match="it has a namespace name longer than 1,024 characters"):
+        rows(sheet(spaced.replace(main, main + "n" * (1025 - len(main))), whole=True))
+    # The small parts: the first one read is already too large.
+    monkeypatch.setattr(xlsx_sheet, "_MAX_SMALL_PART", 100)
+    with pytest.raises(ImportError_, match="would unpack to .* more than the 100 this importer reads"):
+        rows(path)
+    with pytest.raises(ImportError_, match="would unpack to .* more than the 100 this importer reads"):
+        XLSX.preview(path, {})
+
+
+def test_whatever_the_archive_does_the_answer_is_a_sentence(book, generator, tmp_path: Path) -> None:
+    data = book().read_bytes()
+
+    def named(name: str, content: bytes) -> Path:
+        path = tmp_path / name
+        path.write_bytes(content)
+        return path
+
+    # An entry said to be encrypted.
+    at = _central(data, "xl/worksheets/sheet1.xml") + 8
+    assert data[at:at + 2] == b"\x00\x00"
+    with pytest.raises(ImportError_, match="the workbook is encrypted"):
+        rows(named("locked.xlsx", data[:at] + b"\x01\x00" + data[at + 2:]))
+    # A version of the archive format that the standard library does not have.
+    at = _central(data, "xl/workbook.xml") + 6
+    newer = named("newer.xlsx", data[:at] + (100).to_bytes(2, "little") + data[at + 2:])
+    with pytest.raises(NotImplementedError), zipfile.ZipFile(newer):
+        pass
+    with pytest.raises(ImportError_, match="cannot be opened as an .xlsx workbook: zip file version 10.0"):
+        rows(newer)
+    with pytest.raises(ImportError_, match="cannot be opened as an .xlsx workbook"):
+        XLSX.preview(newer, {})
+    assert XLSX.sniff(newer, data[:4096]) is None
+    with pytest.raises(ImportError_, match="cannot be opened as a document"):
+        _ooxml.Package(newer, "document", "an older binary Word file (.doc)")
+    # A part packed in a way whose errors are of a type of their own, and damaged: its first
+    # byte of settings is one the method does not have.
+    packed = tmp_path / "packed.xlsx"
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_LZMA) as archive:
+        for name, text in generator.xlsx_parts([("S", [["h"]] + [[f"row {i}"] for i in range(500)])]).items():
+            archive.writestr(name, text)
+    assert [r.fields["h"] for r in rows(packed)][-1] == "row 499"
+    with zipfile.ZipFile(packed) as archive:
+        info = archive.getinfo("xl/worksheets/sheet1.xml")
+    data = packed.read_bytes()
+    entry = info.header_offset                              # its name and extra field, then what is packed
+    start = entry + 30 + int.from_bytes(data[entry + 26:entry + 28], "little") + int.from_bytes(
+        data[entry + 28:entry + 30], "little")
+    damaged = named("damaged-lzma.xlsx", data[:start + 4] + b"\xff" + data[start + 5:])
+    with zipfile.ZipFile(damaged) as archive, pytest.raises(lzma.LZMAError):
+        archive.read("xl/worksheets/sheet1.xml")
+    with pytest.raises(ImportError_, match="part 'xl/worksheets/sheet1.xml' of the workbook is damaged"):
+        rows(damaged)
+    with pytest.raises(ImportError_, match="is damaged"):
+        XLSX.preview(damaged, {})
+    package = _ooxml.Package(damaged, "document", "an older binary Word file (.doc)")
+    try:
+        with pytest.raises(ImportError_, match="part 'xl/worksheets/sheet1.xml' of the document is damaged"):
+            list(package.events("xl/worksheets/sheet1.xml", 10**6))
+        assert package.digest("xl/worksheets/sheet1.xml", 10**6) == (info.file_size, None)
+    finally:
+        package.close()

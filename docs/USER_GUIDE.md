@@ -105,24 +105,27 @@ its records are never deleted, and it can be restored.
 
 Every importer reads a file format as it is defined, with nothing but what is in the
 file. None of them has been tested with files written by a particular forensic tool, and
-only the workbook, document and PDF importers have met a file written by another program
-at all (each one written by LibreOffice). Check the preview against what you know the file holds.
+only the workbook, document, PDF and picture importers have met a file written by another
+program at all (LibreOffice for the first three, one imaging library for pictures). Check the preview against what you know the file holds.
 
 | Format | One record is | What you should know |
 | --- | --- | --- |
 | Delimited text (`.csv`, `.tsv`, `.txt`) | a row | Every cell is kept, also cells beyond the header. |
 | JSON, JSON Lines | an element of the array you point to, or a line | Numbers keep their exact spelling; repeated keys are kept. |
 | Plain text (`.txt`, `.log`) | a line, or a paragraph | Empty lines are not records. No time is read out of a line: map the field `text` as the timestamp if the lines begin with one, and look at what was not understood. |
-| SQLite database | a row of **one table** | Import each table you need as a dataset of its own. Views are listed and not read. A binary value is stored as its length and SHA-256, not its content. Content that is only in a write-ahead log beside the file (`-wal`) is **not read** - the preview says when the database is in that mode. Numbers that are times need you to say from which date they count (§5). |
+| SQLite database | a row of **one table** | Import each table you need as a dataset of its own. Views are listed and not read. A binary value is stored as its length and SHA-256, not its content. **Only the one file is read, as it stands**: content that is only in a write-ahead log beside it (`-wal`) is not read, and a change that was under way when the file was copied (a `-journal` file beside it) is not undone - the preview says so, and names such a file if it finds one. Rows come in the order the file holds them. Numbers that are times need you to say from which date they count (§5). |
 | Workbook (`.xlsx`, `.xlsm`) | a row of **one sheet** | Hidden sheets are offered like any other. A cell's value is what the file stores, not what the program displays: a rounded display is not rounded here, and a formula is kept with the value the program last saved for it - nothing is calculated. A number formatted as a date is written as a date; dates before 1 March 1900 differ by a day between programs and carry a warning. Old `.xls` files and password-protected workbooks are not read. |
 | XML | an element at the place you name | The preview proposes the shallowest place where an element repeats; name another if that is not the record. Attributes are fields named `@name`. A document that declares entities is refused: such declarations can make a small file expand without end. |
-| HTML page | a row of a table, or a block of text | The page is not displayed and nothing it refers to is fetched. Scripts, style sheets and comments are not read. Text that a browser would hide **is** read - which is what you want, and worth knowing when you compare with a screenshot. |
-| E-mail (`.eml`, mbox) | a message | Header fields keep their names; the `Date` and `Received` fields are what the systems involved wrote and are not checked. Two `From` fields are both kept and pointed out. An HTML body is given as its text. Attachments are **listed, not imported**: name, type, size and SHA-256, so that you can match them with the files if you have them. In a mailbox, a body line beginning with `From ` that the writing program did not quote splits a message in two. |
+| HTML page | a row of a table, or a block of text | The page is not displayed and nothing it refers to is fetched. Scripts, style sheets and comments are not read. Text that a browser would hide **is** read - which is what you want, and worth knowing when you compare with a screenshot. A character set that the page names and that is not followed is named on every record. Badly formed pages are read somewhat differently by different versions of Python; a record after such a place says so. |
+| E-mail (`.eml`, mbox) | a message | Header fields keep their names; the `Date` and `Received` fields are what the systems involved wrote and are not checked. Two `From` fields are both kept and pointed out. An HTML body is given as its text. Attachments are **listed, not imported**: name, type, size and SHA-256, so that you can match them with the files if you have them. In a mailbox, a body line beginning with `From ` that the writing program did not quote splits a message in two. A message that cannot be read as one is kept as the beginning of its text, with the reason, and the mailbox is read on. |
 | Word document (`.docx`, `.docm`) | a paragraph, or a row of a table | **Tracked changes are kept apart:** text marked as deleted is in the field `deleted` and not in `text`; inserted text is in `text` and also in `inserted`; who changed it and when is in `changes_by`, as the file says. Comments, footnotes, headers and footers are records of their own. Text formatted as hidden is read, with a warning. The addresses of links and of fields (which a word processor might fetch) are kept as text; nothing is fetched. The first record is what the document says about itself - author, last author, created, modified - and a list of the pictures, embedded files and macros in it, each with its SHA-256; those are not imported and macros are never run. There are **no page numbers**: a `.docx` file does not store them. |
 | PDF | a page | The text of each page, in the order the file stores it - usually the reading order, not always; columns and tables are not put back together. **A scanned page has no text**: it becomes a record without text and with a warning, because no character recognition is done. Text that a word processor showed struck through is ordinary text in a PDF. Notes on a page and link addresses are fields of the page. The first record is what the document says about itself, its form field values, and its attachments by name, size and SHA-256. A document that needs a password is not read; one "protected" with an empty password is read only if it uses the older encryption method, otherwise it is refused with that reason. Nothing in a PDF is run. |
 
-Not read at all: images, the old binary Office formats (`.xls`, `.doc`), Outlook stores
-(`.pst`, `.msg`), archives.
+| Picture (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of pictures | a picture | What the file says about itself: size, format, SHA-256, Exif values (camera, clock, position), comments and text values, how many bytes follow the end of the picture. The picture is not interpreted: no text is read out of it (no OCR), nothing is recognised in it. **Exif values are what a device or a person wrote into the file** - a clock can be wrong and a position can be edited. A time is given a zone only where the file states one. For an archive, a last record lists the members that are not pictures and were not read. See §15. |
+
+Not read at all: the old binary Office formats (`.xls`, `.doc`), Outlook stores
+(`.pst`, `.msg`), archives other than a ZIP archive of pictures, the picture formats
+HEIC, AVIF and camera RAW, video and audio.
 
 **A question about documents cites pages and paragraphs.** Every page or paragraph is a
 record, so an answer of the model (§8) refers to them one by one, and each reference
@@ -664,7 +667,58 @@ link to it.
 
 The side-by-side file is a working document. For what you issue, see Reports.
 
-## 15. Reports
+## 15. Pictures
+
+A picture file, or a ZIP archive of pictures, is imported like any other source (§4). Each
+picture becomes a record that holds what the file says about itself; search, the
+timeline and the filters work on those values as on any record. The **Pictures** page
+lists the picture records of the case.
+
+### Looking at a picture
+
+The record view of a picture has a **Picture** section. The picture is not loaded until
+you press **Show picture**: showing it means that your browser decodes a file that comes
+from evidence. What you then see is the file as it is in the stored source - read again
+and compared with the SHA-256 in the record, and refused if it differs. A TIFF picture,
+a picture of more than 64 MiB and one that declares more than 50 million picture
+elements are not shown; the section says which and why, and the record still holds their
+metadata. Use a picture viewer on a machine meant for it for those.
+
+### Descriptions by a model
+
+If a **model for pictures** is chosen in Settings, a model can describe a picture: for
+one picture from its record view, or for the pictures of a dataset (or of the case) from
+the Pictures page, which then takes those without a description in order of record
+number, as many as you allow.
+
+* **What the model is given** is that one picture and the words "Describe this
+  picture." Nothing else of the case: no file name, no date, no other record. Each
+  picture is a request of its own and a recorded AI run of its own.
+* **What comes back is a model's text.** It is marked "Written by a model" and stays
+  unreviewed until you confirm or reject it, like any run. It can be wrong, incomplete
+  or invented. **It is not a transcription**: a small real model, tried with a generated
+  picture of a sign reading "GATE CODE 4471#", wrote "Gate Code 471". Compare figures
+  and names with the picture.
+* **Words in a picture can mislead a model.** A picture may show text written to do so.
+  The model can do nothing but write, and its description is never passed on to another
+  question; but the description of such a picture may be whatever the picture told the
+  model to write. Text in a description that reads like an instruction is pointed out.
+* **A description is not part of the evidence.** Search does not find it and the model
+  that answers questions (§8) is never given it. The Pictures page can filter by words
+  in descriptions; it says each time that it looked at what a model wrote, and how many
+  pictures have no description and so could not match.
+* **Which model.** Only a model that the Ollama server reports as taking pictures can
+  be chosen, and a picture is never sent to another model. A picture of several frames,
+  a TIFF picture, a picture of more than 20 MiB and one that declares more than 50
+  million picture elements are not given to a model; they are counted, and the page
+  says why for each.
+* A picture that the server will not take (a damaged or cut-short file, usually) is a
+  recorded failed run; the job goes on with the next.
+
+Not done: reading text out of pictures (OCR), recognising faces or objects, comparing
+pictures with each other, video.
+
+## 16. Reports
 
 **Reports** (`g p`) assembles a report from what you confirmed and from what the case
 itself records, stores it, and writes it as files.
@@ -723,7 +777,7 @@ change the direction of text are written out, for example `[U+202E]`: with that
 character a file name stored as `gnp.exe` would otherwise be displayed as `exe.png`. The
 CSV and JSON files hold every value as stored.
 
-## 16. Audit log
+## 17. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -745,12 +799,12 @@ passage list to see it as imported.
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 17. Keyboard shortcuts
+## 18. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
 | `/` | focus the search box (opens Search if needed) |
-| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `x` `a` `n` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, Translation, AI Analysis, Notes, Audit Log, Settings |
+| `g` then `d` `c` `e` `s` `i` `y` `m` `r` `x` `u` `a` `n` `p` `l` `t` | Dashboard, Cases, Evidence, Search, Timeline, Entities, Communications, Triage, Translation, Pictures, AI Analysis, Notes, Reports, Audit Log, Settings |
 | `j` / `k`, `↓` / `↑` | next / previous row |
 | `Esc` | close dialogs |
 | `?` | show the shortcut list |
@@ -758,7 +812,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 18. If something goes wrong
+## 19. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

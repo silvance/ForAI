@@ -138,7 +138,7 @@ if ($bad.Count) { Fail "jobs of the demonstration did not complete: $(($bad | Fo
 $datasets = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/datasets"
 $importers = @($datasets.datasets | ForEach-Object { $_.importer } | Sort-Object -Unique)
 Write-Host ("   importers used: {0}" -f ($importers -join ", "))
-foreach ($name in @("csv_generic", "json_generic", "text_lines", "sqlite_table", "xlsx_sheet", "xml_generic", "html_text", "email_message", "docx_paragraphs", "pdf_pages")) {
+foreach ($name in @("csv_generic", "json_generic", "text_lines", "sqlite_table", "xlsx_sheet", "xml_generic", "html_text", "email_message", "docx_paragraphs", "pdf_pages", "image_files")) {
     if ($importers -notcontains $name) { Fail "the demonstration imported no file with the importer $name" }
 }
 $empty = @($datasets.datasets | Where-Object { $_.record_count -lt 1 })

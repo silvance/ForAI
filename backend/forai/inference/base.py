@@ -127,6 +127,10 @@ class InferenceProvider(ABC):
     # Whether the endpoint can be told to refuse an input that does not fit the model's
     # context instead of shortening it silently.
     refuses_oversized_input = False
+    # Whether a picture can be given to a model through this type of endpoint. Only where
+    # the endpoint says which of its models take pictures (``ModelInfo.capabilities``):
+    # a picture is never sent to a model that does not say so.
+    takes_pictures = False
 
     def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = ""):
         self.base_url = base_url.rstrip("/")
@@ -171,6 +175,13 @@ class InferenceProvider(ABC):
     def chat(self, model: str, messages: list[dict[str, str]], options: ChatOptions,
              response_schema: dict[str, Any] | None = None) -> ChatChunk:
         """Non-streaming chat; returns the whole reply as one chunk with stats."""
+
+    def chat_about_picture(self, model: str, messages: list[dict[str, str]], picture: bytes,
+                           options: ChatOptions) -> ChatChunk:
+        """Non-streaming chat whose last message carries one picture (the file's bytes).
+        The caller has checked that the model reports that it takes pictures."""
+        raise InferenceError("unsupported", "pictures cannot be given to a model through this type "
+                                            "of endpoint")
 
     @abstractmethod
     def embed(self, model: str, texts: list[str], *, truncate: bool = True) -> list[list[float]]:

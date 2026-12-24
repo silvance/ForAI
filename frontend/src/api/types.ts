@@ -15,6 +15,8 @@ export interface InferenceSettings {
   api_key?: string | null;
   chat_model: string;
   embedding_model: string;
+  /** The model that is given pictures; empty: none. */
+  vision_model: string;
   num_ctx: number;
   max_output_tokens: number;
   temperature: number;
@@ -49,6 +51,7 @@ export interface Status {
     base_url: string;
     chat_model: string;
     embedding_model: string;
+    vision_model?: string;
     ok: boolean;
     version: string;
     detail: string;
@@ -1349,4 +1352,62 @@ export interface NearInTimeResult {
   possible_outside: number;
   uncertain_listed: number;
   statement: string;
+}
+
+/** One time a model was asked about a picture. `text` is a model's and only set when usable. */
+export interface PictureDescription {
+  run_id: number;
+  status: string;
+  usable: boolean;
+  text: string;
+  model: string;
+  model_digest: string;
+  finished_at: string;
+  error: string;
+  unusable: string;
+  instruction_like: string[];
+  warnings: string[];
+  review: Review;
+}
+
+export interface PictureItem {
+  artifact_id: number;
+  ref: string;
+  dataset_id: number;
+  source_locator: string;
+  ts_utc: string | null;
+  ts_status: TsStatus;
+  file_name: string;
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  bytes: number | null;
+  sha256: string | null;
+  flagged: boolean;
+  /** Why the page does not show this picture / why it is not given to a model; empty: it is. */
+  not_shown: string;
+  not_given: string;
+  description: PictureDescription | null;
+}
+
+export interface PictureList {
+  items: PictureItem[];
+  next_after_id: number | null;
+  total: number;
+  with_description: number;
+  matching: number;
+  coverage_statement: string;
+}
+
+export interface PictureRecord {
+  artifact_id: number;
+  format: string;
+  width: number | null;
+  height: number | null;
+  bytes: number | null;
+  sha256: string;
+  frames: number;
+  not_shown: string;
+  not_given: string;
+  descriptions: PictureDescription[];
 }

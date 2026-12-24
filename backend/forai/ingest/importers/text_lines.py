@@ -33,7 +33,7 @@ def _marks(text: str, encoding: str) -> list[str]:
 
 class TextLinesImporter(Importer):
     name = "text_lines"
-    version = "1"
+    version = "2"
     label = "Plain text (lines or paragraphs)"
     extensions = (".txt", ".log", ".text")
 
@@ -65,16 +65,19 @@ class TextLinesImporter(Importer):
     def _pieces(text: io.TextIOWrapper) -> Iterator[tuple[int, int, str, bool]]:
         """Physical lines as (line number, part, characters, whether the line was cut here)."""
         number = part = 0
+        ahead = ""
         while True:
-            piece = text.readline(_RECORD_LIMIT)
+            # One character more than a record may hold: a line of exactly that many
+            # characters shows its end, and only a longer one is split.
+            piece = ahead + text.readline(_RECORD_LIMIT + 1 - len(ahead))
             if not piece:
                 return
             ended = piece.endswith("\n")
+            ahead = "" if ended or len(piece) <= _RECORD_LIMIT else piece[-1]
             if part == 0:
                 number += 1
             part += 1
-            yield number, part, piece[:-1] if ended else piece, part > 1 or (
-                not ended and len(piece) >= _RECORD_LIMIT)
+            yield number, part, piece[:-1] if ended or ahead else piece, part > 1 or bool(ahead)
             if ended:
                 part = 0
 

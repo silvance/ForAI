@@ -344,6 +344,45 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
             Separate from the chat model. Changing it requires re-building embeddings for each case.
           </span>
         </div>
+        <div className="field">
+          <label htmlFor="inf-vision-model">Model for pictures</label>
+          {models ? (
+            <select
+              id="inf-vision-model"
+              value={form.vision_model ?? ""}
+              disabled={form.provider !== "ollama"}
+              onChange={(e) => set("vision_model", e.target.value)}
+            >
+              <option value="">— not selected (pictures are not given to a model) —</option>
+              {form.vision_model && !known(form.vision_model) ? (
+                <option value={form.vision_model}>{form.vision_model} (not found on server)</option>
+              ) : null}
+              {chatOptions.map((model) => (
+                <option
+                  key={model.name}
+                  value={model.name}
+                  disabled={model.remote || model.selectable === false || !model.capabilities.includes("vision")}
+                >
+                  {modelLabel(model)}
+                  {model.capabilities.includes("vision") ? " · takes pictures" : ""}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="inf-vision-model"
+              type="text"
+              className="mono"
+              value={form.vision_model ?? ""}
+              disabled={form.provider !== "ollama"}
+              onChange={(e) => set("vision_model", e.target.value)}
+            />
+          )}
+          <span className="hint">
+            Only a model that the endpoint reports as taking pictures can be chosen, and only on an Ollama endpoint. A
+            picture is never sent to another model.
+          </span>
+        </div>
       </div>
 
       <h3>Generation</h3>

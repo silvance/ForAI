@@ -5,14 +5,32 @@ ever written to disk. One sheet is one dataset. A row is a record; the cells of 
 header row name the fields.
 
 What a cell holds is kept as the file stores it - a number as the digits written there,
-not as a program would display it. One thing is derived, because nothing could be
-searched or placed in time otherwise: a number that the workbook formats as a date is
-written as that date in the field, while the stored record keeps the number and names
-the format. The workbook does not say what time zone such a date is in.
+not as a program would display it. Two things are derived for the field, because nothing
+could be searched or placed in time otherwise, and the stored record keeps what was
+written in both cases:
+
+* a number that the workbook formats as a date is written as that date in the field,
+  while the stored record keeps the number and names the format. The time is rounded to
+  the millisecond but never onto the next day: the day is the stored number's own. The
+  workbook does not say what time zone such a date is in;
+* ``_x000D_`` and its like - how the format writes a character XML cannot hold - are that
+  character in the field and stay as written in the stored record. An escape that names
+  half of a two-part character (``_xD800_``) is no character on its own: it stays as
+  written in the field too, and the record says so.
+
+Rows are read in the order of the file. A row is numbered as the file numbers it; one
+whose number cannot be read is counted from the row before, and one numbered out of
+order is read where it stands - the record says so either way. Rows that stand before
+the header row are not read.
+
+Everything is limited while it is read: the cells of a row, the characters of a cell and
+of a row, the number and the characters of the shared strings (read only as far as a
+cell needs them). A preview reads only the beginning of the sheet and of the shared
+strings, and says so when that was not enough.
 
 Not read: formulas are not computed (the result the file stores is taken), and charts,
-comments, images, defined names, other sheets and anything in older ``.xls`` or
-encrypted workbooks.
+comments, images, defined names, phonetic guides (the reading written beside some East
+Asian text), other sheets and anything in older ``.xls`` or encrypted workbooks.
 """
 
 from __future__ import annotations
@@ -20,8 +38,8 @@ from __future__ import annotations
 import posixpath
 import re
 import zipfile
-import zlib
-from collections.abc import Iterator
+from bisect import bisect_right
+from collections.abc import Generator, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -30,6 +48,8 @@ from typing import Any, BinaryIO
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
 from forai.ingest.importers import _xml
+from forai.ingest.importers._ooxml import DAMAGED as _DAMAGED
+from forai.ingest.importers._ooxml import UNREADABLE as _UNREADABLE
 from forai.ingest.importers._xml import END, START, TEXT, UNRESOLVED
 from forai.ingest.registry import register
 from forai.util import RawNumber
@@ -38,19 +58,42 @@ _MAX_SHEET_BYTES = 8 * 2**30           # one worksheet part, uncompressed
 _MAX_SMALL_PART = 64 * 2**20           # workbook, relationships, styles
 _MAX_SHARED_BYTES = 1 * 2**30          # the shared strings part, uncompressed
 _MAX_SHARED_CHARS = 512 * 2**20        # characters of shared strings held in memory
-_MAX_COLUMN = 16_384                   # XFD, the last column a sheet can have
-_CELL_LIMIT = 32 * 1024 * 1024         # characters in one cell
+_MAX_SHARED_STRINGS = 8_000_000        # shared strings held in memory, however short each is
+_MAX_COLUMN = 16_384                   # XFD, the last column a sheet can have; so also the cells of a row
+_CELL_LIMIT = 32 * 1024 * 1024         # characters in one cell, or in one shared string
+_ROW_LIMIT = 64 * 1024 * 1024          # characters in the cells of one row
+_PREVIEW_BYTES = 8 * 2**20             # how far into the sheet, and into the shared strings, a preview reads
 _MAX_SHEETS = 5000
+_MAX_SHEET_NAME = 255                  # characters; the name is written into every record's locator
 _REFERENCE = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,8})$")
+# A whole number as this importer takes one from the file: ASCII digits, at most eight.
+# (str.isdigit() also accepts characters such as a superscript two, which int() refuses.)
+_COUNT = re.compile(r"[0-9]{1,8}")
 _NUMBER = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
 _ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+_NUMBERED = re.compile(r"(.*)_([1-9][0-9]{0,5})", re.DOTALL)       # a name that ends like a counted one
 _OFFICE_DOCUMENT = "/officeDocument"
-# What reading a damaged archive raises, part-way through as well as at the start.
-_DAMAGED = (zipfile.BadZipFile, EOFError, OSError, zlib.error)
 # Number formats every workbook has without declaring them, that show a date or a time.
 _BUILTIN_DATES = frozenset((*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)))
 _BUILTIN_TIMES = frozenset((*range(18, 23), *range(45, 48)))
 _QUOTED = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]|_.|\*.')
+
+
+class _Stopped(Exception):
+    """A preview has read as far as it reads; the text says into what."""
+
+
+class _Counted:
+    """A part being read, and how many of its bytes have been asked for so far."""
+
+    def __init__(self, stream: BinaryIO):
+        self._stream = stream
+        self.count = 0
+
+    def read(self, size: int) -> bytes:
+        data = self._stream.read(size)
+        self.count += len(data)
+        return data
 
 
 def _letters(column: int) -> str:
@@ -74,20 +117,93 @@ def _names(header: list[str]) -> dict[int, str]:
     literal = {cell for cell in header if cell.strip()}
     used: set[str] = set()
     names: dict[int, str] = {}
+    # Where the search for a free suffix ended last time, for a name as written and for one
+    # made from a letter: it goes on from there, so that no suffix is tried twice.
+    tried: dict[tuple[str, bool], int] = {}
     for index, cell in enumerate(header):
         base = cell if cell.strip() else f"column_{_letters(index + 1)}"
-        name, suffix = base, 1
+        suffix = tried.get((base, base == cell), 1)
+        name = base if suffix == 1 else f"{base}_{suffix}"
         while name in used or (name != cell and name in literal):
             suffix += 1
             name = f"{base}_{suffix}"
+        tried[base, base == cell] = suffix
         used.add(name)
         names[index + 1] = name
     return names
 
 
-def _unescape(text: str) -> str:
-    """``_x000D_`` is how the format writes a character XML cannot hold."""
-    return _ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text) if "_x" in text else text
+class _Columns:
+    """The field name of every column of a sheet: made once, the same for every row, and
+    found without searching, however many cells a row has."""
+
+    def __init__(self) -> None:
+        self.header: dict[int, str] = {}                # column -> name, from the header row
+        self.taken: frozenset[str] = frozenset()
+        self._unnamed: dict[int, str] = {}              # columns the header row does not name
+        self._numbered: dict[str, list[int]] | None = None
+        self._repeats: dict[int, tuple[str, list[int]]] = {}
+
+    def set_header(self, cells: list[str]) -> None:
+        self.header = _names(cells)
+        self.taken = frozenset(self.header.values())
+
+    def name(self, column: int) -> str:
+        found = self.header.get(column) or self._unnamed.get(column)
+        if found is None:
+            found = f"column_{_letters(column)}"
+            while found in self.taken:                  # only a header row written for it makes this long
+                found = "_" + found
+            self._unnamed[column] = found
+        return found
+
+    def repeated(self, column: int, nth: int) -> str:
+        """The name for the ``nth`` cell (the second or a later one) that a row has in one
+        column: the column's name and letters for the second, and with the count from the
+        third on (``Name_A``, ``Name_A_3``). Where the header row itself has names that
+        look like these, the count passes over them."""
+        entry = self._repeats.get(column)
+        if entry is None:
+            if self._numbered is None:
+                self._numbered = {}
+                for name in self.taken:
+                    match = _NUMBERED.fullmatch(name)
+                    if match:
+                        self._numbered.setdefault(match.group(1), []).append(int(match.group(2)))
+            base = f"{self.name(column)}_{_letters(column)}"
+            blocked = sorted(n for n in self._numbered.get(base, ()) if n > 2)
+            if base in self.taken:
+                blocked.insert(0, 2)
+            entry = self._repeats[column] = (base, blocked)
+        base, blocked = entry
+        # The smallest count from nth on that leaves nth - 1 free ones at or below it.
+        low, high = nth, nth + len(blocked)
+        while low < high:
+            middle = (low + high) // 2
+            if middle - bisect_right(blocked, middle) >= nth:
+                high = middle
+            else:
+                low = middle + 1
+        return base if low == 2 else f"{base}_{low}"
+
+
+def _unescape(text: str) -> tuple[str, bool]:
+    """``_x000D_`` is how the format writes a character XML cannot hold. Returns the text
+    with those characters, and whether an escape was left as written because it names
+    half of a two-part character, which text cannot hold on its own."""
+    if "_x" not in text:
+        return text, False
+    left = False
+
+    def character(match: re.Match[str]) -> str:
+        nonlocal left
+        code = int(match.group(1), 16)
+        if 0xD800 <= code <= 0xDFFF:
+            left = True
+            return match.group(0)
+        return chr(code)
+
+    return _ESCAPE.sub(character, text), left
 
 
 def _is_date_format(code: str) -> bool:
@@ -111,7 +227,11 @@ def _as_date(text: str, date1904: bool, with_time: bool) -> str | None:
     if not days.is_finite() or days < 0 or days >= 2_958_466:
         return None
     whole = int(days)
-    millis = int(((days - whole) * 86_400_000).to_integral_value(rounding="ROUND_HALF_EVEN"))
+    # Rounded, because a time typed as 08:31:00 is stored as a fraction a hair below it and
+    # cutting would show 08:30:59.999. But never onto the next day: within half a millisecond
+    # of midnight the last millisecond of the number's own day is written.
+    millis = min(int(((days - whole) * 86_400_000).to_integral_value(rounding="ROUND_HALF_EVEN")),
+                 86_399_999)
     if date1904:
         base = datetime(1904, 1, 1)
     else:
@@ -137,10 +257,11 @@ def _as_date(text: str, date1904: bool, with_time: bool) -> str | None:
 class _Workbook:
     """The parts of an open workbook that are needed to read one sheet."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, budget: int | None = None):
+        """``budget``: how many bytes of the shared strings may be read (a preview's limit)."""
         try:
             self.zip = zipfile.ZipFile(path)
-        except (zipfile.BadZipFile, OSError) as exc:
+        except _UNREADABLE as exc:
             with open(path, "rb") as fh:
                 magic = fh.read(8)
             if magic.startswith(b"\xd0\xcf\x11\xe0"):
@@ -151,16 +272,24 @@ class _Workbook:
             self.names = {info.filename: info for info in self.zip.infolist()}
             self.sheets: list[dict[str, Any]] = []
             self.date1904 = False
-            self.shared: list[str] | None = None
             self.date_styles: set[int] = set()
             self.time_styles: set[int] = set()
             self.style_formats: dict[int, str] = {}
+            self._budget = budget
+            self._strings: list[str] = []                       # as written, in the order of the part
+            self._unescaped: dict[int, tuple[str, bool]] = {}   # those that hold an escape
+            self._reading: Generator[str, None, None] | None = None
+            self._failed: Exception | None = None
             self._load()
+            if self._shared_part in self.names:
+                self._reading = self._shared()
         except BaseException:
             self.zip.close()
             raise
 
     def close(self) -> None:
+        if self._reading is not None:
+            self._reading.close()       # it holds the shared strings part open
         self.zip.close()
 
     def part(self, name: str, limit: int) -> BinaryIO:
@@ -174,7 +303,7 @@ class _Workbook:
                                f"bytes, more than the {limit:,} this importer reads")
         try:
             return self.zip.open(info)          # type: ignore[return-value]
-        except (*_DAMAGED, NotImplementedError, RuntimeError) as exc:
+        except _UNREADABLE as exc:
             raise ImportError_(f"part {name!r} of the workbook cannot be unpacked: {exc}") from exc
 
     def _events(self, name: str, limit: int) -> Iterator[_xml.Event]:
@@ -206,18 +335,35 @@ class _Workbook:
         workbook = next((target for kind, target in self._relations("").values()
                          if kind.endswith(_OFFICE_DOCUMENT)), "xl/workbook.xml")
         relations = self._relations(workbook)
+        listed: dict[str, int] = {}     # name -> the last number tried for a second sheet of that name
         for kind, name, attributes, _line in self._events(workbook, _MAX_SMALL_PART):
             if kind != START:
                 continue
             tag = _xml.local(name)
             if tag == "workbookPr":
                 self.date1904 = attributes.get("date1904", "0").lower() in ("1", "true")
-            elif tag == "sheet" and len(self.sheets) < _MAX_SHEETS:
+            elif tag == "sheet":
+                written = attributes.get("name", "")
+                if len(self.sheets) >= _MAX_SHEETS:
+                    raise ImportError_(f"the workbook names more than {_MAX_SHEETS:,} sheets; this "
+                                       "importer does not read it")
+                if len(written) > _MAX_SHEET_NAME:
+                    raise ImportError_(f"the workbook has a sheet whose name is longer than "
+                                       f"{_MAX_SHEET_NAME} characters; this importer does not read it")
                 rel = next((value for key, value in attributes.items() if _xml.local(key) == "id"
                             and " " in key), "")
                 kind_, target = relations.get(rel, ("", ""))
+                # A sheet is chosen by its name, so every sheet needs one of its own. Spreadsheet
+                # programs see to that; in a file where they did not, a name is made and said.
+                base = written or "(sheet without a name)"
+                shown, count = base, listed.get(base, 1)
+                while shown in listed:
+                    count += 1
+                    shown = f"{base} ({count})"
+                listed[base] = count
+                listed.setdefault(shown, 1)
                 self.sheets.append({
-                    "name": attributes.get("name", ""), "part": target,
+                    "name": shown, "written": written, "part": target,
                     "hidden": attributes.get("state", "visible") != "visible",
                     "worksheet": kind_.endswith("/worksheet") and target in self.names})
         self._shared_part = next((t for k, t in relations.values() if k.endswith("/sharedStrings")), "")
@@ -251,37 +397,73 @@ class _Workbook:
                     self.style_formats[index] = code or f"built-in date format {number_format}"
                 index += 1
 
-    def shared_strings(self) -> list[str]:
-        if self.shared is not None:
-            return self.shared
-        strings: list[str] = []
-        if self._shared_part in self.names:
-            total = 0
-            parts: list[str] = []
-            phonetic = 0
-            in_text = False
-            for kind, name, _attributes, _line in self._events(self._shared_part, _MAX_SHARED_BYTES):
-                if kind in (TEXT, UNRESOLVED):
-                    if in_text and not phonetic:
-                        parts.append(name)
-                    continue
-                tag = _xml.local(name)
-                if tag == "rPh":
-                    phonetic += 1 if kind == START else -1
-                elif tag == "t":
-                    in_text = kind == START
-                elif tag == "si" and kind == START:
-                    parts = []
-                elif tag == "si" and kind == END:
-                    text = _unescape("".join(parts))
-                    total += len(text)
-                    if total > _MAX_SHARED_CHARS:
-                        raise ImportError_("the workbook's shared strings are longer than "
-                                           f"{_MAX_SHARED_CHARS:,} characters in all; this "
-                                           "importer does not read it")
-                    strings.append(text)
-        self.shared = strings
-        return strings
+    def _shared(self) -> Generator[str, None, None]:
+        """The shared strings as written, one after the other, limited while they are read."""
+        total = length = count = 0
+        parts: list[str] = []
+        phonetic = 0
+        in_text = False
+        with self.part(self._shared_part, _MAX_SHARED_BYTES) as stream:
+            source = _Counted(stream)
+            try:
+                for kind, name, _attributes, _line in _xml.events(
+                        source, namespaces=True, doctype=False, what=f"part {self._shared_part!r}"):
+                    if self._budget is not None and source.count > self._budget:
+                        raise _Stopped("the workbook's shared strings")
+                    if kind in (TEXT, UNRESOLVED):
+                        if in_text and not phonetic:
+                            parts.append(name)
+                            length += len(name)
+                            total += len(name)
+                            if length > _CELL_LIMIT:
+                                raise ImportError_("a shared string of the workbook is longer than "
+                                                   f"{_CELL_LIMIT:,} characters; this importer does "
+                                                   "not read it")
+                            if total > _MAX_SHARED_CHARS:
+                                raise ImportError_("the workbook's shared strings are longer than "
+                                                   f"{_MAX_SHARED_CHARS:,} characters in all; this "
+                                                   "importer does not read it")
+                        continue
+                    tag = _xml.local(name)
+                    if tag == "rPh":
+                        phonetic += 1 if kind == START else -1
+                    elif tag == "t":
+                        in_text = kind == START
+                    elif tag == "si" and kind == START:
+                        parts, length = [], 0
+                    elif tag == "si" and kind == END:
+                        count += 1
+                        if count > _MAX_SHARED_STRINGS:
+                            raise ImportError_("the workbook has more than "
+                                               f"{_MAX_SHARED_STRINGS:,} shared strings; this "
+                                               "importer does not read it")
+                        yield "".join(parts)
+            except _DAMAGED as exc:
+                raise ImportError_(f"part {self._shared_part!r} of the workbook is damaged: "
+                                   f"{exc}") from exc
+
+    def shared_string(self, index: int) -> tuple[str, str, bool] | None:
+        """A shared string: as written, as text, and whether an escape in it was left as
+        written. None when the workbook has no string of that number. The part is read
+        only as far as the string asked for."""
+        if self._failed is not None:
+            raise self._failed
+        while len(self._strings) <= index and self._reading is not None:
+            try:
+                written = next(self._reading)
+            except StopIteration:
+                self._reading = None
+                break
+            except (ImportError_, _Stopped) as exc:
+                self._failed = exc      # the part cannot be read further, now or when asked again
+                raise
+            if "_x" in written:
+                self._unescaped[len(self._strings)] = _unescape(written)
+            self._strings.append(written)
+        if index >= len(self._strings):
+            return None
+        written = self._strings[index]
+        return (written, *self._unescaped.get(index, (written, False)))
 
 
 class _Cell:
@@ -295,9 +477,12 @@ class _Cell:
         self.unresolved = False
 
 
+_Value = tuple[str, Any, list[str]]     # field text, stored value, warnings
+
+
 class XlsxSheetImporter(Importer):
     name = "xlsx_sheet"
-    version = "1"
+    version = "2"
     label = "Excel workbook (.xlsx, one sheet)"
     extensions = (".xlsx", ".xlsm")
     part_options = ("sheet",)
@@ -308,7 +493,7 @@ class XlsxSheetImporter(Importer):
         try:
             with zipfile.ZipFile(path) as archive:
                 names = set(archive.namelist())
-        except (zipfile.BadZipFile, OSError):
+        except _UNREADABLE:
             return None
         if "[Content_Types].xml" not in names or not any(n.startswith("xl/") for n in names):
             return None
@@ -338,33 +523,65 @@ class XlsxSheetImporter(Importer):
 
     # ---- reading ------------------------------------------------------------------------
 
-    def _rows(self, book: _Workbook, part: str,
-              progress: ProgressFn | None, size: int) -> Iterator[tuple[int, list[_Cell]]]:
-        """Rows of a worksheet part as (row number, cells in the order of the file)."""
+    def _rows(self, book: _Workbook, part: str, progress: ProgressFn | None, size: int,
+              budget: int | None) -> Iterator[tuple[int, list[_Cell], list[str]]]:
+        """Rows of a worksheet part as (row number, cells in the order of the file, what
+        is to be said about the row's number)."""
         info = book.names[part]
         row_number = column = 0
         cells: list[_Cell] = []
+        said: list[str] = []
         cell: _Cell | None = None
         target: list[str] | None = None
         phonetic = 0
         count = 0
+        in_row = in_cell = in_cells = 0     # cells begun since the row began; characters held
         with book.part(part, _MAX_SHEET_BYTES) as stream:
+            source = _Counted(stream)
             try:
-                for kind, name, attributes, _line in _xml.events(stream, namespaces=True, doctype=False,
+                for kind, name, attributes, _line in _xml.events(source, namespaces=True, doctype=False,
                                                                   what=f"sheet part {part!r}"):
+                    if budget is not None and source.count > budget:
+                        raise _Stopped("the sheet")
                     if kind in (TEXT, UNRESOLVED):
                         if target is not None and not phonetic:
                             target.append(name)
                             if cell is not None and kind == UNRESOLVED:
                                 cell.unresolved = True
+                            # Looked at while the text arrives: a cell that never ends is not
+                            # held until the end of the part.
+                            in_cell += len(name)
+                            in_cells += len(name)
+                            if in_cell > _CELL_LIMIT:
+                                raise ImportError_(f"a cell in row {row_number} is longer than "
+                                                   f"{_CELL_LIMIT:,} characters")
+                            if in_cells > _ROW_LIMIT:
+                                raise _row_too_long(row_number)
                         continue
                     tag = _xml.local(name)
                     if kind == START:
                         if tag == "row":
-                            given = attributes.get("r", "")
-                            row_number = int(given) if given.isdigit() and len(given) < 9 else row_number + 1
+                            given = attributes.get("r")
+                            said = []
+                            if given is not None and _COUNT.fullmatch(given) and int(given) > 0:
+                                if int(given) <= row_number:
+                                    said.append(f"this row is numbered {int(given)} and stands after row "
+                                                f"{row_number} in the file; rows are read in the order "
+                                                "of the file")
+                                row_number = int(given)
+                            else:
+                                row_number += 1
+                                if given is not None:
+                                    said.append("a row without a readable number: it is counted from "
+                                                "the row before")
                             cells, column = [], 0
+                            in_row = in_cells = 0
                         elif tag == "c":
+                            in_row += 1
+                            if in_row > _MAX_COLUMN:
+                                raise ImportError_(f"row {row_number} has more than {_MAX_COLUMN:,} cells, "
+                                                   "more than a sheet has columns; the file is not a "
+                                                   "worksheet this importer can read")
                             match = _REFERENCE.match(attributes.get("r", ""))
                             known = bool(match) and 0 < _column(match.group(1)) <= _MAX_COLUMN
                             column = _column(match.group(1)) if known and match else column + 1
@@ -374,7 +591,8 @@ class XlsxSheetImporter(Importer):
                                                    "this importer can read")
                             style = attributes.get("s", "")
                             cell = _Cell(column, attributes.get("t", "n"),
-                                         int(style) if style.isdigit() and len(style) < 9 else None, known)
+                                         int(style) if _COUNT.fullmatch(style) else None, known)
+                            in_cell = 0
                         elif cell is not None and tag == "v":
                             target = cell.value
                         elif cell is not None and tag == "f":
@@ -385,9 +603,6 @@ class XlsxSheetImporter(Importer):
                             phonetic += 1
                     else:
                         if tag in ("v", "f", "t"):
-                            if target is not None and sum(map(len, target)) > _CELL_LIMIT:
-                                raise ImportError_(f"a cell in row {row_number} is longer than "
-                                                   f"{_CELL_LIMIT:,} characters")
                             target = None
                         elif tag == "rPh":
                             phonetic -= 1
@@ -395,41 +610,46 @@ class XlsxSheetImporter(Importer):
                             cells.append(cell)
                             cell = None
                         elif tag == "row":
-                            yield row_number, cells
+                            yield row_number, cells, said
                             cells = []
                             count += 1
                             if progress and count % 1000 == 0 and info.file_size:
-                                progress(min(size, size * stream.tell() // info.file_size))
+                                progress(min(size, size * source.count // info.file_size))
             except _DAMAGED as exc:
                 raise ImportError_(f"sheet part {part!r} of the workbook is damaged: {exc}; the rows "
                                    "read before this point are kept") from exc
 
-    def _value(self, book: _Workbook, cell: _Cell) -> tuple[str, Any, list[str]] | None:
+    def _value(self, book: _Workbook, cell: _Cell) -> _Value | None:
         """(field text, stored value, warnings) of a cell, or None when it holds nothing."""
         warnings: list[str] = []
         raw = "".join(cell.value)
         kind = cell.kind
         text: str
         stored: Any
+        left = False                    # an escape that is no character was left as written
         if kind == "inlineStr" or (cell.text and not cell.value):
-            text = stored = _unescape("".join(cell.text))
+            stored = "".join(cell.text)
+            text, left = _unescape(stored)
             if text == "" and cell.formula is None:
                 return None
         elif raw == "" and cell.formula is None:
             return None
         elif kind == "s":
-            strings = book.shared_strings()
-            if raw.isdigit() and len(raw) < 10 and int(raw) < len(strings):
-                text = stored = strings[int(raw)]
+            found = book.shared_string(int(raw)) if _COUNT.fullmatch(raw) else None
+            if found is not None:
+                stored, text, left = found
             else:
                 text, stored = "", {"shared_string": raw}
-                warnings.append(f"refers to shared string {raw!r}, which the workbook does not have")
+                warnings.append(f"refers to shared string {raw[:20]!r}, which the workbook does not have")
         elif kind == "b":
             text, stored = ("TRUE", True) if raw == "1" else ("FALSE", False) if raw == "0" else (raw, raw)
         elif kind == "e":
             text, stored = raw, {"error": raw}
-        elif kind in ("str", "d"):
-            text = stored = _unescape(raw) if kind == "str" else raw
+        elif kind == "str":
+            stored = raw
+            text, left = _unescape(raw)
+        elif kind == "d":
+            text = stored = raw
         else:
             text = raw
             stored = RawNumber(raw) if _NUMBER.match(raw) else raw
@@ -447,6 +667,9 @@ class XlsxSheetImporter(Importer):
                         warnings.append("a date before 1 March 1900: spreadsheet programs differ by "
                                         "one day on these; it is written as the file format defines it")
                 stored = {"number": stored, "number_format": book.style_formats[cell.style]}
+        if left:
+            warnings.append("an escape that names half of a two-part character (such as _xD800_) is "
+                            "no character on its own; it is kept as written")
         if cell.formula is not None:
             stored = {"formula": "".join(cell.formula), "value": stored if raw or cell.text else None}
             if not raw and not cell.text:
@@ -456,88 +679,115 @@ class XlsxSheetImporter(Importer):
             warnings.append("an entity reference could not be resolved and is kept as written")
         return text, stored, warnings
 
-    def _read(self, book: _Workbook, opts: dict[str, Any], names: dict[int, str],
-              progress: ProgressFn | None, size: int) -> Iterator[RawRecord]:
-        """Records of the chosen sheet. Fills ``names`` (column -> field name) and, when the
-        header row was not given, ``opts["header_row"]`` with the one found."""
+    def _read(self, book: _Workbook, opts: dict[str, Any], columns: _Columns,
+              progress: ProgressFn | None, size: int, budget: int | None = None,
+              about_header: list[str] | None = None) -> Iterator[RawRecord]:
+        """Records of the chosen sheet. Fills ``columns`` from the header row and, when the
+        header row was not given, ``opts["header_row"]`` with the one found. What there is
+        to say about the header row, which is no record, is added to ``about_header``."""
         sheet = next(s for s in book.sheets if s["name"] == opts["sheet"] and s["worksheet"])
-        first = (opts["header_row"] or 0) + 1       # rows above this one are not read
+        first = (opts["header_row"] or 0) + 1
+        # Rows are passed over until one numbered `first` or higher is met, and none after
+        # that: a row that stands further on in the file is read whatever number it has.
+        begun = False
         headed = not opts["has_header"]
-        for number, cells in self._rows(book, sheet["part"], progress, size):
-            if number < first:
+        for number, cells, said in self._rows(book, sheet["part"], progress, size, budget):
+            if not begun and number < first:
                 continue
+            begun = True
             values = [(cell, value) for cell in cells
                       if (value := self._value(book, cell)) is not None]
             if not values:
                 continue                            # a row with nothing in it
+            if sum(len(value[0]) for _cell, value in values) > _ROW_LIMIT:
+                raise _row_too_long(number)         # also when the text is that of shared strings
             if not headed:
                 headed = True
                 if opts["header_row"] is None:
                     opts["header_row"] = number - 1
                 if number == opts["header_row"] + 1:
                     dense = [""] * max(cell.column for cell, _ in values)
-                    for cell, value in values:
-                        dense[cell.column - 1] = value[0]
-                    names.update(_names(dense))
+                    about = dict.fromkeys(said)
+                    named: set[int] = set()
+                    for cell, (text, _stored, warnings) in values:
+                        about.update(dict.fromkeys(warnings))
+                        if cell.column in named:
+                            # No record holds this cell, so what it says is said here.
+                            about.setdefault(f"more than one cell in column {_letters(cell.column)}: the "
+                                             f"first names the field; another holds {text[:100]!r}")
+                            continue
+                        named.add(cell.column)
+                        dense[cell.column - 1] = text
+                    columns.set_header(dense)
+                    if about_header is not None:
+                        about_header.extend(about)
                     continue
                 # The row the examiner named as the header holds nothing: no names.
-            yield self._record(opts["sheet"], number, values, names)
+            yield self._record(opts["sheet"], number, values, columns, said)
         if opts["header_row"] is None:
             opts["header_row"] = 0
 
     @staticmethod
-    def _record(sheet: str, number: int, values: list[tuple[_Cell, tuple[str, Any, list[str]]]],
-                names: dict[int, str]) -> RawRecord:
+    def _record(sheet: str, number: int, values: list[tuple[_Cell, _Value]], columns: _Columns,
+                said: list[str]) -> RawRecord:
         fields: dict[str, str] = {}
         original: dict[str, Any] = {}
-        warnings: list[str] = []
-        taken = set(names.values())
-
-        def warn(text: str) -> None:
-            if text not in warnings:
-                warnings.append(text)
-
+        warnings = dict.fromkeys(said)              # each once, in the order they arise
+        met: dict[int, int] = {}                    # column -> cells of this row in it so far
+        made = 0
         for cell, (text, stored, cell_warnings) in values:
-            letters = _letters(cell.column)
-            key = names.get(cell.column)
-            if key is None:                         # a column the header row does not name
-                key = f"column_{letters}"
-                while key in fields or key in taken:
-                    key = "_" + key
-            elif key in fields:                     # a second cell in the same column
-                warn(f"more than one cell in column {letters} of this row")
-                key = f"{key}_{letters}"
-                while key in fields or key in taken:
-                    key = "_" + key
+            nth = met[cell.column] = met.get(cell.column, 0) + 1
+            if nth == 1:
+                key = columns.name(cell.column)
+            else:
+                warnings.setdefault(f"more than one cell in column {_letters(cell.column)} of this row")
+                key = columns.repeated(cell.column, nth)
+                made += len(key)                    # a name written anew for this cell
+                if made > _ROW_LIMIT:
+                    raise _row_too_long(number)
             fields[key], original[key] = text, stored
-            for warning in cell_warnings:
-                warn(warning)
+            warnings.update(dict.fromkeys(cell_warnings))
             if not cell.known:
-                warn("a cell without a readable reference: its column is counted from the one before")
+                warnings.setdefault("a cell without a readable reference: its column is counted from "
+                                    "the one before")
         if any("\x00" in text for text in fields.values()):
-            warn("contains NUL characters")
+            warnings.setdefault("contains NUL characters")
         return RawRecord(locator=f"sheet:{sheet};row:{number}", fields=fields, original=original,
-                         warnings=warnings)
+                         warnings=list(warnings))
 
     def preview(self, path: Path, options: dict[str, Any], limit: int = 25) -> Preview:
-        book = _Workbook(path)
+        book = _Workbook(path, budget=_PREVIEW_BYTES)
         try:
             opts = self._options(book, options)
-            names: dict[int, str] = {}
+            columns = _Columns()
             records: list[RawRecord] = []
-            with closing(self._read(book, opts, names, None, 0)) as reading:
-                for item in reading:
-                    records.append(item)
-                    if len(records) >= limit:
-                        break
-            if opts["header_row"] is None:
+            about_header: list[str] = []
+            stopped = ""
+            try:
+                with closing(self._read(book, opts, columns, None, 0, _PREVIEW_BYTES,
+                                        about_header)) as reading:
+                    for item in reading:
+                        records.append(item)
+                        if len(records) >= limit:
+                            break
+            except _Stopped as stop:
+                stopped = str(stop)
+            # Stopped before a header row was found: which row it is stays open, and an import
+            # finds it the way a preview that read on would have.
+            unfound = bool(stopped) and opts["has_header"] and opts["header_row"] is None
+            if opts["header_row"] is None and not unfound:
                 opts["header_row"] = 0
-            fields = [names[column] for column in sorted(names)]
+            fields = dict.fromkeys(columns.header[column] for column in sorted(columns.header))
             for item in records:
-                fields.extend(key for key in item.fields if key not in fields)
+                fields.update(dict.fromkeys(item.fields))
             sheets = [s["name"] for s in book.sheets if s["worksheet"]]
             notes = [f"Rows of sheet {opts['sheet']!r}. The workbook has {len(sheets)} worksheet(s); "
                      "each is imported as a dataset of its own."]
+            renamed = [s for s in book.sheets if s["name"] != s["written"]]
+            if renamed:
+                notes.append("Sheets of this workbook share a name or have none. To tell them apart "
+                             "they are listed here under a name of their own: " + ", ".join(
+                                 f"{s['name']!r} (written {s['written']!r})" for s in renamed[:20]) + ".")
             hidden = [s["name"] for s in book.sheets if s["hidden"] and s["worksheet"]]
             if hidden:
                 notes.append("Hidden in the workbook, and read like any other: " + ", ".join(
@@ -550,11 +800,22 @@ class XlsxSheetImporter(Importer):
                          "A number the workbook formats as a date is written as that date; the "
                          "stored record keeps the number. The workbook does not say what time zone "
                          "a date is in.")
+            notes.append("Not read: charts, comments, images, defined names and phonetic guides. "
+                         "Formulas are not computed; the result the file stores is taken.")
             if book.date_styles and book.date1904:
                 notes.append("This workbook counts dates from 1904.")
-            if not records:
+            if about_header:
+                notes.append("About the header row, which is no record: " + "; ".join(about_header[:20])
+                             + (f"; and {len(about_header) - 20} more." if len(about_header) > 20 else "."))
+            if stopped:
+                notes.append(f"The preview read the first {_PREVIEW_BYTES:,} bytes of {stopped} and "
+                             "stopped there" + (
+                                 ", before it had a header row. An import reads on, and takes the "
+                                 "first row with a value as the header row."
+                                 if unfound else "; rows further on are read by an import."))
+            elif not records:
                 notes.append("No row with a value was found below the header row.")
-            return Preview(fields=fields, records=records, options=opts, notes=notes,
+            return Preview(fields=list(fields), records=records, options=opts, notes=notes,
                            choices={"sheet": sheets})
         finally:
             book.close()
@@ -564,11 +825,16 @@ class XlsxSheetImporter(Importer):
         size = path.stat().st_size
         book = _Workbook(path)
         try:
-            yield from self._read(book, self._options(book, options), {}, progress, size)
+            yield from self._read(book, self._options(book, options), _Columns(), progress, size)
         finally:
             book.close()
         if progress:
             progress(size)
+
+
+def _row_too_long(number: int) -> ImportError_:
+    return ImportError_(f"row {number} holds more than {_ROW_LIMIT:,} characters; it is not read as "
+                        "one record")
 
 
 register(XlsxSheetImporter())

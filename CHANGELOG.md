@@ -12,6 +12,36 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
 
 #### Added
 
+* **Pictures.**
+  * `image_files` (standard library) - a picture file or a ZIP archive of pictures: PNG,
+    JPEG, GIF, BMP, WebP, TIFF. One record per picture with what the file says about
+    itself: format, size, SHA-256, Exif (camera, software, clock values with fraction
+    and offset where stated, position and altitude, orientation, the size and hash of a
+    smaller copy inside it), comments and text values, frames, and the number of bytes
+    after the picture's end. The picture is not decoded and no imaging library was
+    added (`docs/DECISIONS.md` D-32). An archive's last record lists what in it was not
+    read.
+  * A **Pictures** page (`g` `u`) and a Picture section in the record view. A picture
+    is shown only when asked for: read again from the stored source, compared with the
+    record's SHA-256, served under a fixed content type with a content policy of its
+    own. TIFF and pictures over the limits are not shown; the page says why.
+  * **Descriptions by a local vision model** (D-33): a third model setting, "Model for
+    pictures", which takes only a model the Ollama server reports as taking pictures.
+    One picture per request, with a fixed question and nothing of the case; each
+    request is a recorded AI run of kind `image_description` naming the picture by its
+    SHA-256, reviewed like any run. A job describes the pictures of a dataset or of
+    the case that have no description. A description is marked as a model's, is not
+    in the search index, and is never given to a model.
+  * The provider interface says whether a provider takes pictures; the Ollama provider
+    does (`images` on the chat message), the OpenAI-compatible one does not.
+  * `scripts/smoke_ollama.py --vision-model NAME`: whether the server reports the model
+    as taking pictures, and whether its descriptions of a red and of a blue picture
+    name the colours.
+  * Synthetic data and the demonstration: `pictures.zip` (ten members) and
+    `screenshot.png`, every picture written byte by byte by the generator. Fixtures
+    written by Pillow 13 for the importer.
+  * No schema change.
+
 * **Documents: DOCX and PDF.**
   * `docx_paragraphs` (standard library) - a paragraph or a table row per record;
     text of tracked deletions in `deleted` and not in `text`, insertions in both `text`
@@ -93,6 +123,73 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
   * A new **Reports** page (`g p`): compose with a preview, the stored reports, the
     files of each. The demonstration stores one report.
   * PDF is made by printing the HTML file (decision D-28, question Q-16).
+
+#### Fixed after an independent review of the importers
+
+A reviewer was given the six importers of package 3 with their tests and ran what it
+claimed: 31 findings, each reproduced before it was fixed. Every fix has a test that
+fails without it.
+
+* **A small file could claim gigabytes.** SQLite limits a value and not a row: an 8 KB
+  database with computed columns gave one row of 1.2 GB. A row is now limited (128 MiB),
+  by asking for the sizes of its stored values before reading it. In a workbook a cell
+  was only measured at its end and a row's cells not at all (a 215 KB file took 2.2
+  GB): both are limited while they are read. An XML record was measured after it was put
+  together; it is measured while.
+* **Reading time grew with the square or the cube of the input** for a row of repeated
+  cells in a workbook, repeated field names in XML and HTML, a page of line breaks, a
+  header value of many encoded words, and long namespace names. All are linear now;
+  the HTML reader counts everything it keeps against a limit as it arrives.
+* **SQLite sorted a table without row identifiers**, which put text of the evidence into
+  a temporary file on disk. Tables are read in stored order only; SQLite's plan is
+  checked before a row is read and temporary storage is memory. Row numbers of such
+  tables therefore change (`sqlite_table` version 2).
+* **A virtual table could be entered in a database's schema as an ordinary one** and was
+  opened. A table is offered only if its stored definition reads as a table's of that
+  name.
+* **A character set named by a file reached Python's codec lookup.** On Windows `mbcs`
+  and `oem` mean the machine's code page, so the same file would have read differently
+  per machine; other names are not character sets at all. Names are matched against
+  Python's own table, machine code pages are refused in XML and not followed in HTML
+  and e-mail, and a record says when a declared name was not followed.
+* **An XML document type could give attributes default values** that the parser then
+  reported on every element as if the file held them. Such a declaration is refused.
+* **Rows before a damaged place were lost** in SQLite (Python's cursor drops the rows it
+  holds when the next step fails), XML and the workbook reader, although the documents
+  said they were kept. They are kept.
+* **One message over a limit ended a mailbox.** It is now a record of the beginning of
+  its text with the reason, and the messages after it are read.
+* **Half of a two-part character** (a lone surrogate, which a JSON escape, an XLSX
+  `_xD800_` or a character set can produce) could not be stored and ended an import.
+  Importers no longer produce one, and the pipeline replaces any that still arrives,
+  with a warning; the stored original keeps what was read.
+* **An error an importer was not written for** (a `KeyError`, a `RecursionError`) lost
+  the records read before it and showed as a server error in the preview. The pipeline
+  now keeps what was read, marks the dataset failed and says so in a sentence; a
+  preview answers 422.
+* A database left in the middle of a change (a rollback journal beside it) was read as
+  if whole; the preview now says that only the one file is read and names a journal or
+  write-ahead log beside it.
+* Workbook rows with missing, impossible or unordered numbers were renumbered or dropped
+  silently; they are read where they stand, with a warning. Sheets with the same name
+  or none get names of their own. The first row of an HTML table that is its only row
+  was in no record. Text around the parts of a multipart message (`preamble`,
+  `epilogue`) was in no field. An infinite number in SQLite was stored as the word.
+* The HTML parser of the standard library reads some malformed comments differently
+  from one Python version to the next: the versions of `html_text` and `email_message`
+  now name the Python, and records after such a comment carry a warning. The version
+  of `sqlite_table` names the SQLite library.
+* Importer versions: `text_lines` 2, `sqlite_table` 2+sqlite-*n*, `xlsx_sheet` 2,
+  `xml_generic` 2, `html_text` and `email_message` 2+python-*n*.
+* Tests that accepted either of two outcomes now state the one; every limit named at the
+  top of an importer has a test that reaches it (in a scratch copy 77 protections of
+  the SQLite, XML and workbook readers were removed one at a time: every removal failed
+  a test, except one or two - depending on the SQLite library - that change nothing).
+
+Not fixed, and listed in `docs/KNOWN_LIMITATIONS.md`: a message over 64 MiB still ends a
+mailbox; a legitimate SQLite row near the limit costs two and a half times its size; a
+workbook's small parts may each be 64 MiB and slow to read; HTML dense in markup reads
+at about half a megabyte a second.
 
 #### Changed
 

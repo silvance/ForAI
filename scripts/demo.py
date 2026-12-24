@@ -30,7 +30,8 @@ from forai.config import load_config  # noqa: E402
 from forai.main import create_app  # noqa: E402
 
 EVIDENCE = {"messages.csv": "SYN-EV-01", "calls.jsonl": "SYN-EV-01", "locations.tsv": "SYN-EV-01",
-            "contacts.csv": "SYN-EV-01", "browser_history.json": "SYN-EV-02",
+            "contacts.csv": "SYN-EV-01", "pictures.zip": "SYN-EV-01", "screenshot.png": "SYN-EV-01",
+            "browser_history.json": "SYN-EV-02",
             "file_listing.csv": "SYN-EV-02", "calls.xlsx": "SYN-EV-02", "mail.mbox": "SYN-EV-02",
             "statement.docx": "SYN-EV-02", "delivery_note.pdf": "SYN-EV-02",
             "app.sqlite": "SYN-EV-03", "backup.xml": "SYN-EV-03"}
@@ -72,6 +73,12 @@ FILES = {
     "delivery_note.pdf": {"artifact_type": "document page", "timestamp_field": "ModDate",
                           "extra_timestamp_fields": ["CreationDate"], "actor_field": "Author",
                           "title_field": "Title"},
+    # A camera's clock carries a zone only where the file states one (IMG_0001 does).
+    "pictures.zip": {"artifact_type": "picture", "timestamp_field": "DateTimeOriginal",
+                     "extra_timestamp_fields": ["DateTime", "GPSTime", "png_modified"],
+                     "title_field": "file_name"},
+    "screenshot.png": {"artifact_type": "picture", "timestamp_field": "png_modified",
+                       "title_field": "file_name"},
 }
 
 
@@ -85,7 +92,7 @@ def seed(base: str, fake_url: str, data: Path) -> None:
                                                  "organization": "Synthetic Lab"}))
         ok(c.put("/api/settings/inference", json={
             "provider": "ollama", "base_url": fake_url, "chat_model": "fake-chat:latest",
-            "embedding_model": "fake-embed:latest"}))
+            "embedding_model": "fake-embed:latest", "vision_model": "fake-vision:latest"}))
         if ok(c.get("/api/cases"))["cases"]:
             return
         case = ok(c.post("/api/cases", json={
@@ -144,6 +151,10 @@ def seed(base: str, fake_url: str, data: Path) -> None:
         scripts = [s["script"] for s in ok(c.post(f"/api/cases/{case}/translation/overview",
                                                   json={}))["detection"]["scripts"] if s["script"] != "Latin"]
         ok(c.post(f"/api/cases/{case}/translation/translate", json={**chat, "scripts": scripts}))
+        wait(c, case)
+        # Three pictures "described" by the fake model, which sees nothing: its text says so.
+        ok(c.post(f"/api/cases/{case}/pictures/describe",
+                  json={"dataset_id": datasets["pictures.zip"], "max_pictures": 3}))
         wait(c, case)
         spanish = ok(c.post(f"/api/cases/{case}/search", json={
             "query": "Córdoba", "scope": {"dataset_ids": [chat["dataset_id"]]}}))["hits"]

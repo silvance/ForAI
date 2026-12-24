@@ -83,12 +83,16 @@ backend/forai/
                             values near a record's in time (computed on request, never stored)
   reports/                  a report as a stored record (records.py), its assembling from
                             the case (build.py), its files and the page's layout (render.py)
+  pictures/                 the picture behind a picture record, read again from the stored
+                            source and compared with the record's hash (service.py); what a
+                            model wrote about one, as recorded runs, and the job (describe.py)
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic, text_lines, sqlite_table, xlsx_sheet,
                             xml_generic (+ _xml.py: the parser limits), html_text, email_message,
                             docx_paragraphs (+ _ooxml.py: the archive), pdf_pages (+ _pdf_child.py:
-                            the parser, run as a separate process)
+                            the parser, run as a separate process), image_files (+ _image.py:
+                            the picture formats, read block by block and never decoded)
   search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store
   inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
   rag/                      prompt templates, injection guard, citation validation, run records;
@@ -227,11 +231,32 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   the file's schema, quoted, never from the request. `mailbox.mbox` opens its file for
   writing: do not use it. An importer of one part of a file names the choosing options in
   `part_options`.
+* An importer measures while it reads (a value, a record and the number of its values,
+  each against a limit, as the data arrives), stays linear in its input (a test reads n
+  and 4n of the worst case), lets nothing but `ImportError_` out, yields what it read
+  before it raises, and gives no name from a file (character set, collation) to a
+  lookup that depends on the machine. `docs/IMPORTER_DEVELOPMENT.md` lists what a
+  review found in six importers that had tests; read it before writing a seventh.
+  Where a library does the reading and its versions differ (`sqlite3`, `html.parser`,
+  `pypdf`), the importer's `version` names the library's.
 * The one importer with a third-party parser is `pdf_pages` (`docs/DECISIONS.md` D-30).
   The parser stays in `_pdf_child.py`, which is run as a separate process, imports
   nothing of `forai`, and is never imported by it; whatever it writes back is checked
   value by value. Do not call `pypdf` from the server process, and do not add a second
   such parser without the same separation.
+* A picture is never decoded by this software: the importer reads what a file says about
+  itself, block by block. Whatever does decode one - the browser, the model server - gets
+  it only through `pictures/service.py::load`, which checks the record's SHA-256, the
+  format and the limits on bytes and on declared width times height; the page shows one
+  only when the examiner asks.
+* A picture goes only to a model that reports `vision` (`pictures/describe.py::
+  vision_context`, looked up before every request) and only through a provider with
+  `takes_pictures`. A real server ended when one reached a model without vision. The
+  request holds the picture and the fixed words of `describe.QUESTION` - nothing of the
+  case; a change to that text needs a new `describe.VERSION`, and a real vision model to
+  try it with (a longer text came back as invented words in a real model's descriptions). A description is an
+  `ai_runs` row of kind `image_description` and nothing else: it is not put into the
+  search index, and it is never given to a model.
 * Namespace names of file formats are identifiers, but they look like addresses:
   `tests/test_offline_guarantees.py` allows only the Office Open XML ones. Match other
   namespaces by how their names end (`docx_paragraphs.py`), do not widen the test.

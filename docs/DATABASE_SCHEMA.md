@@ -98,6 +98,13 @@ summary of a conversation has no table: it is an `ai_runs` row of kind
 `conversation_summary` whose retrieval record names the dataset, the basis and the
 thread key.
 
+A model's description of a picture has no table either (and needed no migration): it is
+an `ai_runs` row of kind `image_description` with one `ai_run_sources` row for the
+picture's record. `messages_json` holds the fixed question that was sent and names the
+picture by SHA-256, length, format and size instead of repeating it; the source row's
+`passage_text` is that same naming. The picture is in the stored source file. Whether a
+run gave a description is `validation_json.usable`.
+
 Schema 8 (migration `0008_triage.sql`) added the three `triage_*` tables. A record without
 a row in `triage_assessments` for the current wording is "not assessed"; there is no row
 that says so, and nothing is ever written to mark a record as excluded.

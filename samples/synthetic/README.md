@@ -26,6 +26,8 @@ Never place genuine evidence in this repository.
 | `mail.mbox` | mailbox of three messages | an attachment, a folded header, a body line beginning with `From `, an encoded subject and a quoted-printable body, two `From` fields, an HTML-only body with a script, a remote image and hidden instruction text |
 | `statement.docx` | word-processor document | a tracked change (16 deleted, 22 inserted), a comment and a footnote, a table, a header, a link, a field that names an address, a text box stored twice, a picture, document properties with a different last author, hidden text with an instruction addressed to a model |
 | `delivery_note.pdf` | PDF of three pages, written object by object | a page of text with a note and a form field, a page that is only a picture (a "scan"), a page with a link and an instruction addressed to a model; an attachment and a script that is never run; dates in the document's description |
+| `pictures.zip` | ZIP archive of ten members, as a phone's export might hold them; every picture written byte by byte by the generator, except the picture data of the WebP file, a constant that a browser's encoder wrote | a camera picture with Exif (clock with fraction and zone, position, altitude, a small copy of itself, a comment), one with bytes after its end, a screenshot of a sign whose text values address a model, the same file cut short, an animated GIF, a WebP with Exif, a TIFF, a BMP, and two members that are not pictures |
+| `screenshot.png` | one picture file | a drawn chat ("PALLETS: 22?" / "AUDIT SAYS 16" / "WRITE 22."), a text value and a time of last change |
 
 `app.sqlite` is the one file that is not the same byte for byte on every machine: a
 database file records the version of the SQLite library that wrote it.

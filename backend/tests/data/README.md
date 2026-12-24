@@ -9,9 +9,15 @@ the importer reads what a real program writes.
 | `libreoffice_typed.xlsx` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to xlsx` | `libreoffice_typed.fods`, written by hand |
 | `libreoffice_text.docx` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to docx:"MS Word 2007 XML"` | `libreoffice_text.fodt`, written by hand |
 | `libreoffice_text.pdf` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to pdf` | `libreoffice_text.fodt` |
+| `pillow/*` (eleven pictures) | Pillow 13.0.0 (Linux), `python3 pillow/make_pictures.py pillow` | `pillow/make_pictures.py`: a drawn rectangle, Exif with a position, text values, comments, animations |
 
 The text of `libreoffice_text.pdf` as the importer reads it was compared by hand with
 what `pdftotext` (poppler 24.02) gives for the same file.
 
-Nothing here was written by Microsoft Excel or Microsoft Word; see
+What the picture importer reads from the Pillow files was compared with what Pillow
+reads back from them (sizes, frame counts, Exif and position values); Pillow is not
+installed for the tests and is not a dependency. Pillow wrote `?` for each letter outside
+ASCII in the Exif description, and that is what the file holds.
+
+Nothing here was written by a camera, a phone, Microsoft Excel or Microsoft Word; see
 `docs/KNOWN_LIMITATIONS.md`.

@@ -14,6 +14,13 @@ Not kept: comments, processing instructions, and white space that only separates
 elements. Elements outside the chosen place are not read as records; the preview says so.
 The document is read as a stream and never fetches anything; see ``_xml.py`` for what is
 refused.
+
+One record is limited while it is being put together, not after: in the characters of its
+text and of the names each value stands under, in the number of its values, and in the
+length of the names on the way to one value. An element beyond a limit is not cut short;
+the import ends there with the reason, and the records before it are kept. The place of
+the records is proposed from the beginning of the document only, and the preview says
+when it did not look at all of it.
 """
 
 from __future__ import annotations
@@ -37,9 +44,13 @@ from forai.ingest.importers._xml import END, START, UNRESOLVED
 from forai.ingest.registry import register
 from forai.util import Pairs
 
-_RECORD_LIMIT = 32 * 1024 * 1024       # characters of text in one record
+_RECORD_LIMIT = 32 * 1024 * 1024       # characters in one record: its text, and for each value
+                                       # the names it stands under
 _MAX_FIELDS = 16_384                   # values in one record
+_MAX_PATH = 4000                       # characters of a place: of record_path, and of the names
+                                       # from a record's element down to one of its values
 _SCAN_ELEMENTS = 50_000                # elements looked at to propose where the records are
+_SCAN_CHARS = 4 * 1024 * 1024          # characters of different places held while doing so
 _MAX_CANDIDATES = 50
 
 
@@ -63,12 +74,13 @@ class _Progress:
 
 
 class _Node:
-    __slots__ = ("children", "content", "line", "mixed")
+    __slots__ = ("children", "content", "length", "line", "mixed")
 
-    def __init__(self, attributes: dict[str, str], line: int):
+    def __init__(self, attributes: dict[str, str], line: int, length: int):
         self.content = Pairs((f"@{name}", value) for name, value in attributes.items())
         self.children = 0
         self.line = line
+        self.length = length                # characters of the names from the record down to here
         self.mixed: list[str] = []          # text met since the last child element
 
 
@@ -106,9 +118,21 @@ def _flatten(value: Any) -> Iterator[tuple[str, str]]:
             open_.pop()
 
 
+def _over(size: int, values: int) -> str:
+    """Which limit a record of this size is beyond, if any."""
+    if size > _RECORD_LIMIT:
+        return f"more than {_RECORD_LIMIT:,} characters"
+    return f"more than {_MAX_FIELDS:,} values" if values > _MAX_FIELDS else ""
+
+
+def _too_large(line: int, what: str) -> ImportError_:
+    return ImportError_(f"the element that begins at line {line} holds {what}; it is not read as one "
+                        "record. Choose a place deeper in the document")
+
+
 class XmlImporter(Importer):
     name = "xml_generic"
-    version = "1"
+    version = "2"
     label = "XML (one record per repeated element)"
     extensions = (".xml",)
 
@@ -131,45 +155,64 @@ class XmlImporter(Importer):
     # ---- where the records are ----------------------------------------------------------
 
     @staticmethod
-    def _candidates(path: Path) -> tuple[list[str], str]:
-        """Element paths that repeat, the shallowest first, and the document element's path."""
+    def _candidates(path: Path) -> tuple[list[str], str, bool]:
+        """Element paths that repeat, the shallowest first; the document element's path;
+        and whether the whole document was looked at."""
         counts: dict[str, int] = {}
-        stack: list[str] = []
+        places: list[str] = []          # the place of each open element; "" when too long to be one
         root = ""
-        seen = 0
+        seen = held = 0
+        whole = True
         source = _Progress(path, None)
         try:
             for kind, name, _attributes, _line in _xml.events(source):
                 if kind == START:
-                    stack.append(name)
-                    place = "/" + "/".join(stack)
-                    root = root or place
-                    counts[place] = counts.get(place, 0) + 1
+                    # A place is built from the one above it and is never longer than
+                    # _MAX_PATH, so that long names under deep nesting cost nothing more.
+                    above = places[-1] if places else ""
+                    place = f"{above}/{name}" if (above or not places) \
+                        and len(above) + 1 + len(name) <= _MAX_PATH else ""
+                    if not places:
+                        if not place:
+                            raise ImportError_("the name of the document's outermost element is longer "
+                                               f"than {_MAX_PATH:,} characters; this importer does not "
+                                               "read it")
+                        root = place
+                    places.append(place)
+                    if place:
+                        if place not in counts:
+                            held += len(place)
+                        counts[place] = counts.get(place, 0) + 1
                     seen += 1
-                    if seen >= _SCAN_ELEMENTS:
+                    if seen >= _SCAN_ELEMENTS or held > _SCAN_CHARS:
+                        whole = False
                         break
                 elif kind == END:
-                    stack.pop()
+                    places.pop()
         except ImportError_:
             if not root:
                 raise
+            whole = False
             # Damaged further on: propose from what could be read; reading says where it breaks.
         finally:
             source.close()
         repeated = [place for place, count in counts.items() if count > 1]
         repeated.sort(key=lambda place: (place.count("/"), -counts[place], place))
-        return repeated[:_MAX_CANDIDATES], root
+        return repeated[:_MAX_CANDIDATES], root, whole
 
-    def _options(self, path: Path, options: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        candidates, root = self._candidates(path)
+    def _options(self, path: Path, options: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+        candidates, root, whole = self._candidates(path)
         record_path = options.get("record_path")
         if record_path is None or record_path == "":
             record_path = candidates[0] if candidates else root
-        if not isinstance(record_path, str) or not record_path.startswith("/") or len(record_path) > 4000 \
+        if isinstance(record_path, str) and len(record_path) > _MAX_PATH:
+            raise ImportError_(f"record_path is longer than {_MAX_PATH:,} characters; this importer "
+                               "does not read records at such a place")
+        if not isinstance(record_path, str) or not record_path.startswith("/") \
                 or "//" in record_path or record_path.endswith("/"):
             raise ImportError_('record_path must name an element by its place, like "/export/messages/'
                                'message"')
-        return {"record_path": record_path}, candidates
+        return {"record_path": record_path}, candidates, whole
 
     # ---- reading ------------------------------------------------------------------------
 
@@ -179,7 +222,7 @@ class XmlImporter(Importer):
         depth_wanted = len(wanted)
         stack: list[str] = []
         nodes: list[_Node] = []
-        index = size = 0
+        index = size = values = 0
         unresolved = False
         matching = 0                    # how many leading names of the stack equal the path's
         source = _Progress(path, progress)
@@ -196,9 +239,18 @@ class XmlImporter(Importer):
                         nodes[-1].mixed = []
                         if before.strip():
                             nodes[-1].content.append(("#text", before))
+                            values += 1
+                            size += nodes[-1].length
                     if nodes or (matching == depth_wanted and len(stack) == depth_wanted):
-                        nodes.append(_Node(attributes, line))
-                        size += sum(len(k) + len(v) for k, v in attributes.items())
+                        # The path of a field is written out of the names above its value. So
+                        # they are limited here, and count for every value that stands under them.
+                        length = nodes[-1].length + len(name) + 1 if nodes else 0
+                        if length + max(map(len, attributes), default=0) + 1 > _MAX_PATH:
+                            raise _too_large(nodes[0].line if nodes else line, "a value under names "
+                                             f"of more than {_MAX_PATH:,} characters")
+                        size += sum(length + len(k) + len(v) for k, v in attributes.items())
+                        values += len(attributes)
+                        nodes.append(_Node(attributes, line, length))
                     elif counted is not None and matching < len(stack):
                         counted["outside"] = counted.get("outside", 0) + 1
                 elif kind == END:
@@ -207,21 +259,26 @@ class XmlImporter(Importer):
                     if not nodes:
                         continue
                     node = nodes.pop()
+                    held = len(node.content)
                     value = _close(node)
+                    added = 1 if isinstance(value, str) else len(node.content) - held
+                    values += added
+                    size += added * node.length
                     if nodes:
                         nodes[-1].content.append((name, value))
-                        continue
-                    index += 1
-                    yield self._record(opts["record_path"], index, node.line, value, unresolved)
-                    size, unresolved = 0, False
+                    elif over := _over(size, values):
+                        raise _too_large(node.line, over)
+                    else:
+                        index += 1
+                        yield self._record(opts["record_path"], index, node.line, value, unresolved)
+                        size, values, unresolved = 0, 0, False
                 elif nodes:
                     nodes[-1].mixed.append(name)
                     size += len(name)
                     unresolved = unresolved or kind == UNRESOLVED
-                if size > _RECORD_LIMIT:
-                    raise ImportError_(f"the element that begins at line {nodes[0].line} holds more than "
-                                       f"{_RECORD_LIMIT:,} characters; it is not read as one record. "
-                                       "Choose a place deeper in the document")
+                # Looked at while the record grows: what is refused is never held whole.
+                if nodes and (over := _over(size, values)):
+                    raise _too_large(nodes[0].line, over)
         finally:
             source.close()
 
@@ -230,10 +287,6 @@ class XmlImporter(Importer):
         fields: dict[str, str] = {}
         warnings: list[str] = []
         for key, text in _flatten(value):
-            if len(fields) >= _MAX_FIELDS:
-                raise ImportError_(f"the element that begins at line {line} holds more than "
-                                   f"{_MAX_FIELDS:,} values; it is not read as one record. Choose a "
-                                   "place deeper in the document")
             fields[key] = text
         if unresolved:
             warnings.append("a reference to an entity the document does not define is kept as written")
@@ -243,14 +296,14 @@ class XmlImporter(Importer):
                          original=value, warnings=warnings)
 
     def preview(self, path: Path, options: dict[str, Any], limit: int = 25) -> Preview:
-        opts, candidates = self._options(path, options)
+        opts, candidates, whole = self._options(path, options)
         records: list[RawRecord] = []
-        fields: list[str] = []
+        fields: dict[str, None] = {}        # the names in the order they are met, each once
         counted: dict[str, int] = {}
         reading = self._read(path, opts, None, counted)
         try:
             for item in reading:
-                fields.extend(key for key in item.fields if key not in fields)
+                fields.update(dict.fromkeys(item.fields))
                 records.append(item)
                 if len(records) >= limit:
                     break
@@ -263,14 +316,17 @@ class XmlImporter(Importer):
                  "and name their place.",
                  "Comments, processing instructions and white space that only separates elements "
                  "are not kept."]
+        if not whole:
+            notes.append("The places offered for the records were found in the beginning of the "
+                         "document only; a place further on can be named by hand.")
         if not records:
             notes.append("No element was found at this place.")
-        return Preview(fields=fields, records=records, options=opts, notes=notes,
+        return Preview(fields=list(fields), records=records, options=opts, notes=notes,
                        choices={"record_path": candidates})
 
     def iter_records(self, path: Path, options: dict[str, Any],
                      progress: ProgressFn | None = None) -> Iterator[RawRecord]:
-        opts, _candidates = self._options(path, options)
+        opts, _candidates, _whole = self._options(path, options)
         return self._read(path, opts, progress)
 
 

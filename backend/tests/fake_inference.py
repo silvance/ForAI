@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -33,6 +34,7 @@ from starlette.routing import Route
 DIM = 64
 CHAT_DIGEST = "c0ffee" + "0" * 58
 EMBED_DIGEST = "e1bed0" + "0" * 58
+VISION_DIGEST = "5ee5" + "0" * 60
 _LABEL = re.compile(r"<<EVIDENCE [0-9a-f]+ (S\d+)>>")
 
 
@@ -211,6 +213,20 @@ class FakeInference:
         # (below); for the answer itself it is what the API documentation describes and
         # was not observed here. A "token" is four characters, as for prompts.
         self.honours_num_predict = False
+        # Pictures ("images" on a chat message), as Ollama 0.40.25 was seen to treat them
+        # with a small real vision model (moondream) and a model without vision (qwen3).
+        self.vision_capabilities: list[str] | None = ["completion", "vision"]
+        self.picture_reply: Callable[[bytes], str] = lambda data: (
+            f"A fake description of a picture of {len(data)} bytes.")
+        self.pictures: list[bytes] = []          # every picture a model was given
+        # Pictures for which the server gives up on its own reply. Observed with moondream on
+        # Ollama 0.40.25, for one picture under one wording, after a hundred tokens: HTTP 500
+        # with exactly this text - and the server went on answering afterwards.
+        self.picture_aborts: Callable[[bytes], bool] = lambda data: False
+        # Times a picture reached a model without vision in a request with "shift": false.
+        # The real server answered 200 with nothing and then ended (a panic in its log);
+        # the fake stays up and counts, so that a test can show it never happens.
+        self.would_have_ended = 0
 
     # ---- lifecycle ----------------------------------------------------------------------
 
@@ -247,7 +263,7 @@ class FakeInference:
                 # What Ollama 0.40.25 was seen to return from /api/tags.
                 out["details"].update(context_length=self.model_context_length,
                                       embedding_length=DIM, runner="llamacpp")
-                out["capabilities"] = ["embedding"] if "embed" in name else (self.chat_capabilities or [])
+                out["capabilities"] = self._capabilities(name)
             return out
         remote = entry("big-remote:cloud", "f" * 64, "remote", 0)
         remote.update(remote_model="big-remote", remote_host="https://ollama.com")
@@ -255,7 +271,41 @@ class FakeInference:
         relay = entry("relay:latest", "a" * 64, "remote", 0)
         relay.update(remote_model="relay", remote_host="https://ollama.com")
         return [entry("fake-chat:latest", CHAT_DIGEST, "fake", 1000),
-                entry("fake-embed:latest", EMBED_DIGEST, "fake-embed", 500), remote, relay]
+                entry("fake-embed:latest", EMBED_DIGEST, "fake-embed", 500),
+                entry("fake-vision:latest", VISION_DIGEST, "fake", 800), remote, relay]
+
+    def _capabilities(self, name: str) -> list[str]:
+        if "embed" in name:
+            return ["embedding"]
+        return (self.vision_capabilities if "vision" in name else self.chat_capabilities) or []
+
+    def _pictures(self, body: dict[str, Any]) -> list[bytes] | JSONResponse:
+        """The pictures of a chat request, or the refusal the real server gave."""
+        encoded = [image for message in body["messages"] for image in message.get("images") or []]
+        if not encoded:
+            return []
+        if "vision" not in self._capabilities(str(body.get("model"))):
+            if body.get("shift") is False:
+                self.would_have_ended += 1
+                return JSONResponse({"model": body.get("model"), "done": True, "done_reason": "stop",
+                                     "message": {"role": "assistant", "content": ""}})
+            return JSONResponse({"error": "Multimodal data provided, but model does not support "
+                                          "multimodal requests."}, status_code=400)
+        pictures = []
+        for image in encoded:
+            try:
+                data = base64.b64decode(image, validate=True)
+            except (ValueError, TypeError):
+                return JSONResponse({"error": "illegal base64 data at input byte 3"}, status_code=400)
+            # Seen: text that is no picture, a PNG cut short, and a TIFF were all refused
+            # with these words; PNG, JPEG, GIF, BMP and WebP were taken.
+            whole = (data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"IEND\xaeB`\x82")
+                     or data.startswith((b"\xff\xd8\xff", b"GIF8", b"BM"))
+                     or data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+            if not whole:
+                return JSONResponse({"error": "Failed to load image or audio file"}, status_code=400)
+            pictures.append(data)
+        return pictures
 
     async def _tags(self, _: Request) -> JSONResponse:
         return JSONResponse({"models": self._models()})
@@ -271,10 +321,9 @@ class FakeInference:
             return JSONResponse({"error": f"model '{name}' not found"}, status_code=404)
         if self.show_error:
             return JSONResponse({"error": "show is unavailable"}, status_code=500)
-        embed = "embed" in name
         return JSONResponse({
             "details": {"family": "fake"},
-            "capabilities": ["embedding"] if embed else (self.chat_capabilities or []),
+            "capabilities": self._capabilities(name),
             "model_info": {"fake.context_length": self.model_context_length,
                            "fake.embedding_length": DIM},
         })
@@ -290,8 +339,16 @@ class FakeInference:
         model = body.get("model")
         if model not in {m["name"] for m in self._models()}:
             return JSONResponse({"error": f"model '{model}' not found"}, status_code=404)
-        reply = planted_turn(body["messages"]) or self.reply(body["messages"])
-        prompt_tokens = sum(len(m["content"]) for m in body["messages"]) // 4
+        pictures = self._pictures(body)
+        if isinstance(pictures, JSONResponse):
+            return pictures
+        self.pictures += pictures
+        if pictures and self.picture_aborts(pictures[0]):
+            return JSONResponse({"error": "prediction aborted, token repeat limit reached"}, status_code=500)
+        reply = self.picture_reply(pictures[0]) if pictures else (
+            planted_turn(body["messages"]) or self.reply(body["messages"]))
+        # (A picture was 741 to 747 prompt tokens for the real vision model, whatever its size.)
+        prompt_tokens = sum(len(m["content"]) for m in body["messages"]) // 4 + 741 * len(pictures)
         if self.context_tokens is not None and prompt_tokens > self.context_tokens:
             if body.get("truncate") is False and self.honours_truncate:
                 return JSONResponse({"error": f"request ({prompt_tokens} tokens) exceeds the available "

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import stat
@@ -449,3 +450,79 @@ def test_mapping_model_validation() -> None:
     with pytest.raises(ValueError):
         Mapping(timestamps={"timezone": "Not/AZone"})
     assert json.loads(mapping.model_dump_json())["timestamps"]["timezone"] == "unknown"
+
+
+def test_what_an_importer_did_not_foresee_does_not_cost_the_records_before_it(
+        env, tmp_path: Path, monkeypatch) -> None:
+    """An importer that hands over text which cannot be stored, or that fails with
+    something other than its own error: the import keeps what was read and says why."""
+    HALF_NAME = "na" + chr(0xD800) + "me"          # a field name with such a half in it
+
+    class Careless(Importer):
+        name = "test_careless"
+        version = "1"
+        label = "Test: an importer with defects"
+
+        def sniff(self, path: Path, head: bytes) -> SniffResult | None:
+            return SniffResult(1.0, "careless") if head.startswith(b"#CARELESS") else None
+
+        def _records(self, path: Path):
+            for number, line in enumerate(path.read_text("utf-8").splitlines()[1:], start=1):
+                if line == "bug":
+                    raise KeyError("an importer's own mistake")
+                # "half" stands for half of a two-part character, which the file cannot hold.
+                text = line.replace("half", "\ud83d")
+                yield RawRecord(f"line:{number}", {"text": text, HALF_NAME: "x", "na\ufffdme": "y"},
+                                {"text": text}, ["read with a half: \udc00"] if "half" in line else [])
+
+        def preview(self, path, options, limit=25):
+            return Preview(["text", HALF_NAME, "na\ufffdme"],
+                           list(itertools.islice(self._records(path), limit)), {})
+
+        def iter_records(self, path, options, progress=None):
+            return self._records(path)
+
+    if "test_careless" not in {i.name for i in registry.all_importers()}:
+        registry.register(Careless())
+    case = env.make_case()
+
+    def source_of(name: str, lines: str) -> dict:
+        path = tmp_path / name
+        path.write_text("#CARELESS\n" + lines, "utf-8", newline="\n")
+        return env.upload(case, path)
+
+    def ingest(source: dict) -> dict:
+        body = {"importer": "test_careless", "options": {}, "mapping": {"text_fields": ["text"]},
+                "name": source["original_filename"]}
+        started = env.ok(env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest", json=body), 202)
+        jobs = env.wait_jobs(case)
+        datasets = env.ok(env.client.get(f"/api/cases/{case}/datasets"))["datasets"]
+        return {**next(d for d in datasets if d["id"] == started["dataset_id"]),
+                "job": next(j for j in jobs if j["id"] == started["job_id"])}
+
+    whole = source_of("whole.dat", "first\na half b\nlast\n")
+    preview = env.ok(env.client.post(f"/api/cases/{case}/sources/{whole['id']}/preview", json={}))
+    assert preview["fields"] == ["text", "na\ufffdme"]
+    assert preview["records"][1]["fields"] == {"text": "a \ufffd b", "na\ufffdme": "x", "_na\ufffdme": "y"}
+    dataset = ingest(whole)
+    assert dataset["status"] == "complete" and dataset["record_count"] == 3
+    second = env.ok(env.client.get(f"/api/cases/{case}/artifacts/{artifacts(env, case)[1]['id']}"))
+    assert "a \ufffd b" in second["search_text"]
+    # The original record keeps what the importer read, written as the escape it is.
+    assert second["original_json"] == '{"text":"a \\ud83d b"}'
+    assert second["parse_warnings"][0] == "read with a half: \ufffd"
+    assert "cannot be stored as text" in second["parse_warnings"][1]
+
+    # A failure the importer did not foresee, after three records and in the middle of a batch.
+    broken = source_of("broken.dat", "one\ntwo\nthree\nbug\nnever read\n")
+    refused = env.client.post(f"/api/cases/{case}/sources/{broken['id']}/preview", json={})
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "importer_failed"
+    assert "was not written for (KeyError)" in refused.json()["error"]["message"]
+    assert "mistake" not in refused.text
+    dataset = ingest(broken)
+    assert dataset["status"] == "failed" and dataset["record_count"] == 3
+    assert ("was not written for (KeyError); what was read before this point is kept"
+            in dataset["job"]["error"])
+    kept = [a["source_locator"] for a in artifacts(env, case) if a["dataset_id"] == dataset["id"]]
+    assert kept == ["line:1", "line:2", "line:3"]
+    assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"] is True

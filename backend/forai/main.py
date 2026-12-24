@@ -21,6 +21,7 @@ from forai.api import (
     comms,
     correlation,
     entities,
+    pictures,
     reports,
     system,
     timeline,
@@ -41,6 +42,7 @@ from forai.ingest import registry
 from forai.ingest.pipeline import run_ingest
 from forai.instance import InstanceLock
 from forai.jobs import JobManager
+from forai.pictures.describe import run_descriptions
 from forai.search.embedding import run_embedding
 from forai.security import RequestGuard
 from forai.translation.work import run_detection, run_translation
@@ -63,6 +65,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     jobs.register("triage", run_assessment)
     jobs.register("scripts", run_detection)
     jobs.register("translation", run_translation)
+    jobs.register("picture_descriptions", run_descriptions)
     lock = InstanceLock(config.data_dir / "forai.lock")
 
     @asynccontextmanager
@@ -127,7 +130,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return error(exc.status_code, "http_error", str(exc.detail))
 
     for module in (system, cases, case_data, ai, annotations, timeline, entities, comms, triage, translation,
-                   reports, correlation):
+                   reports, correlation, pictures):
         app.include_router(module.router)
 
     dist = config.frontend_dist

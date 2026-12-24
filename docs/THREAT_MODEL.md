@@ -167,6 +167,19 @@ answers of three, and with marks into none of six. That is an indication, not a
 guarantee, and larger or different models were not tried. Examiner review against the
 source record remains essential.
 
+**Pictures.** Words in a picture are evidence text that cannot be neutralised or fenced:
+a vision model reads them from the picture itself. The controls are the ones that do not
+depend on the prompt. The model has no tools and its reply is text. The request holds
+nothing of the case but that one picture, so there is nothing else in it to disclose or
+to distort. One picture per request: what a picture makes a model write is written about
+that picture. The description is marked as a model's wherever it is shown, is scanned
+for instruction-like text (which is pointed out, since it may be a quotation from the
+picture), and is never put into a prompt or into the search index - so text planted in
+a picture cannot reach a later question to the case by way of its description. No
+instruction to disregard such words is sent: one was tried with a real model and its
+own words came back in the descriptions as invented observations (`DECISIONS.md` D-33).
+Nothing here rests on what a model is told.
+
 ### T2 Malicious or malformed import files
 
 Oversized fields, decompression bombs, deeply nested JSON, wrong encodings, embedded NULs,
@@ -192,33 +205,66 @@ Controls
 * No importer executes content. Values are stored as text. Formula-like cells are inert
   here; files written for use elsewhere neutralise them.
 * **SQLite files** are opened read-only and immutable (no journal or write-ahead log is
-  created, replayed or touched), with `trusted_schema` off, `query_only` on, lowered
-  limits on value length and column count, no attached databases, and an authorizer that
-  permits a `SELECT` on the schema table and on the one chosen table and denies
-  everything else - so a view, trigger, virtual table or default expression in a hostile
-  file cannot reach another table, a function with side effects or the file system. The
-  table name is one that the file's schema lists and is quoted as an identifier; it never
-  reaches SQL as text from the request. A file whose schema does not parse, or that is
-  not a database, is refused with a reason. *Residual:* the SQLite library itself parses
-  the file; a defect in it is a defect here. The library is the one Python was built
-  with.
+  created, replayed or touched), with `trusted_schema` off, `query_only` on, a lowered
+  limit on value length, no attached databases, and an authorizer that permits a `SELECT`
+  on the schema table and on the one chosen table and denies everything else - so a
+  view, trigger, virtual table or default expression in a hostile file cannot reach
+  another table, a function with side effects or the file system. The table name is one
+  that the file's schema lists and is quoted as an identifier; it never reaches SQL as
+  text from the request. A file whose schema does not parse, or that is not a database,
+  is refused with a reason. After the review of these importers, further: a table is
+  offered only if its stored definition begins as an ordinary table's does and names
+  that table (SQLite decides from that text what an entry is, so a virtual table
+  entered under another type is never opened); **a row is limited as well as a value**
+  - the sizes of a row's stored values are asked for before the row is read, and a
+  table with computed columns gets a lower limit per value - because a file of a few
+  kilobytes could claim a row of gigabytes; and a table is only read by walking it as
+  stored: SQLite's plan is asked for first and a table it would sort or read through an
+  index is refused, so no text of the file is gathered in memory or written to a
+  temporary file. *Residual:* the SQLite library itself parses the file; a defect in it
+  is a defect here. The library is the one Python was built with, and the importer's
+  version names it. A legitimate row near the limit (128 MiB) costs about two and a
+  half times that in memory.
 * **XML** (also the parts of a workbook) is read by the standard library's expat binding,
   fed in blocks. Entity declarations are refused before anything is expanded (no
   "billion laughs", no external entity), an external subset is never requested, and
   nesting beyond 256 levels is refused; the size of one record and the number of its
-  values are limited. *Residual:* expat parses the bytes.
+  values are limited, while the record is put together and not after. A document type
+  declaration that gives an attribute a default value is refused (the parser would add
+  to every such element a value the file does not hold there); the length of a
+  namespace name and of a place in the document is limited; a declared encoding that
+  means the machine's own code page (`mbcs`, `oem`) is refused on every platform, so
+  that the same file reads the same everywhere. *Residual:* expat parses the bytes.
 * **Workbooks** are ZIP archives: only the parts the workbook's own relationships name
   are opened, by name inside the archive (no path is ever built from a part name, nothing
   is extracted to disk, an external target is never opened); a sheet is decompressed as
-  a stream and its decompressed size, the shared strings and the columns of a row are
-  limited, so a small archive cannot become a large allocation. Macros are never read.
+  a stream and its decompressed size, the shared strings (their bytes, their characters
+  and their number), a cell, the cells of a row and the characters of a row are
+  limited, so a small archive cannot become a large allocation; a preview stops after 8
+  MiB of the sheet. Macros are never read. *Residual:* each of the small parts
+  (workbook, styles, relationships) may be 64 MiB, and a styles part of that size made
+  of empty entries took 38 seconds to read on the development machine.
 * **HTML** is parsed, not rendered: no script runs, no style applies, no address in the
-  page is requested. Table nesting, cells per row and text per block are limited. Hidden
-  text is read on purpose - instruction-like text in it is flagged like any other.
+  page is requested. The page (256 MiB), table nesting, cells per row, text per row and
+  text per block are limited, and the reading is linear in the size of the page (it
+  was not: a page of line breaks took minutes). Hidden text is read on purpose -
+  instruction-like text in it is flagged like any other. **A character set named by a
+  file is never handed to Python's codec lookup**: it is matched against Python's own
+  table of names, and names that are not character sets (`unicode_escape`, `punycode`,
+  byte transformations) or that mean the machine's code page are not followed - the
+  record says which name was not followed and what was used. *Residual:* the parser is
+  Python's and its versions read some malformed pages differently (where an oddly
+  written comment ends); the importer's version names the Python, and records after
+  such a comment carry a warning. A page dense in `<` reads at about half a megabyte a
+  second; an unfinished comment or tag holds about four times the page in memory.
 * **E-mail** is parsed by the standard library with its compatibility policy; a message
   it cannot take is kept as text. Attachments are hashed in memory and never written or
-  opened; message size, header count and part count are limited. An HTML body goes
-  through the HTML reader above.
+  opened; message size, header count and part count are limited, and a message that
+  breaks one of them (other than the size of a message) is a record of the beginning
+  of its text with the reason - the mailbox is read on. A header value is decoded only
+  within limits (Python's decoder takes time with the square of the number of encoded
+  words: 20,000 unfinished ones took 35 seconds), and kept as written beyond them. An
+  HTML body goes through the HTML reader above.
 * **Word documents** are the same kind of archive as workbooks and are read with the same
   precautions. Field instructions (`INCLUDEPICTURE`, `INCLUDETEXT`, `DDE` and the like)
   and link addresses are stored as text for the examiner to see; nothing evaluates
@@ -234,7 +280,24 @@ Controls
   such facility); their presence is reported. *Residual:* the process has the examiner's
   rights like the workbench itself, so a defect in the parser that allowed code
   execution would not be contained by it; and it is limited in time, not in memory.
-* Still to be reviewed when it is built: images.
+
+**Picture files.** The importer walks a picture's blocks and reads its metadata; it does
+not decode picture data, and no imaging library is installed. Limits (blocks walked,
+length of a value, what a compressed text unpacks to, bytes of one picture, bytes
+unpacked out of one archive, members of an archive) are constants with a test each. A
+ZIP archive is read member by member into memory, never extracted to disk, and a
+member's name is only ever text. What remains is that pictures are decoded by two other
+programs. *The browser*, when the examiner asks to see one: the file is served only for
+a record of the picture importer, only if it still has the record's SHA-256, under a
+content type from a fixed list chosen by its first bytes (`nosniff` set, SVG and
+anything else never served), with `Content-Security-Policy: default-src 'none';
+sandbox` for the case that it is opened as a page, and not at all if it declares more
+than 50 million picture elements or exceeds 64 MiB. A flaw in the browser's decoder is
+not something this software can contain: that is why a picture is not loaded until
+asked for, and why the workstation's browser should be kept current. *The model
+server*, when a picture is described: the same checks, 20 MiB, and only formats that
+the server was seen to take. A picture that crashes the model server stops inference
+until the server is started again; it cannot reach the case.
 
 ### T3 Cross-case data exposure
 

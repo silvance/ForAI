@@ -5,12 +5,15 @@ The archive is hostile input. A part is opened by its name inside the archive an
 nowhere else; nothing is unpacked to disk; a part that would unpack to more than the
 caller's limit is refused before it is read (the size an entry declares is also the most
 the standard library will give out of it); a relationship that points outside the file
-is reported as such and never opened.
+is reported as such and never opened. Whatever the standard library raises on an archive
+it cannot open or unpack - damage, a method or version of the format it does not have,
+a name that is not text - leaves here as a sentence saying the file is not read.
 """
 
 from __future__ import annotations
 
 import hashlib
+import lzma
 import posixpath
 import zipfile
 import zlib
@@ -21,7 +24,13 @@ from typing import BinaryIO, NamedTuple
 from forai.ingest.base import ImportError_
 from forai.ingest.importers import _xml
 
-DAMAGED = (zipfile.BadZipFile, EOFError, OSError, zlib.error)
+# What reading a damaged archive raises, part-way through a part as well as at its start:
+# one error type for each way of packing the standard library knows.
+DAMAGED = (zipfile.BadZipFile, EOFError, OSError, zlib.error, lzma.LZMAError)
+# What opening an archive, or a part of it, raises besides: a version or a way of packing
+# this Python does not have (NotImplementedError, which is a RuntimeError), a password
+# asked for (RuntimeError), a part name that is not the text its entry says it is (ValueError).
+UNREADABLE = (*DAMAGED, RuntimeError, ValueError)
 MAX_RELATIONS_PART = 64 * 2**20
 _BLOCK = 1 << 20
 
@@ -38,7 +47,7 @@ class Package:
         self.what = what
         try:
             self.zip = zipfile.ZipFile(path)
-        except (zipfile.BadZipFile, OSError) as exc:
+        except UNREADABLE as exc:
             with open(path, "rb") as fh:
                 magic = fh.read(8)
             if magic.startswith(b"\xd0\xcf\x11\xe0"):
@@ -61,7 +70,7 @@ class Package:
                                f"bytes, more than the {limit:,} this importer reads")
         try:
             return self.zip.open(info)          # type: ignore[return-value]
-        except (*DAMAGED, NotImplementedError, RuntimeError) as exc:
+        except UNREADABLE as exc:
             raise ImportError_(f"part {name!r} of the {self.what} cannot be unpacked: {exc}") from exc
 
     def events(self, name: str, limit: int) -> Iterator[_xml.Event]:
@@ -104,6 +113,6 @@ class Package:
             with self.zip.open(info) as stream:
                 while block := stream.read(_BLOCK):
                     digest.update(block)
-        except (*DAMAGED, NotImplementedError, RuntimeError):
+        except UNREADABLE:
             return info.file_size, None
         return info.file_size, digest.hexdigest()

@@ -564,6 +564,21 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         ("POST", f"{base}/translation/export", tr),
         ("POST", f"{base}/translation/export", {**tr, "dataset_id": 99}),
         ("POST", f"{base}/translation/export", {**tr, "target_language": "../../x"}),
+        ("GET", f"{base}/pictures/{huge}", None),
+        ("GET", f"{base}/pictures/{huge}/file", None),
+        ("GET", f"{base}/pictures/abc/file", None),
+        ("GET", f"{base}/pictures/0", None),
+        ("GET", f"{base}/pictures/1/file", None),                      # a record, but no picture
+        ("POST", f"{base}/pictures/list", {"dataset_id": huge}),
+        ("POST", f"{base}/pictures/list", {"text": "x" * 300}),
+        ("POST", f"{base}/pictures/list", {"limit": 100000}),
+        ("POST", f"{base}/pictures/list", []),
+        ("POST", f"{base}/pictures/describe", {"artifact_id": huge}),
+        ("POST", f"{base}/pictures/describe", {"artifact_id": 1}),      # not a picture
+        ("POST", f"{base}/pictures/describe", {"artifact_id": 1, "dataset_id": 1}),
+        ("POST", f"{base}/pictures/describe", {"dataset_id": 1}),       # not a dataset of pictures
+        ("POST", f"{base}/pictures/describe", {"max_pictures": 0}),
+        ("POST", f"{base}/pictures/describe", {}),                      # no model for pictures chosen
         ("POST", f"{base}/correlation/identifiers", []),
         ("POST", f"{base}/correlation/identifiers", {"across": "source_file"}),
         ("POST", f"{base}/correlation/identifiers", {"min_units": 1}),

@@ -17,6 +17,7 @@ from forai.errors import AppError, Invalid
 from forai.inference.base import InferenceError
 from forai.inference.factory import build_provider
 from forai.ingest import registry
+from forai.pictures import describe
 from forai.resources import snapshot
 from forai.settings import (
     ExaminerProfile,
@@ -53,7 +54,8 @@ def status(state: AppState = Depends(get_state)) -> dict[str, Any]:
         examiner = load_examiner(reg)
     inference: dict[str, Any] = {"provider": settings.provider, "base_url": settings.base_url,
                                  "chat_model": settings.chat_model,
-                                 "embedding_model": settings.embedding_model, "ok": False,
+                                 "embedding_model": settings.embedding_model,
+                                 "vision_model": settings.vision_model, "ok": False,
                                  "version": "", "detail": "", "running": [], "network": ""}
     key = f"{settings.provider}|{settings.base_url}"
     cached = state.cached_health(key)
@@ -122,7 +124,10 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state))
             state.config)
         # Refuse a remote (cloud) or absent model at selection. If the endpoint cannot be
         # reached now, the choice is saved and checked again before every use.
-        for name, role in ((settings.chat_model, "completion"), (settings.embedding_model, "embedding")):
+        if settings.vision_model and not provider.takes_pictures:
+            raise Invalid(describe.NOT_THIS_ENDPOINT, code="inference_no_pictures")
+        for name, role in ((settings.chat_model, "completion"), (settings.embedding_model, "embedding"),
+                           (settings.vision_model, "vision")):
             if not name:
                 continue
             try:
@@ -131,6 +136,13 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state))
                 if exc.kind in ("remote_model", "model_not_found"):
                     raise Invalid(exc.message, code=f"inference_{exc.kind}") from exc
                 break  # endpoint not reachable or not answering: nothing more to learn now
+            if role == "vision":
+                # Stricter than for the other two: a model that says nothing about what it
+                # can do is not given pictures either (see pictures/describe.py for why).
+                if "vision" not in info.capabilities or "completion" not in info.capabilities:
+                    raise Invalid(describe.without_vision(name, info.capabilities),
+                                  code="inference_model_unsuitable")
+                continue
             # Where the endpoint says what a model can do, a model chosen for something it
             # cannot do is refused now rather than at the first question or indexing run.
             if info.capabilities and role not in info.capabilities:

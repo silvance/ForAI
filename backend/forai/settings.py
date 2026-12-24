@@ -29,6 +29,7 @@ class InferenceSettings(BaseModel):
     api_key: str = Field(default="", max_length=500)  # only for local OpenAI-compatible servers
     chat_model: str = Field(default="", max_length=300)
     embedding_model: str = Field(default="", max_length=300)
+    vision_model: str = Field(default="", max_length=300)   # the model that is given pictures
     num_ctx: int = Field(default=8192, ge=1024, le=1_048_576)
     max_output_tokens: int = Field(default=1024, ge=64, le=65_536)
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)

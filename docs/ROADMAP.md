@@ -14,7 +14,7 @@ need the validation work in Phase 4 and representative sanitised samples.
 |------|-----------|
 | Application shell | FastAPI service, React UI, light/dark themes, status bar |
 | Case management | create, open, archive, reopen, export, import, delete with confirmation; evidence items |
-| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers (Phase 3 added plain text, SQLite, XLSX, XML, HTML, e-mail, DOCX and PDF); mapping; preview; progress, cancel, resume; duplicate flagging; source hash checked before and after each import |
+| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers (Phase 3 added plain text, SQLite, XLSX, XML, HTML, e-mail, DOCX, PDF and pictures); mapping; preview; progress, cancel, resume; duplicate flagging; source hash checked before and after each import |
 | Source record viewer | original record, normalised values, provenance, warnings |
 | Inference | provider abstraction; Ollama and OpenAI-compatible providers; endpoint policy; model discovery; settings |
 | Search | full-text, exact keyword, regular expression, semantic, hybrid; shared filters |
@@ -73,12 +73,16 @@ state what they do not show, and nothing is merged).
    HTML, e-mail (`.eml`, mbox), each read with the standard library and tested with
    generated, malformed and hostile files - none with a file from a forensic tool.
    Also built: DOCX (paragraphs, tracked changes kept apart) and PDF (text per page,
-   parsed in a separate process; no OCR). *Not built:* images; then tool-specific profiles built from sanitised
+   parsed in a separate process; no OCR) and pictures (PNG, JPEG, GIF, BMP, WebP, TIFF,
+   one file or a ZIP archive: metadata read, picture not decoded). *Not built:*
+   tool-specific profiles built from sanitised
    samples of AXIOM, Cellebrite, ALEAPP, iLEAPP, KAPE, X-Ways and Autopsy exports.
 2. **Document analysis** – page/paragraph references, collection summaries, multi-document
    questions, contradiction reports.
-3. **Multimodal** – image description with locally hosted vision models, local OCR,
-   descriptions labelled as model output.
+3. **Multimodal** – *built:* a locally hosted vision model describes one picture per
+   request; the description is a recorded run, labelled as a model's, reviewed by the
+   examiner like any run, and not searchable as if it were evidence. *Not built:* local
+   OCR (Q-17), video and audio.
 4. **Cross-evidence correlation** – shared identifiers and time proximity across items.
 5. **Reporting** – structured reports; PDF, DOCX, HTML, CSV, JSON export; AI-generated
    content labelled; only confirmed findings presented as findings.

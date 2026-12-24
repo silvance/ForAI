@@ -94,7 +94,9 @@ def test_host_names_are_not_accepted_because_they_can_resolve_differently_later(
 def test_ollama_health_and_model_discovery(ollama: OllamaProvider, fake) -> None:
     assert ollama.health() == {"ok": True, "version": "0.0.0-fake", "detail": ""}
     models = {m.name: m for m in ollama.list_models()}
-    assert set(models) == {"fake-chat:latest", "fake-embed:latest", "big-remote:cloud", "relay:latest"}
+    assert set(models) == {"fake-chat:latest", "fake-embed:latest", "fake-vision:latest", "big-remote:cloud",
+                           "relay:latest"}
+    assert models["fake-vision:latest"].capabilities == ["completion", "vision"]
     # A server that describes models in the list (seen with Ollama 0.40.25) lets the
     # settings page tell embedding models from chat models without asking about each.
     assert models["fake-embed:latest"].capabilities == ["embedding"]
@@ -237,7 +239,7 @@ def test_openai_compatible_provider(fake) -> None:
     listed = {m.name: m.remote for m in provider.list_models()}
     # Remote models are recognised through this provider too: by name, and by asking the
     # endpoint's Ollama model list when it has one.
-    assert listed == {"fake-chat:latest": False, "fake-embed:latest": False,
+    assert listed == {"fake-chat:latest": False, "fake-embed:latest": False, "fake-vision:latest": False,
                       "big-remote:cloud": True, "relay:latest": True}
     for name in ("big-remote:cloud", "relay:latest"):
         with pytest.raises(InferenceError) as refused:
@@ -336,10 +338,10 @@ def test_connection_test_models_and_status(env, fake) -> None:
     client = env.client
     result = env.ok(client.post("/api/inference/test", json={"base_url": fake.url}))
     assert result["ok"] and result["network"] == "loopback"
-    assert result["models"] == 4 and result["remote_models"] == 2
+    assert result["models"] == 5 and result["remote_models"] == 2
     # The model list comes back with the test, before anything is saved.
     listed = {m["name"]: m["selectable"] for m in result["model_list"]}
-    assert listed == {"fake-chat:latest": True, "fake-embed:latest": True,
+    assert listed == {"fake-chat:latest": True, "fake-embed:latest": True, "fake-vision:latest": True,
                       "big-remote:cloud": False, "relay:latest": False}
     assert env.ok(client.get("/api/settings"))["inference"]["base_url"] == "http://127.0.0.1:11434"
 

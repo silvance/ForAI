@@ -10,6 +10,7 @@ server must still be confirmed on the target machine with scripts/smoke_ollama.p
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -44,6 +45,7 @@ def _error_from_response(response: httpx.Response) -> InferenceError:
 
 class OllamaProvider(InferenceProvider):
     kind = "ollama"
+    takes_pictures = True
     refuses_oversized_input = True
 
     def health(self) -> dict[str, Any]:
@@ -198,6 +200,23 @@ class OllamaProvider(InferenceProvider):
              response_schema: dict[str, Any] | None = None) -> ChatChunk:
         data = self._post("/api/chat",
                           self._chat_body(model, messages, options, response_schema, stream=False))
+        message = data.get("message") or {}
+        return ChatChunk(content=str(message.get("content") or ""),
+                         thinking=str(message.get("thinking") or ""), done=True,
+                         stats={k: data[k] for k in _STAT_KEYS if k in data})
+
+    def chat_about_picture(self, model: str, messages: list[dict[str, str]], picture: bytes,
+                           options: ChatOptions) -> ChatChunk:
+        # "images": a list of base64-encoded images, on the message they belong to (the
+        # API documentation of /api/chat). With 0.40.25 a picture sent to a model without
+        # vision is refused cleanly by default (HTTP 400, "Multimodal data provided, but
+        # model does not support multimodal requests") - but with "shift": false, which
+        # every request of this software carries, that server answered 200 with nothing
+        # and then ended ("panic: interface conversion" in its log). Hence the rule that
+        # the caller keeps: no picture to a model that does not report "vision".
+        last = {**messages[-1], "images": [base64.b64encode(picture).decode("ascii")]}
+        data = self._post("/api/chat",
+                          self._chat_body(model, [*messages[:-1], last], options, None, stream=False))
         message = data.get("message") or {}
         return ChatChunk(content=str(message.get("content") or ""),
                          thinking=str(message.get("thinking") or ""), done=True,

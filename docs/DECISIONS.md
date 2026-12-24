@@ -286,6 +286,60 @@ archive handling (`importers/_ooxml.py`) and the XML limits (`_xml.py`) with the
 workbook importer. A `.docx` does not store page numbers, so the locator is the number
 of the paragraph in its part, or the table and row.
 
+### D-32 A picture is read, not decoded, and shown from the stored source on request
+
+A picture file is evidence twice: for what it shows and for what it says about itself -
+its size, when and with what it was made, where (Exif position), text values, a smaller
+copy of itself, bytes after its end. The second is text and numbers in a few documented
+block structures, and the importer (`image_files`, standard library) reads those and
+nothing else. It does not decode picture data: a decoder is the largest and historically
+the most attacked part of any imaging library, and nothing the importer records needs
+one. So no imaging library was added.
+
+Two things do decode a picture: the examiner's browser, to show it, and the model server,
+to describe it. Both get the file as it is in the stored source - never a copy made by
+this software, which would be another file - and only after it has been compared with
+the SHA-256 in the record. The page shows a picture when the examiner asks for that one,
+not while a list is scrolled, under a content type that the file's first bytes chose from
+a fixed list, with a content policy of its own. What a few bytes can declare is limited
+before either decoder sees them (bytes; width times height). TIFF is recorded but not
+shown (browsers do not show it) and not given to a model (the server that was tried
+refused it). HEIC, AVIF and camera RAW formats are not read at all: their metadata sits
+in container formats that would each need a reader of their own.
+
+### D-33 A model's description of a picture is a recorded run, and only that
+
+A description is what a model wrote, not what the picture shows; a real model, tried
+with a generated picture of a sign, left a digit out of the number on it. So a
+description gets no table of its own and no place in the evidence: it is an AI run
+(`image_description`), shown beside its picture with the model's name, reviewed by the
+examiner like any run, and listed in a report only as a run. It is **not** put into the
+search index and is never given to a model - words in a picture can be written to
+mislead a model, they cannot be fenced as record text is, and a description that
+carried them into a later prompt would launder them. The Pictures page can filter by
+words in descriptions and says, each time, that it looked at what a model wrote and how
+many pictures have no description.
+
+The request holds the picture and three fixed words ("Describe this picture."): no file
+name, no metadata, no other record. One picture per request, so that a run is about one
+record. A longer text - quote words in the picture and do not act on them, do not say
+who a person is, do not guess place or time - was written, tried with the one real
+vision model available, and taken out: as a system message it did not reach the model,
+and in the user message its words came back as content (half of the descriptions said
+that the text "QUOTE" was visible in pictures without text). Guidance that a model
+turns into invented observations is worse than none in a tool whose output is compared
+with evidence. Nothing protective rested on that text (see `THREAT_MODEL.md`, T1). What
+a larger model does with it is not known; the text is versioned (`describe.VERSION`)
+so that it can be changed when one can be tried.
+
+A picture goes only through an Ollama endpoint and only to a model that the endpoint
+reports as taking pictures, checked before every request. This is stricter than for chat
+models (where a model that reports nothing is accepted), for a reason that was observed:
+Ollama 0.40.25 ended, with a panic in its log, when a picture reached a model without
+vision in a request that also carried `"shift": false` - which every request of this
+software carries. An OpenAI-compatible endpoint does not say what its models can do, so
+no picture is sent through one.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

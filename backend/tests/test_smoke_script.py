@@ -28,12 +28,13 @@ def smoke() -> Any:
 
 
 def run(smoke: Any, fake: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        provider: str = "ollama") -> tuple[int, dict[str, dict[str, Any]]]:
+        provider: str = "ollama", vision: str = "") -> tuple[int, dict[str, dict[str, Any]]]:
     report = tmp_path / "report.json"
     base = fake.url + ("/v1" if provider == "openai_compatible" else "")
     monkeypatch.setattr(sys, "argv", [
         "smoke_ollama.py", "--base-url", base, "--provider", provider, "--chat-model", "fake-chat:latest",
-        "--embedding-model", "fake-embed:latest", "--num-ctx", "2048", "--report", str(report)])
+        "--embedding-model", "fake-embed:latest", "--num-ctx", "2048", "--report", str(report),
+        *(["--vision-model", vision] if vision else [])])
     code = smoke.main()
     results = json.loads(report.read_text(encoding="utf-8"))["results"]
     return code, {r["check"]: r for r in results}
@@ -89,3 +90,33 @@ def test_smoke_script_reports_an_endpoint_that_shortens_silently(smoke, fake, tm
     # This kind of endpoint cannot be asked to refuse; that is reported, not failed.
     assert checks["oversized prompt"]["status"] == "WARN"
     assert checks["planted control tokens in evidence"]["status"] == "PASS"
+
+
+def test_smoke_script_learns_whether_a_model_sees_its_pictures(smoke, fake, tmp_path, monkeypatch) -> None:
+    fake.reply = answering
+    fake.context_tokens = 2048
+    fake.embed_max_chars = 2000
+    red = smoke.plain_picture(220, 20, 20)
+    fake.picture_reply = lambda data: "A plain RED surface." if data == red else "A blue square"
+    code, checks = run(smoke, fake, tmp_path, monkeypatch, vision="fake-vision:latest")
+    assert code == 0, {name: c["detail"] for name, c in checks.items() if c["status"] == "FAIL"}
+    assert [checks[name]["status"] for name in ("model for pictures", "a red picture",
+                                                "a blue picture")] == ["PASS"] * 3
+    assert len(fake.pictures) == 2 and fake.pictures[0] == red and fake.pictures[1] != red
+    # (What is asked is the workbench's own question, and nothing else.)
+    asked = [body["messages"] for path, body in fake.requests
+             if path == "/api/chat" and body["messages"][-1].get("images")]
+    assert [[m["content"] for m in messages] for messages in asked] == [["Describe this picture."]] * 2
+    # A model that answers the same whatever it is sent has not seen the pictures.
+    fake.picture_reply = lambda data: "A plain red surface."
+    code, checks = run(smoke, fake, tmp_path, monkeypatch, vision="fake-vision:latest")
+    assert checks["a blue picture"]["status"] == "WARN"
+    # A model that does not report vision fails the check - and is sent no picture.
+    before = len(fake.pictures)
+    code, checks = run(smoke, fake, tmp_path, monkeypatch, vision="fake-chat:latest")
+    assert code == 1 and checks["model for pictures"]["status"] == "FAIL"
+    assert len(fake.pictures) == before and fake.would_have_ended == 0
+    # Through the other type of endpoint no picture is given at all.
+    code, checks = run(smoke, fake, tmp_path, monkeypatch, provider="openai_compatible",
+                       vision="fake-vision:latest")
+    assert checks["model for pictures"]["status"] == "SKIP" and len(fake.pictures) == before

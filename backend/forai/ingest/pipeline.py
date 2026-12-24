@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -25,9 +26,10 @@ from forai.ingest.timestamps import parse_timestamp
 from forai.integrity import dataset_digest
 from forai.jobs import JobContext
 from forai.rag import guard
-from forai.util import dumps_preserving, replace_surrogates, sha256_hex, utc_now
+from forai.util import dumps_preserving, has_surrogate, replace_surrogates, sha256_hex, utc_now
 
 BATCH_SIZE = 1000
+log = logging.getLogger("forai.ingest")
 CHUNK_CHARS = 1200
 CHUNK_OVERLAP = 150
 SEARCH_TEXT_LIMIT = 1_000_000
@@ -116,6 +118,50 @@ def build_search_text(fields: dict[str, str], mapping: Mapping) -> tuple[str, bo
     if len(text) > SEARCH_TEXT_LIMIT:
         return text[:SEARCH_TEXT_LIMIT], True
     return text, False
+
+
+def storable(record: RawRecord) -> RawRecord:
+    """A record whose text can be stored and sent, whatever the importer handed over.
+
+    Half of a UTF-16 pair cannot be written as UTF-8: one such character in a field would
+    stop the import at the database and the preview at the response. An importer is meant
+    to deal with them where it knows how they were written (the JSON importer keeps the
+    escape in the original record). This is for the one that did not: the character is
+    shown as U+FFFD, and the record says so. The original record is not touched -
+    ``dumps_preserving`` writes such a character as its escape."""
+    if not (has_surrogate(record.locator) or any(has_surrogate(w) for w in record.warnings)
+            or any(has_surrogate(key) or has_surrogate(value) for key, value in record.fields.items())):
+        return record
+    fields: dict[str, str] = {}
+    for key, value in record.fields.items():
+        name = replace_surrogates(key)
+        while name in fields:
+            name = "_" + name
+        fields[name] = replace_surrogates(value)
+    return RawRecord(
+        locator=replace_surrogates(record.locator), fields=fields, original=record.original,
+        warnings=[*(replace_surrogates(w) for w in record.warnings),
+                  "holds half of a two-part character, which cannot be stored as text; it is shown as "
+                  "\ufffd in the fields (the original record keeps what the importer read)"])
+
+
+def _unforeseen(exc: Exception) -> ImportError_:
+    """An importer failed on something it was not written for. That is a defect of the
+    importer, and it is logged as one; to the examiner it is a file that could not be
+    read, said in a sentence."""
+    log.exception("an importer failed with something other than an import error")
+    return ImportError_(f"the importer stopped on something in this file that it was not written "
+                        f"for ({type(exc).__name__}); what was read before this point is kept")
+
+
+def _preview(importer: Importer, path: Path, options: dict[str, Any], limit: int) -> Any:
+    try:
+        return importer.preview(path, options, limit=limit)
+    except ImportError_ as exc:
+        raise Invalid(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - whatever an importer did not foresee in a file
+        raise Invalid(str(_unforeseen(exc)).replace("; what was read before this point is kept", ""),
+                      code="importer_failed") from exc
 
 
 def normalise(record: RawRecord, mapping: Mapping) -> dict[str, Any]:
@@ -358,10 +404,9 @@ def preview_source(conn: sqlite3.Connection, case: CaseRef, source_id: int, *,
         importer = candidates[0][0]
     else:
         raise Invalid("no importer recognises this file; choose one explicitly")
-    try:
-        preview = importer.preview(path, options, limit=limit)
-    except ImportError_ as exc:
-        raise Invalid(str(exc)) from exc
+    preview = _preview(importer, path, options, limit)
+    preview.records = [storable(record) for record in preview.records]
+    preview.fields = list(dict.fromkeys(replace_surrogates(name) for name in preview.fields))
     suggested = suggest_mapping(preview.fields)
     effective = mapping or suggested
     missing = [f for f in effective.referenced_fields() if f not in preview.fields]
@@ -425,10 +470,7 @@ def create_dataset(conn: sqlite3.Connection, case: CaseRef, actor: Actor, source
     evidence_item_id = evidence_item_id if evidence_item_id is not None else row["evidence_item_id"]
     _check_evidence(conn, evidence_item_id)
     path = source_path(case, row)
-    try:
-        effective = importer.preview(path, options, limit=1).options
-    except ImportError_ as exc:
-        raise Invalid(str(exc)) from exc
+    effective = _preview(importer, path, options, 1).options
     active = sum(1 for earlier in conn.execute(
         "SELECT importer, mapping_json FROM datasets WHERE source_file_id = ? AND withdrawn = 0"
         " AND status != 'failed'", (source_id,)) if _same_part(importer, effective, earlier))
@@ -571,21 +613,29 @@ def run_ingest(ctx: JobContext) -> None:
             batch: list[tuple[int, dict[str, Any]]] = []
             records = importer.iter_records(path, config["importer_options"],
                                             lambda n: ctx.set_progress(current=n))
-            try:
-                for seq, record in enumerate(records):
-                    if seq < next_seq:
-                        continue  # committed before the interruption
-                    batch.append((seq, normalise(record, mapping)))
-                    if len(batch) >= BATCH_SIZE:
+            numbered = enumerate(records)
+            while True:
+                try:
+                    seq, record = next(numbered)
+                except StopIteration:
+                    break
+                except Exception as exc:
+                    # The source stopped being readable part-way - with the importer's own
+                    # reason, or with something the importer did not foresee. What was read
+                    # before that point is kept, and the dataset is marked failed (never
+                    # complete).
+                    if batch:
                         flush(batch)
-                        batch = []
-                        ctx.check()
-            except ImportError_:
-                # The source stopped being readable part-way. What was read before that
-                # point is kept, and the dataset is marked failed (never complete).
-                if batch:
+                    if isinstance(exc, ImportError_):
+                        raise
+                    raise _unforeseen(exc) from exc
+                if seq < next_seq:
+                    continue  # committed before the interruption
+                batch.append((seq, normalise(storable(record), mapping)))
+                if len(batch) >= BATCH_SIZE:
                     flush(batch)
-                raise
+                    batch = []
+                    ctx.check()
             if batch:
                 flush(batch)
             ctx.set_progress(source["size_bytes"], source["size_bytes"], "verifying source file hash")
