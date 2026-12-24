@@ -249,6 +249,43 @@ file holds five parts, no macro, no external relationship and no field. It was o
 and converted to PDF by LibreOffice 24.2; it has never been opened in Microsoft Word
 (see `KNOWN_LIMITATIONS.md`).
 
+### D-30 PDF is read with pypdf, in a process of its own
+
+Reading text out of a PDF needs a parser of the format: cross-reference tables and
+streams, compressed objects, encryption, fonts and their mapping to Unicode. Written
+here, it would be a large piece of code whose mistakes are wrong evidence text. `pypdf`
+is used: pure Python, BSD-3-Clause, no dependency of its own on the Python versions
+supported here, stageable offline like every other wheel. It is the first runtime
+dependency added since Phase 1, and the only importer that is not standard library.
+
+A PDF parser working on a hostile file can be kept busy or made to use memory (this
+library has had such defects, and has since gained limits of its own). The parser
+therefore runs in a separate process (`importers/_pdf_child.py`) that is given the path
+and nothing else, imports nothing of the workbench, and writes one line per page. The
+importer waits a limited time for each line and ends the process when it stays silent,
+when the import is cancelled, or when a preview has what it needs. Rejected: the parser
+inside the server (a stuck import thread cannot be ended on any platform); a thread with
+a timeout (the same); `multiprocessing` (its start-up differs between platforms; a
+script and a pipe behave the same on Windows and Linux).
+
+Not added: a cryptography library, which the parser needs for AES-encrypted documents.
+Many "protected" PDFs are AES-encrypted with an empty password; they are refused with
+that reason. Adding the library is a decision of its own (a compiled dependency).
+
+The parser's version is part of the importer's version (`1+pypdf-<version>`), because a
+new version of the parser can give other text for the same file.
+
+### D-31 DOCX is read with the standard library, a paragraph or a table row per record
+
+The same reasoning as D-29 in the other direction: the text of a `.docx` is in a few
+XML parts, and what matters about it for review - deleted and inserted text of tracked
+changes, comments, hidden text, the addresses in links and fields, the document's own
+properties - is simple to read and easy to get subtly wrong by flattening. A document
+library would have given "the text" and hidden those distinctions. The reader shares the
+archive handling (`importers/_ooxml.py`) and the XML limits (`_xml.py`) with the
+workbook importer. A `.docx` does not store page numbers, so the locator is the number
+of the paragraph in its part, or the table and row.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

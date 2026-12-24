@@ -34,6 +34,7 @@ def load_builtin(extra_modules: tuple[str, ...] = ()) -> None:
                    "forai.ingest.importers.text_lines", "forai.ingest.importers.sqlite_table",
                    "forai.ingest.importers.xlsx_sheet", "forai.ingest.importers.xml_generic",
                    "forai.ingest.importers.html_text", "forai.ingest.importers.email_message",
+                   "forai.ingest.importers.docx_paragraphs", "forai.ingest.importers.pdf_pages",
                    *extra_modules):
         importlib.import_module(module)
 

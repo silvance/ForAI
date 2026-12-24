@@ -105,8 +105,8 @@ its records are never deleted, and it can be restored.
 
 Every importer reads a file format as it is defined, with nothing but what is in the
 file. None of them has been tested with files written by a particular forensic tool, and
-only the workbook importer has met a file written by another program at all (one written
-by LibreOffice). Check the preview against what you know the file holds.
+only the workbook, document and PDF importers have met a file written by another program
+at all (each one written by LibreOffice). Check the preview against what you know the file holds.
 
 | Format | One record is | What you should know |
 | --- | --- | --- |
@@ -118,9 +118,17 @@ by LibreOffice). Check the preview against what you know the file holds.
 | XML | an element at the place you name | The preview proposes the shallowest place where an element repeats; name another if that is not the record. Attributes are fields named `@name`. A document that declares entities is refused: such declarations can make a small file expand without end. |
 | HTML page | a row of a table, or a block of text | The page is not displayed and nothing it refers to is fetched. Scripts, style sheets and comments are not read. Text that a browser would hide **is** read - which is what you want, and worth knowing when you compare with a screenshot. |
 | E-mail (`.eml`, mbox) | a message | Header fields keep their names; the `Date` and `Received` fields are what the systems involved wrote and are not checked. Two `From` fields are both kept and pointed out. An HTML body is given as its text. Attachments are **listed, not imported**: name, type, size and SHA-256, so that you can match them with the files if you have them. In a mailbox, a body line beginning with `From ` that the writing program did not quote splits a message in two. |
+| Word document (`.docx`, `.docm`) | a paragraph, or a row of a table | **Tracked changes are kept apart:** text marked as deleted is in the field `deleted` and not in `text`; inserted text is in `text` and also in `inserted`; who changed it and when is in `changes_by`, as the file says. Comments, footnotes, headers and footers are records of their own. Text formatted as hidden is read, with a warning. The addresses of links and of fields (which a word processor might fetch) are kept as text; nothing is fetched. The first record is what the document says about itself - author, last author, created, modified - and a list of the pictures, embedded files and macros in it, each with its SHA-256; those are not imported and macros are never run. There are **no page numbers**: a `.docx` file does not store them. |
+| PDF | a page | The text of each page, in the order the file stores it - usually the reading order, not always; columns and tables are not put back together. **A scanned page has no text**: it becomes a record without text and with a warning, because no character recognition is done. Text that a word processor showed struck through is ordinary text in a PDF. Notes on a page and link addresses are fields of the page. The first record is what the document says about itself, its form field values, and its attachments by name, size and SHA-256. A document that needs a password is not read; one "protected" with an empty password is read only if it uses the older encryption method, otherwise it is refused with that reason. Nothing in a PDF is run. |
 
-Not read at all: PDF and word-processor documents, images, the old binary Office formats
-(`.xls`, `.doc`), Outlook stores (`.pst`, `.msg`), archives.
+Not read at all: images, the old binary Office formats (`.xls`, `.doc`), Outlook stores
+(`.pst`, `.msg`), archives.
+
+**A question about documents cites pages and paragraphs.** Every page or paragraph is a
+record, so an answer of the model (§8) refers to them one by one, and each reference
+opens the record with its place in the file (`page:3`, `docx:document;paragraph:12`).
+The model is given the passages the search selected, not the whole document, and the
+answer says how many.
 
 The question "this file has already been imported - import it again?" is asked when you
 import the same table or sheet of a file a second time, not for a second table or sheet.

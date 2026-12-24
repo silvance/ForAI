@@ -250,7 +250,9 @@ def test_sqlite_a_database_file_runs_nothing(tmp_path: Path) -> None:
         "INSERT INTO plain (a) VALUES ('x')",
         "CREATE TABLE gen (a, b GENERATED ALWAYS AS (upper(a)) VIRTUAL, c DEFAULT (datetime('now')))",
         "INSERT INTO gen (a, c) VALUES ('x', 'then')",
-        "CREATE TABLE gen_big (a, b GENERATED ALWAYS AS (printf('%.*c', 70000000, a)) VIRTUAL)",
+        # (Not printf('%.*c', 70000000, a): SQLite 3.45, which Python 3.12 brings on the hosted
+        # machines, gives NULL for it where 3.55 refuses - no oversized value either way.)
+        "CREATE TABLE gen_big (a, b GENERATED ALWAYS AS (hex(zeroblob(40000000)) || a) VIRTUAL)",
         "INSERT INTO gen_big (a) VALUES ('x')",
         "CREATE TABLE odd_default (a, b DEFAULT (sqlite_version()))", "INSERT INTO odd_default VALUES (1, 2)",
         "CREATE VIEW plain_view AS SELECT load_extension('evil') FROM secret",
@@ -260,7 +262,7 @@ def test_sqlite_a_database_file_runs_nothing(tmp_path: Path) -> None:
     assert [r.fields["a"] for r in table(path, table="plain")] == ["x"]
     # A generated column of a harmless built-in function is computed, as SQLite defines it ...
     assert table(path, table="gen")[0].fields == {"a": "x", "b": "X", "c": "then"}
-    # ... within the limit on one value: 70 million characters from one are not produced.
+    # ... within the limit on one value: 80 million characters from one are not produced.
     with pytest.raises(ImportError_, match="too big"):
         table(path, table="gen_big")
     # A default naming a function outside the short list: the table is refused, with the reason.

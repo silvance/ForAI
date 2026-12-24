@@ -86,7 +86,9 @@ backend/forai/
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic, text_lines, sqlite_table, xlsx_sheet,
-                            xml_generic (+ _xml.py: the parser limits), html_text, email_message
+                            xml_generic (+ _xml.py: the parser limits), html_text, email_message,
+                            docx_paragraphs (+ _ooxml.py: the archive), pdf_pages (+ _pdf_child.py:
+                            the parser, run as a separate process)
   search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store
   inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
   rag/                      prompt templates, injection guard, citation validation, run records;
@@ -225,6 +227,14 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   the file's schema, quoted, never from the request. `mailbox.mbox` opens its file for
   writing: do not use it. An importer of one part of a file names the choosing options in
   `part_options`.
+* The one importer with a third-party parser is `pdf_pages` (`docs/DECISIONS.md` D-30).
+  The parser stays in `_pdf_child.py`, which is run as a separate process, imports
+  nothing of `forai`, and is never imported by it; whatever it writes back is checked
+  value by value. Do not call `pypdf` from the server process, and do not add a second
+  such parser without the same separation.
+* Namespace names of file formats are identifiers, but they look like addresses:
+  `tests/test_offline_guarantees.py` allows only the Office Open XML ones. Match other
+  namespaces by how their names end (`docx_paragraphs.py`), do not widen the test.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.
   Malformed input is a 4xx, never a 500; add a case to
   `tests/test_hardening.py::test_malformed_input_is_a_client_error` for new endpoints.

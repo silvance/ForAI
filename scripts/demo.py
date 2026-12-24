@@ -32,6 +32,7 @@ from forai.main import create_app  # noqa: E402
 EVIDENCE = {"messages.csv": "SYN-EV-01", "calls.jsonl": "SYN-EV-01", "locations.tsv": "SYN-EV-01",
             "contacts.csv": "SYN-EV-01", "browser_history.json": "SYN-EV-02",
             "file_listing.csv": "SYN-EV-02", "calls.xlsx": "SYN-EV-02", "mail.mbox": "SYN-EV-02",
+            "statement.docx": "SYN-EV-02", "delivery_note.pdf": "SYN-EV-02",
             "app.sqlite": "SYN-EV-03", "backup.xml": "SYN-EV-03"}
 # sms.csv, device.log and report.html: no evidence item
 
@@ -65,6 +66,12 @@ FILES = {
                     "timestamps": {"timezone": "America/New_York"}},
     "mail.mbox": {"artifact_type": "e-mail", "timestamp_field": "Date", "actor_field": "From",
                   "recipients_field": "To", "title_field": "Subject", "original_id_field": "Message-ID"},
+    "statement.docx": {"artifact_type": "document text", "timestamp_field": "modified",
+                       "extra_timestamp_fields": ["created"], "actor_field": "lastModifiedBy",
+                       "title_field": "title"},
+    "delivery_note.pdf": {"artifact_type": "document page", "timestamp_field": "ModDate",
+                          "extra_timestamp_fields": ["CreationDate"], "actor_field": "Author",
+                          "title_field": "Title"},
 }
 
 

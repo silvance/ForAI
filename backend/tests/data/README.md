@@ -7,5 +7,11 @@ the importer reads what a real program writes.
 | File | Written by | From |
 |------|------------|------|
 | `libreoffice_typed.xlsx` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to xlsx` | `libreoffice_typed.fods`, written by hand |
+| `libreoffice_text.docx` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to docx:"MS Word 2007 XML"` | `libreoffice_text.fodt`, written by hand |
+| `libreoffice_text.pdf` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to pdf` | `libreoffice_text.fodt` |
 
-Nothing here was written by Microsoft Excel; see `docs/KNOWN_LIMITATIONS.md`.
+The text of `libreoffice_text.pdf` as the importer reads it was compared by hand with
+what `pdftotext` (poppler 24.02) gives for the same file.
+
+Nothing here was written by Microsoft Excel or Microsoft Word; see
+`docs/KNOWN_LIMITATIONS.md`.

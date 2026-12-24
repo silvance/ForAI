@@ -12,6 +12,24 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
 
 #### Added
 
+* **Documents: DOCX and PDF.**
+  * `docx_paragraphs` (standard library) - a paragraph or a table row per record;
+    text of tracked deletions in `deleted` and not in `text`, insertions in both `text`
+    and `inserted`, with author and date as the file states them; comments, footnotes,
+    headers and footers as records; hidden text read and warned about; link addresses
+    and field instructions kept as text; the document's properties and a list of the
+    pictures, embedded files and macros in it (size, SHA-256) as the first record.
+  * `pdf_pages` - the text of each page, notes and link addresses of the page, and a
+    first record with the document's description, form field values and attachments
+    (name, size, SHA-256). A page without text is a record with a warning: no OCR.
+    The parser is `pypdf` (**new runtime dependency**, pure Python, BSD-3-Clause; see
+    `docs/DECISIONS.md` D-30), run in a separate process that the importer ends when it
+    is silent for too long, when a preview has what it needs, or on failure.
+  * A question about documents cites pages and paragraphs: each is a record with its
+    place in the file as its locator.
+  * Synthetic data and the demonstration: `statement.docx`, `delivery_note.pdf`.
+  * Fixtures written by LibreOffice 24.2 for the document and PDF importers.
+
 * **Six more importers**, each for a file format, written with the standard library (no
   new dependency, no schema change). None has been tested with a file written by a
   forensic tool; see `docs/KNOWN_LIMITATIONS.md`.

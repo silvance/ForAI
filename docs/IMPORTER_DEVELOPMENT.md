@@ -4,9 +4,9 @@ An importer turns one family of files into a stream of records. Everything after
 (mapping, timestamp normalisation, hashing, duplicate flagging, indexing, audit) is done
 by the shared pipeline and is the same for every format.
 
-Eight importers are built in. Each is named after a file format and reads that format;
+Ten importers are built in. Each is named after a file format and reads that format;
 none knows the schema of any forensic product, and none has been tested against exports
-of any named tool. All use the Python standard library only.
+of any named tool. All but the PDF importer use the Python standard library only.
 
 | Name | Version | Reads | Module (`forai/ingest/importers/`) |
 | --- | --- | --- | --- |
@@ -18,6 +18,8 @@ of any named tool. All use the Python standard library only.
 | `xml_generic` | 1 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
 | `html_text` | 1 | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
 | `email_message` | 1 | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
+| `docx_paragraphs` | 1 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
+| `pdf_pages` | 1+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
 
 What the built-in importers do, as a reference for a new one:
 
@@ -78,6 +80,26 @@ What the built-in importers do, as a reference for a new one:
   written, the fields hold them decoded. Attachments are listed with name, type, size
   and SHA-256 and not stored. A message the parser cannot take is kept as text with a
   warning. Locators: `message:N` and, in a mailbox, `message:N;byte:O`.
+* **`docx_paragraphs`** reads the document part and the header, footer, footnote,
+  endnote and comment parts its relationships name, in that order. A paragraph is a
+  record; a table row is a record with its cells side by side. Text of a tracked
+  deletion is kept in `deleted` and out of `text`; inserted text is in both `text` and
+  `inserted`, with author and date as the file states them. Hidden text is text, with a
+  warning. Link addresses and field instructions are kept as text and never followed or
+  evaluated. Content repeated for older programs (`mc:Fallback`) is read once. The
+  first record holds the document's properties and lists every other file in the
+  archive (pictures, embedded objects, macros) with size and SHA-256. Locators:
+  `docx:<part>;paragraph:N`, `docx:<part>;table:T;row:R`, `docx:properties`.
+* **`pdf_pages`** does not parse the file itself: `pypdf` does, in a separate process
+  that is given the path and writes one JSON line per page (`DECISIONS.md` D-30). The
+  importer validates every value of every line (the lines are produced from a hostile
+  file), waits a limited time for each, and ends the process on silence, on an early
+  end of reading and on failure. A page is a record; a page without text is a record
+  without text and with a warning; a page the parser fails on is a record that says so.
+  The first record holds the document's own description (dates written out in ISO form,
+  as written in the stored record), form field values and attachments by name, size and
+  SHA-256. Locators: `page:N`, `pdf:document`. Because a new version of the parser can
+  give other text, its version is part of the importer's version.
 * Options sent by the client are validated; an unusable option (unknown encoding, a
   delimiter that is not one character, an unknown mode, a table the file does not list)
   raises `ImportError_`.
@@ -246,6 +268,6 @@ documentation must state exactly which product versions the samples came from.
 
 ## Planned formats
 
-See `docs/ROADMAP.md` and `docs/PHASE3_PLAN.md`: documents (PDF, DOCX) and images are
-planned in Phase 3 and do not exist yet. The old binary formats (`.xls`, `.doc`, `.msg`,
+See `docs/ROADMAP.md` and `docs/PHASE3_PLAN.md`: images are planned in Phase 3 and do
+not exist yet. The old binary formats (`.xls`, `.doc`, `.msg`,
 `.pst`) are not planned: reading them needs a parser this project does not have.

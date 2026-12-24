@@ -24,6 +24,8 @@ Never place genuine evidence in this repository.
 | `backup.xml` | XML backup of text messages, times written as UTC | the conversation of `messages.csv` as a second phone holds it, an empty time element, markup inside CDATA, a message with two addresses and no time, an instruction addressed to a model |
 | `report.html` | a saved page of a fictional gate system | a table of events with local times, a list with unclosed items, a script, a style sheet and a comment (none of them text), a link, an instruction addressed to a model in text a browser would hide |
 | `mail.mbox` | mailbox of three messages | an attachment, a folded header, a body line beginning with `From `, an encoded subject and a quoted-printable body, two `From` fields, an HTML-only body with a script, a remote image and hidden instruction text |
+| `statement.docx` | word-processor document | a tracked change (16 deleted, 22 inserted), a comment and a footnote, a table, a header, a link, a field that names an address, a text box stored twice, a picture, document properties with a different last author, hidden text with an instruction addressed to a model |
+| `delivery_note.pdf` | PDF of three pages, written object by object | a page of text with a note and a form field, a page that is only a picture (a "scan"), a page with a link and an instruction addressed to a model; an attachment and a script that is never run; dates in the document's description |
 
 `app.sqlite` is the one file that is not the same byte for byte on every machine: a
 database file records the version of the SQLite library that wrote it.

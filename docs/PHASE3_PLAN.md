@@ -35,7 +35,13 @@ package has to meet them:
 | 5 | Images | `ingest/importers/`, `inference/`, a task in `rag/tasks.py` | image files are registered with their metadata; a locally hosted vision model's description is a recorded run, marked as a model's and never searched as if it were evidence text without that mark |
 | 6 | LAN use | `security.py`, `auth/`, deployment guide | **not started without answers to Q-04**: which authentication, and whether several examiners work on one case at once |
 
-Packages 1, 2 and 3 are built. Package 3 reads six formats (plain text, one table of an
+Packages 1 to 4 are built. Package 4 reads DOCX (standard library: paragraphs and table
+rows, tracked changes kept apart, comments, notes, the document's properties) and PDF
+(text per page through `pypdf` in a separate process, D-30; no OCR, Q-17). A question
+over documents cites a page or a paragraph because each is a record; nothing was added
+to the prompt for it. Not built in package 4: summaries of a collection of documents
+and reports of contradictions between them (`ROADMAP.md`, Phase 3 item 2) - they are
+model tasks of their own and were not in this package's definition. Package 3 reads six formats (plain text, one table of an
 SQLite database, one sheet of an XLSX workbook, XML, HTML, e-mail as `.eml` or mbox); the
 import wizard shows the controls each importer has; one file of each format is in the
 synthetic data and in the demonstration. What it did not get: a file written by any

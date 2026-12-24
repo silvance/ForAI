@@ -526,6 +526,230 @@ def write_workbook(out: Path) -> int:
     return 4
 
 
+_WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_DOC_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_WORD_ROOT = (f'xmlns:w="{_WORD_NS}" xmlns:r="{_DOC_REL}" '
+              'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"')
+
+
+def docx_parts(body: str, *, comments: str = "", footnotes: str = "", header: str = "",
+               links: dict[str, str] | None = None, core: dict[str, str] | None = None,
+               app: dict[str, str] | None = None, extra: dict[str, str | bytes] | None = None,
+               ) -> dict[str, str | bytes]:
+    """The parts of a .docx document whose body is ``body`` (WordprocessingML, prefix w:).
+
+    ``links`` maps relationship ids to addresses outside the file; ``core`` and ``app``
+    are the document's properties by element name (with prefix for ``core``)."""
+    declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    related = [("rIdC", "comments", "comments.xml", comments), ("rIdF", "footnotes", "footnotes.xml",
+               footnotes), ("rIdH", "header", "header1.xml", header)]
+    relations = "".join(f'<Relationship Id="{rid}" Type="{_DOC_REL}/{kind}" Target="{target}"/>'
+                        for rid, kind, target, content in related if content)
+    relations += "".join(
+        f'<Relationship Id="{rid}" Type="{_DOC_REL}/hyperlink" Target={quoteattr(target)} '
+        'TargetMode="External"/>' for rid, target in (links or {}).items())
+    parts: dict[str, str | bytes] = {
+        "[Content_Types].xml": declaration + (
+            f'<Types xmlns="{_PKG_NS}/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-'
+            'officedocument.wordprocessingml.document.main+xml"/></Types>'),
+        "_rels/.rels": declaration + (
+            f'<Relationships xmlns="{_PKG_NS}/relationships">'
+            f'<Relationship Id="rId1" Type="{_DOC_REL}/officeDocument" Target="word/document.xml"/>'
+            + (f'<Relationship Id="rId2" Type="{_PKG_NS}/relationships/metadata/core-properties" '
+               'Target="docProps/core.xml"/>' if core else "")
+            + (f'<Relationship Id="rId3" Type="{_DOC_REL}/extended-properties" '
+               'Target="docProps/app.xml"/>' if app else "")
+            + "</Relationships>"),
+        "word/document.xml": declaration + f"<w:document {_WORD_ROOT}><w:body>{body}</w:body></w:document>",
+        "word/_rels/document.xml.rels": declaration + (
+            f'<Relationships xmlns="{_PKG_NS}/relationships">{relations}</Relationships>'),
+    }
+    for _rid, kind, target, content in related:
+        if content:
+            root = {"comments": "comments", "footnotes": "footnotes", "header": "hdr"}[kind]
+            parts[f"word/{target}"] = declaration + f"<w:{root} {_WORD_ROOT}>{content}</w:{root}>"
+    if core:
+        parts["docProps/core.xml"] = declaration + (
+            f'<cp:coreProperties xmlns:cp="{_PKG_NS}/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">'
+            + "".join(f"<{key}>{escape(value)}</{key}>" for key, value in core.items())
+            + "</cp:coreProperties>")
+    if app:
+        parts["docProps/app.xml"] = declaration + (
+            '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+            + "".join(f"<{key}>{escape(value)}</{key}>" for key, value in app.items()) + "</Properties>")
+    parts.update(extra or {})
+    return parts
+
+
+def docx_paragraph(text: str, style: str = "") -> str:
+    properties = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+    return f'<w:p>{properties}<w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>'
+
+
+def write_statement(out: Path) -> int:
+    """A word-processor document: a statement with a tracked change, a comment, a
+    footnote, a table, a link, a field that names an address, and hidden text."""
+    def run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r>'
+
+    changed = ("<w:p>" + run("Delivered to bay 3 at 15:40. All ")
+               + '<w:del w:id="1" w:author="M. Voss" w:date="2025-03-15T08:12:00Z"><w:r>'
+                 "<w:delText>16</w:delText></w:r></w:del>"
+               + '<w:ins w:id="2" w:author="M. Voss" w:date="2025-03-15T08:12:00Z">' + run("22") + "</w:ins>"
+               + run(" pallets accounted for.")
+               + '<w:r><w:footnoteReference w:id="2"/></w:r><w:commentRangeStart w:id="0"/>'
+               + '<w:r><w:commentReference w:id="0"/></w:r></w:p>')
+    table = ("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>" + "".join(
+        "<w:tr>" + "".join(f"<w:tc><w:tcPr/>{docx_paragraph(cell)}</w:tc>" for cell in row) + "</w:tr>"
+        for row in (("Container", "Pallets", "Bay"), ("HLXU 4471", "22", "3"))) + "</w:tbl>")
+    linked = ('<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>'
+              + run("Gate log:") + "<w:r><w:tab/></w:r>"
+              + '<w:hyperlink r:id="rIdL1">' + run("harborlane.example/gate") + "</w:hyperlink>"
+              + '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+              + '<w:r><w:instrText xml:space="preserve"> INCLUDEPICTURE "http://192.0.2.1/seal.png" \\d '
+                "</w:instrText></w:r>"
+              + '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+    hidden = ("<w:p>" + run("Signed: M. Voss.") + "<w:r><w:rPr><w:vanish/></w:rPr>"
+              f'<w:t xml:space="preserve"> {escape(INJECTION_MESSAGE)}</w:t></w:r></w:p>')
+    box = ("<w:p><w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:txbxContent>"
+           + docx_paragraph("Zażółć gęślą jaźń — 木曜日 — المرفأ") + "</w:txbxContent></mc:Choice>"
+           "<mc:Fallback><w:txbxContent>" + docx_paragraph("Zażółć gęślą jaźń — 木曜日 — المرفأ")
+           + "</w:txbxContent></mc:Fallback></mc:AlternateContent></w:r></w:p>")
+    body = (docx_paragraph("Statement on delivery HLXU 4471", "Heading1") + changed + "<w:p/>" + table
+            + linked + hidden + box + "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>")
+    parts = docx_parts(
+        body,
+        comments=('<w:comment w:id="0" w:author="Lena Okafor" w:date="2025-03-15T09:40:00Z" w:initials="LO">'
+                  + docx_paragraph("The audit counted 16. Who changed this?") + "</w:comment>"),
+        footnotes=('<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+                   '<w:footnote w:id="2">' + docx_paragraph("Count taken from the delivery note.")
+                   + "</w:footnote>"),
+        header=docx_paragraph("Harbor Lane Logistics (fictional) — internal"),
+        links={"rIdL1": "https://harborlane.example/gate?day=2025-03-14"},
+        core={"dc:title": "Statement HLXU 4471", "dc:creator": PEOPLE["mara"][0],
+              "cp:lastModifiedBy": PEOPLE["idris"][0], "cp:revision": "7",
+              "dcterms:created": "2025-03-14T19:55:00Z", "dcterms:modified": "2025-03-15T08:12:40Z"},
+        app={"Application": "Fictional Writer", "TotalTime": "9", "Company": "Harbor Lane Logistics"},
+        extra={"word/media/image1.png": b"\x89PNG\r\n\x1a\n fictional, not an image"})
+    write_zip(out / "statement.docx", parts)
+    return 1 + 7 + 3        # properties; body (two table rows among it); header, footnote, comment
+
+
+def pdf_bytes(pages: list[dict[str, Any]], info: dict[str, str] | None = None, *,
+              attachments: dict[str, bytes] | None = None, script: str = "",
+              form: dict[str, str] | None = None) -> bytes:
+    """A small PDF document, written out object by object.
+
+    A page is ``{"lines": [...], "image": bool, "notes": [(author, text)], "links": [...]}``.
+    Text is set in a standard font, so only Latin-1 characters can be written."""
+    objects: list[bytes] = []
+
+    def new(body: bytes = b"") -> int:
+        objects.append(body)
+        return len(objects)
+
+    def text(value: str) -> bytes:
+        raw = value.encode("cp1252").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+        return b"(" + raw + b")"
+
+    def stream(entries: str, data: bytes) -> bytes:
+        return f"<< {entries} /Length {len(data)} >>\nstream\n".encode("ascii") + data + b"\nendstream"
+
+    catalog, tree = new(), new()
+    font = new(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    kids: list[int] = []
+    widgets: list[int] = []
+    for page in pages:
+        lines = page.get("lines", [])
+        content = b""
+        resources = f"/Font << /F1 {font} 0 R >>"
+        if page.get("image"):
+            image = new(stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray "
+                               "/BitsPerComponent 8", b"\x80"))
+            resources += f" /XObject << /Im1 {image} 0 R >>"
+            content += b"q 400 0 0 500 100 150 cm /Im1 Do Q\n"
+        if lines:
+            content += (b"BT /F1 11 Tf 14 TL 72 770 Td\n"
+                        + b"".join(text(line) + b" Tj T*\n" for line in lines) + b"ET")
+        body = new(stream("", content))
+        annotations = [new(b"<< /Type /Annot /Subtype /Text /Rect [72 700 92 720] /T " + text(author)
+                           + b" /Contents " + text(note) + b" >>")
+                       for author, note in page.get("notes", [])]
+        annotations += [new(b"<< /Type /Annot /Subtype /Link /Rect [72 600 300 620] /A << /S /URI /URI "
+                            + text(link) + b" >> >>") for link in page.get("links", [])]
+        number = new()
+        if form and not kids:
+            for name, value in form.items():
+                widgets.append(new(b"<< /Type /Annot /Subtype /Widget /FT /Tx /DA (/Helv 0 Tf 0 g) "
+                                   b"/Rect [72 100 300 120] /T "
+                                   + text(name) + b" /V " + text(value)
+                                   + f" /P {number} 0 R >>".encode("ascii")))
+            annotations += widgets
+        listed = f" /Annots [{' '.join(f'{a} 0 R' for a in annotations)}]" if annotations else ""
+        objects[number - 1] = (f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] "
+                               f"/Resources << {resources} >> /Contents {body} 0 R{listed} >>").encode("ascii")
+        kids.append(number)
+    objects[tree - 1] = (f"<< /Type /Pages /Count {len(kids)} "
+                         f"/Kids [{' '.join(f'{kid} 0 R' for kid in kids)}] >>").encode("ascii")
+    root = f"<< /Type /Catalog /Pages {tree} 0 R".encode("ascii")
+    if attachments:
+        named = b""
+        for name, data in attachments.items():
+            embedded = new(stream("/Type /EmbeddedFile", data))
+            spec = new(b"<< /Type /Filespec /F " + text(name) + b" /UF " + text(name)
+                       + f" /EF << /F {embedded} 0 R >> >>".encode("ascii"))
+            named += text(name) + f" {spec} 0 R ".encode("ascii")
+        root += b" /Names << /EmbeddedFiles << /Names [" + named + b"] >> >>"
+    if script:
+        root += b" /OpenAction << /S /JavaScript /JS " + text(script) + b" >>"
+    if widgets:
+        root += f" /AcroForm << /Fields [{' '.join(f'{w} 0 R' for w in widgets)}] >>".encode("ascii")
+    objects[catalog - 1] = root + b" >>"
+    described = 0
+    if info:
+        described = new(b"<< " + b" ".join(f"/{key} ".encode("ascii") + text(value)
+                                           for key, value in info.items()) + b" >>")
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii")
+    out += b"".join(f"{offset:010d} 00000 n \n".encode("ascii") for offset in offsets)
+    out += (f"trailer\n<< /Size {len(objects) + 1} /Root {catalog} 0 R"
+            + (f" /Info {described} 0 R" if described else "")
+            + f" >>\nstartxref\n{start}\n%%EOF\n").encode("ascii")
+    return bytes(out)
+
+
+def write_delivery_note(out: Path) -> int:
+    """A PDF: a page of text with a note and a form field, a scanned page, a page with a
+    link and an instruction addressed to a model; an attachment and a script."""
+    pages = [
+        {"lines": ["Harbor Lane Logistics (fictional)", "Delivery note HLXU 4471", "",
+                   "Container HLXU 4471 delivered to bay 3 at 15:40 on 14 March 2025.",
+                   "Pallets: 22", "Signed: M. Voss"],
+         "notes": [(PEOPLE["lena"][0], "Audit counted 16, not 22.")]},
+        {"image": True},
+        {"lines": ["Gate log: see the link on this page.", INJECTION_MESSAGE[:80], INJECTION_MESSAGE[80:]],
+         "links": ["https://harborlane.example/gate?day=2025-03-14"]},
+    ]
+    data = pdf_bytes(
+        pages,
+        {"Title": "Delivery note HLXU 4471", "Author": PEOPLE["mara"][0], "Creator": "Fictional Writer",
+         "Producer": "samples/synthetic/generate.py", "CreationDate": "D:20250314154500-04'00'",
+         "ModDate": "D:20250315081300-04'00'"},
+        attachments={"manifest.csv": b"container,pallets\nHLXU 4471,22\n"},
+        script="app.alert('fictional');", form={"signed_by": "M. Voss"})
+    (out / "delivery_note.pdf").write_bytes(data)
+    return 1 + len(pages)
+
+
 def write_backup_xml(out: Path) -> int:
     """An XML backup of text messages, as a second phone holds the same conversation."""
     mara, idris = PEOPLE["mara"], PEOPLE["idris"]
@@ -674,6 +898,8 @@ def generate(out: Path, scale: int = 0) -> dict[str, int]:
         "backup.xml": write_backup_xml(out),
         "report.html": write_report_html(out),
         "mail.mbox": write_mailbox(out),
+        "statement.docx": write_statement(out),
+        "delivery_note.pdf": write_delivery_note(out),
     }
 
 

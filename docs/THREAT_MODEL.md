@@ -219,7 +219,22 @@ Controls
   it cannot take is kept as text. Attachments are hashed in memory and never written or
   opened; message size, header count and part count are limited. An HTML body goes
   through the HTML reader above.
-* Still to be reviewed when they are built: PDF, DOCX, images.
+* **Word documents** are the same kind of archive as workbooks and are read with the same
+  precautions. Field instructions (`INCLUDEPICTURE`, `INCLUDETEXT`, `DDE` and the like)
+  and link addresses are stored as text for the examiner to see; nothing evaluates
+  them. Macros are listed by name and hash and never read as code.
+* **PDF** is the one format parsed by third-party code (`pypdf`). The parser runs in a
+  separate process started without a shell, in Python's isolated mode, with the path of
+  the file as its only input; it imports nothing of the workbench and has no handle to
+  the case database. What it writes back is treated as untrusted: every line is size-
+  limited, parsed as JSON and every value checked for its kind before use. The importer
+  ends the process when it is silent too long, when the import ends early, and on any
+  failure, so a file made to occupy the parser costs one failed import. Scripts,
+  launch actions and form submissions in a PDF are never executed (the parser has no
+  such facility); their presence is reported. *Residual:* the process has the examiner's
+  rights like the workbench itself, so a defect in the parser that allowed code
+  execution would not be contained by it; and it is limited in time, not in memory.
+* Still to be reviewed when it is built: images.
 
 ### T3 Cross-case data exposure
 

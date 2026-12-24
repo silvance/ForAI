@@ -307,14 +307,15 @@ Not shown by any of this: anything listed in the table above.
 
 ## Ingestion
 
-* Formats: delimited text, JSON, plain text, SQLite, XLSX, XML, HTML and e-mail (`.eml`,
-  mbox). No PDF, DOCX, images or archives yet, and none of the old binary formats
+* Formats: delimited text, JSON, plain text, SQLite, XLSX, XML, HTML, e-mail (`.eml`,
+  mbox), DOCX and PDF. No images or archives yet, and none of the old binary formats
   (`.xls`, `.doc`, `.msg`, `.pst`).
 * **None of the importers has read a file written by a forensic tool.** They were built
-  from the definitions of the formats and tested with files this project generates. One
-  workbook written by LibreOffice 24.2 is the only file from another program any of them
-  has met; no workbook written by Microsoft Excel, no database written by a phone
-  application, no mailbox written by a mail program. Compare the preview with what you
+  from the definitions of the formats and tested with files this project generates. A
+  workbook, a document and a PDF written by LibreOffice 24.2 are the only files from
+  another program any of them has met; no file written by Microsoft Office or by Adobe
+  software, no database written by a phone application, no mailbox written by a mail
+  program. Compare the preview with what you
   know the file holds.
 * One record per row / array element / line / element / message. Relationships between
   records (threads, attachments, parent/child items) are not modelled.
@@ -360,6 +361,31 @@ Not shown by any of this: anything listed in the table above.
   are not checked; `Received` fields are stored, not interpreted. Messages larger than
   64 MiB stop the import.
 * **Plain text.** No structure is recognised in a line: no timestamp, level or field.
+* **DOCX.** No page numbers (the file does not store them). Text in charts, diagrams
+  and embedded objects is not read; a picture is listed by name and hash, not looked at.
+  Tracked changes are read as the file marks them: a change that was accepted or
+  rejected before the file was saved is no longer in it. Changes of formatting, moved
+  paragraphs' pairing, and the resolved state of comments are not read. A paragraph's
+  list number or bullet is not part of its text (it is computed when the document is
+  laid out). Custom properties and the document's theme, styles and settings are not
+  read. `.doc`, `.rtf`, `.odt` and password-protected documents are not read.
+* **PDF.** Text comes out in the order the file stores it; multi-column pages, tables
+  and text placed out of order can read wrongly, and words can be joined or split where
+  the file positions letters one by one. **No OCR**: a scanned document gives pages
+  without text (each with a warning), and text inside pictures is never read. Text that
+  is on the page but invisible (white on white, behind a picture, outside the page) is
+  read like any other, without a mark. Characters of fonts that give no Unicode mapping
+  come out wrong or as symbol characters; the record warns when it can tell. AES-
+  encrypted documents - also those with an empty password - and documents that need a
+  password are refused. Digital signatures are not checked, the XMP metadata packet,
+  bookmarks, layers and earlier versions of the file kept in incremental updates are
+  not read. The text depends on the version of the parser (`pypdf`), which is recorded
+  with each dataset; the same file imported with another version can differ.
+* **The PDF reader runs as a separate process** which the import ends if it is silent
+  for 180 seconds. A very slow machine or an enormous single page can reach that limit
+  on a harmless file. The process is limited in time, not in memory: a file that makes
+  the parser use much memory can slow the workstation until the parser's own limits or
+  the operating system stop it.
 * The header-row number shown by the import wizard was the importer's internal count
   (one less than the line) until this version; it is now the line or row as a person
   counts it. Imports made earlier are unaffected: the option stored with a dataset is the
