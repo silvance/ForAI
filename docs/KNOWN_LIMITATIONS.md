@@ -307,10 +307,63 @@ Not shown by any of this: anything listed in the table above.
 
 ## Ingestion
 
-* Formats: delimited text and JSON only. No XLSX, HTML, PDF, DOCX, e-mail, SQLite, XML,
-  images or archives yet.
-* One record per CSV row / JSON array element / JSON line. Relationships between records
-  (threads, attachments, parent/child items) are not modelled.
+* Formats: delimited text, JSON, plain text, SQLite, XLSX, XML, HTML and e-mail (`.eml`,
+  mbox). No PDF, DOCX, images or archives yet, and none of the old binary formats
+  (`.xls`, `.doc`, `.msg`, `.pst`).
+* **None of the importers has read a file written by a forensic tool.** They were built
+  from the definitions of the formats and tested with files this project generates. One
+  workbook written by LibreOffice 24.2 is the only file from another program any of them
+  has met; no workbook written by Microsoft Excel, no database written by a phone
+  application, no mailbox written by a mail program. Compare the preview with what you
+  know the file holds.
+* One record per row / array element / line / element / message. Relationships between
+  records (threads, attachments, parent/child items) are not modelled.
+* **SQLite.** One table per import. What is only in a write-ahead log (`-wal`) beside the
+  database is not read - only the one file is registered - so a database copied while its
+  application was running can be missing its newest rows; the preview says when the file
+  is in that mode, not whether rows are missing. Deleted rows and free pages are not
+  looked at: this is not a recovery tool. Views and virtual tables are not read. A
+  binary value is stored as its length and SHA-256 only. A table one of whose column
+  defaults names a function outside a short fixed list cannot be read at all, and a
+  database whose schema uses a function SQLite itself calls unsafe is refused whole;
+  both refusals say why. A table without row identifiers is read in the order of its
+  values, so a row's number is its place in that order, not something the file stores.
+* **XLSX.** Cells hold what the file stores, not what a spreadsheet program displays:
+  numbers are not rounded to their format, a formula's value is whatever the program
+  saved last (nothing is calculated; a file never opened in a program may hold none),
+  and merged cells have their value in the first cell only. Dates: a number is taken for
+  a date when its cell's number format is a date or time format, by the format's built-in
+  number or by reading its pattern; an unusual custom format can be misjudged either
+  way, and the stored record keeps the number and the format. Days before 1 March 1900
+  are counted differently by different programs (observed with the LibreOffice file) and
+  carry a warning. The time zone of a date in a workbook is never stored in the file.
+  Password-protected workbooks, `.xls` and `.xlsb` are not read. Comments, charts,
+  images, defined names and macros are ignored (macros are never run).
+* **XML.** A document that declares entities - also harmless ones - is refused, and so
+  is one in an encoding of several bytes per character other than UTF-8 and UTF-16. One place in the
+  document is the record; records of two kinds in one file need two imports. Namespaces
+  are not resolved: an element is named as written, prefix included, so the same element
+  under two prefixes has two names.
+* **HTML.** Text is taken block by block from the markup as written; it is not laid out,
+  so text that a style sheet hides, reorders or generates is read as it stands in the
+  file, and what a script would have written is absent. A table's cells spanning rows or
+  columns are not expanded, and a table used for page layout gives records of little
+  meaning. Encodings declared by the page other than UTF-8, Windows-1252 and Latin-1 fall
+  back to detection.
+* **E-mail.** Attachments are listed (name, type, size, SHA-256), not imported. A
+  message attached to a message is listed by its subject, sender and date, without a
+  hash (its bytes as attached are not what the parser gives back), and nothing it holds
+  is imported or searched. Mbox is a convention with several
+  dialects: a message begins at a line starting with `From ` after an empty line, and a
+  body line that begins so and was not quoted by the writing program splits a message.
+  Addresses in header fields are not parsed into people; signatures (S/MIME, PGP, DKIM)
+  are not checked; `Received` fields are stored, not interpreted. Messages larger than
+  64 MiB stop the import.
+* **Plain text.** No structure is recognised in a line: no timestamp, level or field.
+* The header-row number shown by the import wizard was the importer's internal count
+  (one less than the line) until this version; it is now the line or row as a person
+  counts it. Imports made earlier are unaffected: the option stored with a dataset is the
+  internal one.
 * Timestamps: only fields the examiner maps as timestamps are normalised. A value that
   cannot be converted without guessing is given the status *ambiguous* and no UTC value:
   undeterminable day/month order, a local time that occurs twice or not at all at a

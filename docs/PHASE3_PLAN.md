@@ -35,7 +35,12 @@ package has to meet them:
 | 5 | Images | `ingest/importers/`, `inference/`, a task in `rag/tasks.py` | image files are registered with their metadata; a locally hosted vision model's description is a recorded run, marked as a model's and never searched as if it were evidence text without that mark |
 | 6 | LAN use | `security.py`, `auth/`, deployment guide | **not started without answers to Q-04**: which authentication, and whether several examiners work on one case at once |
 
-Packages 1 and 2 are built. Package 2 ended up in the Entities page and in the record
+Packages 1, 2 and 3 are built. Package 3 reads six formats (plain text, one table of an
+SQLite database, one sheet of an XLSX workbook, XML, HTML, e-mail as `.eml` or mbox); the
+import wizard shows the controls each importer has; one file of each format is in the
+synthetic data and in the demonstration. What it did not get: a file written by any
+forensic tool, by Microsoft Excel or by a mail program (see `KNOWN_LIMITATIONS.md`).
+Package 2 ended up in the Entities page and in the record
 view (which the Timeline page shows too), not in a view of its own on the Timeline page:
 the question "what is near this record" starts from a record.
 

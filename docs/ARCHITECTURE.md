@@ -113,8 +113,17 @@ register source  ->  sniff format  ->  preview + suggested mapping  ->  examiner
 ```
 
 * **Importers** are plug-ins implementing a small interface (`sniff`, `preview`,
-  `iter_records`). The core never inspects a file format itself. Phase 1 ships generic
-  CSV/TSV and JSON/JSON Lines importers. See `IMPORTER_DEVELOPMENT.md`.
+  `iter_records`). The core never inspects a file format itself. Eight are built in,
+  each named after a file format and written with the standard library only: delimited
+  text, JSON / JSON Lines, plain text, one table of an SQLite database, one sheet of an
+  XLSX workbook, XML, HTML, and e-mail (a message or an mbox mailbox). The formats that
+  can describe themselves expensively are read defensively: the database read-only and
+  immutable with an authorizer that permits reading one table and nothing else; XML and
+  the XML inside a workbook with entity declarations refused and depth limited; the
+  workbook's archive without following anything that points outside it; HTML and mail
+  without rendering, fetching or running anything. An importer that reads one part of a
+  file (a table, a sheet) says which options choose the part, so that importing a second
+  part is not mistaken for a repeated import. See `IMPORTER_DEVELOPMENT.md`.
 * **Mapping** is data, not code: which source field is the primary timestamp, the title,
   the actor, the recipients, the original identifier and path, which further fields are
   timestamps, which fields to leave out of the search text, plus time-zone, date-order

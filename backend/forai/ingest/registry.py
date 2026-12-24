@@ -31,6 +31,9 @@ def all_importers() -> list[Importer]:
 
 def load_builtin(extra_modules: tuple[str, ...] = ()) -> None:
     for module in ("forai.ingest.importers.csv_generic", "forai.ingest.importers.json_generic",
+                   "forai.ingest.importers.text_lines", "forai.ingest.importers.sqlite_table",
+                   "forai.ingest.importers.xlsx_sheet", "forai.ingest.importers.xml_generic",
+                   "forai.ingest.importers.html_text", "forai.ingest.importers.email_message",
                    *extra_modules):
         importlib.import_module(module)
 

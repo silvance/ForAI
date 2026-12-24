@@ -68,6 +68,10 @@ class Importer(ABC):
     version: str
     label: str
     extensions: tuple[str, ...] = ()
+    # Options that choose a part of the file (a table, a sheet). Two datasets of one file
+    # that differ in one of these hold different records, and the second needs no
+    # confirmation as a repeated import.
+    part_options: tuple[str, ...] = ()
 
     @abstractmethod
     def sniff(self, path: Path, head: bytes) -> SniffResult | None:

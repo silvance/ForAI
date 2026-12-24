@@ -31,7 +31,9 @@ from forai.main import create_app  # noqa: E402
 
 EVIDENCE = {"messages.csv": "SYN-EV-01", "calls.jsonl": "SYN-EV-01", "locations.tsv": "SYN-EV-01",
             "contacts.csv": "SYN-EV-01", "browser_history.json": "SYN-EV-02",
-            "file_listing.csv": "SYN-EV-02"}       # sms.csv: no evidence item
+            "file_listing.csv": "SYN-EV-02", "calls.xlsx": "SYN-EV-02", "mail.mbox": "SYN-EV-02",
+            "app.sqlite": "SYN-EV-03", "backup.xml": "SYN-EV-03"}
+# sms.csv, device.log and report.html: no evidence item
 
 FILES = {
     "messages.csv": {"artifact_type": "chat message", "timestamp_field": "Timestamp",
@@ -51,6 +53,18 @@ FILES = {
                      "timestamps": {"timezone": "America/New_York"}},
     "sms.csv": {"artifact_type": "text message", "timestamp_field": "Time", "actor_field": "Sender",
                 "recipients_field": "Recipients"},
+    # One file of each of the other formats that are read.
+    "device.log": {"artifact_type": "log line"},
+    "app.sqlite": {"artifact_type": "chat message", "timestamp_field": "sent_at", "actor_field": "sender",
+                   "original_id_field": "id", "timestamps": {"epoch": "webkit"}},
+    "calls.xlsx": {"artifact_type": "call", "timestamp_field": "Started", "actor_field": "From",
+                   "recipients_field": "To", "original_id_field": "Call ID",
+                   "timestamps": {"timezone": "America/New_York"}},
+    "backup.xml": {"artifact_type": "text message", "timestamp_field": "time", "original_id_field": "@id"},
+    "report.html": {"artifact_type": "report line", "timestamp_field": "Time",
+                    "timestamps": {"timezone": "America/New_York"}},
+    "mail.mbox": {"artifact_type": "e-mail", "timestamp_field": "Date", "actor_field": "From",
+                  "recipients_field": "To", "title_field": "Subject", "original_id_field": "Message-ID"},
 }
 
 
@@ -70,13 +84,14 @@ def seed(base: str, fake_url: str, data: Path) -> None:
         case = ok(c.post("/api/cases", json={
             "case_number": "SYN-2025-001", "name": "Harbor Lane (synthetic)",
             "description": "Fictional demonstration data. Not evidence."}))["case_uuid"]
-        # Two evidence items, so that there is something to compare across; one file is
-        # left without an item on purpose (comparisons count what they leave out).
+        # Three evidence items, so that there is something to compare across; some files
+        # are left without an item on purpose (comparisons count what they leave out).
         items = {number: ok(c.post(f"/api/cases/{case}/evidence", json={
             "evidence_number": number, "description": description, "item_type": kind}))["id"]
             for number, description, kind in (
                 ("SYN-EV-01", "Phone (fictional)", "mobile phone"),
-                ("SYN-EV-02", "Laptop (fictional)", "computer"))}
+                ("SYN-EV-02", "Laptop (fictional)", "computer"),
+                ("SYN-EV-03", "Second phone (fictional)", "mobile phone"))}
         for name, mapping in FILES.items():
             path = data / name
             src = ok(c.post(f"/api/cases/{case}/sources/upload", params={"filename": name},

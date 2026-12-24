@@ -25,8 +25,9 @@ not make findings.
   a hash-manifested archive, import (the archive and the database in it are checked
   before anything is accepted), delete with typed confirmation. Source files registered
   by path without copying stay outside the case folder and outside its archive.
-* **Ingestion** – generic CSV/TSV and JSON/JSON Lines importers behind a plug-in
-  interface. The examiner confirms the field mapping, including the time zone to assume
+* **Ingestion** – importers behind a plug-in interface, each for a file format and none
+  for a particular tool: delimited text, JSON / JSON Lines, plain text, SQLite (one
+  table), XLSX (one sheet), XML, HTML, and e-mail (`.eml`, mbox). The examiner confirms the field mapping, including the time zone to assume
   for timestamps that carry none (default: unknown). Each original record is stored as it
   was read, beside any normalised value: JSON key order, number spellings and repeated
   keys are kept. Source files are only ever read, and are hashed before and after each

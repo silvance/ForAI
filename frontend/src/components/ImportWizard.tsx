@@ -8,9 +8,9 @@ import type { EvidenceItem, Mapping, PreviewResult, SourceFile } from "../api/ty
 import { formatBytes, formatUtc } from "../lib/format";
 import { useApp } from "../state/app";
 import { ErrorNote, Modal, Note, TsBadge } from "./common";
+import { changedOptions, ImporterOptions } from "./ImporterOptions";
 import { MappingForm } from "./MappingForm";
 
-const DELIMITER_LABEL: Record<string, string> = { ",": "comma ( , )", "\t": "tab", ";": "semicolon ( ; )", "|": "pipe ( | )" };
 
 export function ImportWizard({
   caseUuid,
@@ -79,7 +79,7 @@ export function ImportWizard({
   // Changing how the file is read can change the field list, so the mapping is
   // suggested afresh; changing the mapping keeps the options.
   const changeOption = (key: string, value: unknown) => {
-    const next = { ...options, [key]: value };
+    const next = changedOptions(options, key, value);
     setOptions(next);
     void runPreview(importer, next, null);
   };
@@ -116,10 +116,7 @@ export function ImportWizard({
   };
 
   const choices = preview?.choices ?? {};
-  const isCsv = "delimiter" in options || "header_row" in options;
-  const isJson = "mode" in options || "record_path" in options;
   const fields = preview?.fields ?? [];
-  const recordPaths = ((choices.record_path as unknown[]) ?? []).map((p) => String(p));
 
   return (
     <Modal
@@ -199,109 +196,11 @@ export function ImportWizard({
                     ))}
                   </select>
                   <span className="hint">
-                    {preview.importer.label} v{preview.importer.version} — generic importer; no tool-specific
-                    layout is assumed.
+                    {preview.importer.label} v{preview.importer.version} — reads the file format; no layout of
+                    a particular tool is assumed.
                   </span>
                 </div>
-                <div className="field">
-                  <label htmlFor="wiz-encoding">Text encoding</label>
-                  <select
-                    id="wiz-encoding"
-                    value={String(options.encoding ?? "")}
-                    onChange={(e) => changeOption("encoding", e.target.value)}
-                  >
-                    {[...new Set([String(options.encoding ?? ""), ...((choices.encoding as string[]) ?? [])])]
-                      .filter(Boolean)
-                      .map((encoding) => (
-                        <option key={encoding} value={encoding}>
-                          {encoding}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                {isCsv ? (
-                  <>
-                    <div className="field">
-                      <label htmlFor="wiz-delimiter">Delimiter</label>
-                      <select
-                        id="wiz-delimiter"
-                        value={String(options.delimiter ?? ",")}
-                        onChange={(e) => changeOption("delimiter", e.target.value)}
-                      >
-                        {((choices.delimiter as string[]) ?? [",", "\t", ";", "|"]).map((d) => (
-                          <option key={d} value={d}>
-                            {DELIMITER_LABEL[d] ?? d}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wiz-header-row">Header row (line number)</label>
-                      <input
-                        id="wiz-header-row"
-                        type="number"
-                        min={1}
-                        value={Number(options.header_row ?? 1)}
-                        disabled={options.has_header === false}
-                        onChange={(e) => changeOption("header_row", Math.max(1, Number(e.target.value) || 1))}
-                      />
-                      <label className="check">
-                        <input
-                          type="checkbox"
-                          checked={options.has_header !== false}
-                          onChange={(e) => changeOption("has_header", e.target.checked)}
-                        />
-                        File has a header row
-                      </label>
-                    </div>
-                  </>
-                ) : null}
-                {isJson ? (
-                  <>
-                    <div className="field">
-                      <label htmlFor="wiz-mode">Structure</label>
-                      <select
-                        id="wiz-mode"
-                        value={String(options.mode ?? "document")}
-                        onChange={(e) => changeOption("mode", e.target.value)}
-                      >
-                        {((choices.mode as string[]) ?? ["document", "jsonl"]).map((mode) => (
-                          <option key={mode} value={mode}>
-                            {mode === "jsonl" ? "JSON Lines (one record per line)" : "Single JSON document"}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {options.mode !== "jsonl" ? (
-                      <div className="field">
-                        <label htmlFor="wiz-record-path">Record path</label>
-                        <input
-                          id="wiz-record-path"
-                          type="text"
-                          list="wiz-record-paths"
-                          defaultValue={String(options.record_path ?? "")}
-                          key={String(options.record_path ?? "")}
-                          onBlur={(e) => {
-                            if (e.target.value !== String(options.record_path ?? ""))
-                              changeOption("record_path", e.target.value);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                          }}
-                        />
-                        <datalist id="wiz-record-paths">
-                          {recordPaths.map((path) => (
-                            <option key={path} value={path} />
-                          ))}
-                        </datalist>
-                        <span className="hint">
-                          Where the array of records sits in the document
-                          {recordPaths.length ? ` — found: ${recordPaths.map((p) => p || "(top level)").join(", ")}` : ""}
-                        </span>
-                      </div>
-                    ) : null}
-                  </>
-                ) : null}
+                <ImporterOptions options={options} choices={choices} onChange={changeOption} />
               </div>
             </section>
 

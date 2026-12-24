@@ -189,11 +189,37 @@ Controls
   stored path cannot later lead outside the roots; UNC and device paths are refused
   before the file system is touched; the size is compared on every use and the SHA-256
   before and after every import.
-* No importer executes content or decompresses anything. Values are stored as text.
-  Formula-like cells are inert here; CSV export (later phase) must neutralise them.
-* Phase 3 formats (PDF, DOCX, XLSX, HTML, EML, SQLite, images) each need their own review:
-  XML entity expansion, zip bombs, macro content, SQLite files opened read-only with
-  defensive settings.
+* No importer executes content. Values are stored as text. Formula-like cells are inert
+  here; files written for use elsewhere neutralise them.
+* **SQLite files** are opened read-only and immutable (no journal or write-ahead log is
+  created, replayed or touched), with `trusted_schema` off, `query_only` on, lowered
+  limits on value length and column count, no attached databases, and an authorizer that
+  permits a `SELECT` on the schema table and on the one chosen table and denies
+  everything else - so a view, trigger, virtual table or default expression in a hostile
+  file cannot reach another table, a function with side effects or the file system. The
+  table name is one that the file's schema lists and is quoted as an identifier; it never
+  reaches SQL as text from the request. A file whose schema does not parse, or that is
+  not a database, is refused with a reason. *Residual:* the SQLite library itself parses
+  the file; a defect in it is a defect here. The library is the one Python was built
+  with.
+* **XML** (also the parts of a workbook) is read by the standard library's expat binding,
+  fed in blocks. Entity declarations are refused before anything is expanded (no
+  "billion laughs", no external entity), an external subset is never requested, and
+  nesting beyond 256 levels is refused; the size of one record and the number of its
+  values are limited. *Residual:* expat parses the bytes.
+* **Workbooks** are ZIP archives: only the parts the workbook's own relationships name
+  are opened, by name inside the archive (no path is ever built from a part name, nothing
+  is extracted to disk, an external target is never opened); a sheet is decompressed as
+  a stream and its decompressed size, the shared strings and the columns of a row are
+  limited, so a small archive cannot become a large allocation. Macros are never read.
+* **HTML** is parsed, not rendered: no script runs, no style applies, no address in the
+  page is requested. Table nesting, cells per row and text per block are limited. Hidden
+  text is read on purpose - instruction-like text in it is flagged like any other.
+* **E-mail** is parsed by the standard library with its compatibility policy; a message
+  it cannot take is kept as text. Attachments are hashed in memory and never written or
+  opened; message size, header count and part count are limited. An HTML body goes
+  through the HTML reader above.
+* Still to be reviewed when they are built: PDF, DOCX, images.
 
 ### T3 Cross-case data exposure
 

@@ -12,6 +12,30 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
 
 #### Added
 
+* **Six more importers**, each for a file format, written with the standard library (no
+  new dependency, no schema change). None has been tested with a file written by a
+  forensic tool; see `docs/KNOWN_LIMITATIONS.md`.
+  * `text_lines` - plain text, one record per line or per paragraph.
+  * `sqlite_table` - one table of an SQLite database, opened read-only and immutable
+    with an authorizer that permits reading that table and nothing else. Values as
+    stored; a binary value as its length and SHA-256; views listed, not read.
+  * `xlsx_sheet` - one sheet of an XLSX workbook. Cells as stored; formulas kept with
+    the saved value, never calculated; numbers under a date format written as dates
+    with the number kept in the stored record.
+  * `xml_generic` - one record per element at a place the examiner names (the preview
+    proposes one). Entity declarations and very deep nesting are refused.
+  * `html_text` - the blocks of text and the table rows of a page, which is neither
+    rendered nor allowed to fetch anything; scripts, styles and comments are not read.
+  * `email_message` - an `.eml` message or an mbox mailbox; header fields under their
+    names, the body as text, attachments listed with their SHA-256 and not imported.
+  * The import wizard shows the controls of the chosen importer (table, sheet, record
+    element, unit, kind of mail file) instead of those of delimited text for every file.
+  * A second table or sheet of a file is no longer asked about as a repeated import
+    (`Importer.part_options`).
+  * Synthetic data and the demonstration: `device.log`, `app.sqlite`, `calls.xlsx`,
+    `backup.xml`, `report.html`, `mail.mbox`; the demonstration has a third evidence
+    item. The Windows install check asks that every importer was used.
+
 * **Correlation across evidence** (no schema change; nothing is stored).
   * *Entities → In more than one item*: identifiers that stand in records of at least two
     evidence items, or datasets, with in how many, in how many records, and where. An

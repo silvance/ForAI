@@ -19,7 +19,7 @@ from forai.cases import CaseRef, file_sha256
 from forai.db import tx
 from forai.errors import Conflict, Forbidden, Invalid, NotFound
 from forai.ingest import registry
-from forai.ingest.base import ImportError_, RawRecord
+from forai.ingest.base import Importer, ImportError_, RawRecord
 from forai.ingest.mapping import Mapping, suggest_mapping
 from forai.ingest.timestamps import parse_timestamp
 from forai.integrity import dataset_digest
@@ -400,6 +400,19 @@ def preview_source(conn: sqlite3.Connection, case: CaseRef, source_id: int, *,
 # ---- dataset creation and the ingestion job ---------------------------------------------
 
 
+def _same_part(importer: Importer, options: dict[str, Any], earlier: sqlite3.Row) -> bool:
+    """Whether an earlier dataset of the same file holds the records a new one would: yes,
+    unless both were read by one importer that reads a file in parts (a table, a sheet)
+    and they name different parts. Anything unclear counts as the same."""
+    if not importer.part_options or earlier["importer"] != importer.name:
+        return True
+    try:
+        stored = json.loads(earlier["mapping_json"])["importer_options"]
+        return all(stored[key] == options[key] for key in importer.part_options)
+    except (ValueError, TypeError, KeyError):
+        return True
+
+
 def create_dataset(conn: sqlite3.Connection, case: CaseRef, actor: Actor, source_id: int, *,
                    name: str, importer_name: str, options: dict[str, Any], mapping: Mapping,
                    source_tool: str, source_tool_version: str, evidence_item_id: int | None,
@@ -411,17 +424,17 @@ def create_dataset(conn: sqlite3.Connection, case: CaseRef, actor: Actor, source
         raise Invalid(str(exc)) from exc
     evidence_item_id = evidence_item_id if evidence_item_id is not None else row["evidence_item_id"]
     _check_evidence(conn, evidence_item_id)
-    active = conn.execute(
-        "SELECT COUNT(*) FROM datasets WHERE source_file_id = ? AND withdrawn = 0"
-        " AND status != 'failed'", (source_id,)).fetchone()[0]
-    if active and not allow_duplicate_source:
-        raise Conflict("this source file has already been ingested into this case; "
-                       "confirm to ingest it again", code="duplicate_source")
     path = source_path(case, row)
     try:
         effective = importer.preview(path, options, limit=1).options
     except ImportError_ as exc:
         raise Invalid(str(exc)) from exc
+    active = sum(1 for earlier in conn.execute(
+        "SELECT importer, mapping_json FROM datasets WHERE source_file_id = ? AND withdrawn = 0"
+        " AND status != 'failed'", (source_id,)) if _same_part(importer, effective, earlier))
+    if active and not allow_duplicate_source:
+        raise Conflict("this source file has already been ingested into this case; "
+                       "confirm to ingest it again", code="duplicate_source")
     config = {"importer_options": effective, "mapping": mapping.model_dump(),
               "chunking": {"chars": CHUNK_CHARS, "overlap": CHUNK_OVERLAP}}
     with tx(conn):

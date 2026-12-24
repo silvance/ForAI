@@ -14,7 +14,7 @@ need the validation work in Phase 4 and representative sanitised samples.
 |------|-----------|
 | Application shell | FastAPI service, React UI, light/dark themes, status bar |
 | Case management | create, open, archive, reopen, export, import, delete with confirmation; evidence items |
-| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers; mapping; preview; progress, cancel, resume; duplicate flagging; source hash checked before and after each import |
+| Ingestion | importer framework; generic CSV/TSV and JSON/JSON Lines importers (Phase 3 added plain text, SQLite, XLSX, XML, HTML and e-mail); mapping; preview; progress, cancel, resume; duplicate flagging; source hash checked before and after each import |
 | Source record viewer | original record, normalised values, provenance, warnings |
 | Inference | provider abstraction; Ollama and OpenAI-compatible providers; endpoint policy; model discovery; settings |
 | Search | full-text, exact keyword, regular expression, semantic, hybrid; shared filters |
@@ -69,9 +69,11 @@ printing the HTML file) and **cross-evidence correlation** (item 4: identifiers 
 than one evidence item, and values of other items near a record's in time; both lists
 state what they do not show, and nothing is merged).
 
-1. **More importers** – XLSX, XML, TXT, PDF, DOCX, HTML, EML, SQLite, images; then
-   tool-specific profiles built from sanitised samples of AXIOM, Cellebrite, ALEAPP,
-   iLEAPP, KAPE, X-Ways and Autopsy exports.
+1. **More importers** – *built:* plain text, SQLite (one table), XLSX (one sheet), XML,
+   HTML, e-mail (`.eml`, mbox), each read with the standard library and tested with
+   generated, malformed and hostile files - none with a file from a forensic tool.
+   *Not built:* PDF, DOCX, images; then tool-specific profiles built from sanitised
+   samples of AXIOM, Cellebrite, ALEAPP, iLEAPP, KAPE, X-Ways and Autopsy exports.
 2. **Document analysis** – page/paragraph references, collection summaries, multi-document
    questions, contradiction reports.
 3. **Multimodal** – image description with locally hosted vision models, local OCR,

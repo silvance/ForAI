@@ -85,7 +85,8 @@ backend/forai/
                             the case (build.py), its files and the page's layout (render.py)
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
-    importers/              csv_generic, json_generic
+    importers/              csv_generic, json_generic, text_lines, sqlite_table, xlsx_sheet,
+                            xml_generic (+ _xml.py: the parser limits), html_text, email_message
   search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store
   inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
   rag/                      prompt templates, injection guard, citation validation, run records;
@@ -216,6 +217,14 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   imports `forai.jobs` (`tests/test_foundations.py` imports every module on its own).
 * Importer output must be deterministic; bump the importer's `version` when output for
   the same input would change. See `docs/IMPORTER_DEVELOPMENT.md`.
+* An importer is written with the standard library, is named after the file format, and
+  reads a hostile file as one: limits as constants at the top of its module (size of a
+  record, depth, parts) with a test that meets each; nothing a file names outside itself
+  is opened; XML goes through `importers/_xml.py` (entity declarations refused); a
+  database is opened as `sqlite_table.py` does it and a table or column name comes from
+  the file's schema, quoted, never from the request. `mailbox.mbox` opens its file for
+  writing: do not use it. An importer of one part of a file names the choosing options in
+  `part_options`.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.
   Malformed input is a 4xx, never a 500; add a case to
   `tests/test_hardening.py::test_malformed_input_is_a_client_error` for new endpoints.

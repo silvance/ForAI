@@ -18,6 +18,15 @@ Never place genuine evidence in this repository.
 | `file_listing.csv` | file listing, three local timestamps per file | several timestamps on one record, a bare date, an all-zero value, empty values, a year-1601 "zero" date, an evidence-marker look-alike in a file name, files changed minutes around a message in `messages.csv` |
 | `contacts.csv` | address book, local times without a zone | identifiers of the other files in other spellings (letter case, separators, with and without country code, one without any separator), a MAC address, an IPv6 address, a digest, a name in Cyrillic, an instruction addressed to a model with chat-template tokens |
 | `sms.csv` | text messages with UTC offsets, no thread identifier | conversations that can only be formed from the participants, numbers as participants in two spellings, a message to two recipients, a message without a time, a draft with neither sender nor recipient, an instruction addressed to a summarising model with chat-template tokens |
+| `device.log` | plain text, one event per line | lines that are not events, a line of only spaces, a note about a clock that was wrong, three scripts, an instruction addressed to a model |
+| `app.sqlite` | SQLite database of a fictional application | times as microseconds since 1601, a binary value, a row without a time, a view, a table without row identifiers, an instruction addressed to a model |
+| `calls.xlsx` | workbook with two sheets, one hidden | dates and date-times stored as day numbers, formulas with saved values, an empty row, an error cell, a formula-like text cell, an instruction addressed to a model on the hidden sheet |
+| `backup.xml` | XML backup of text messages, times written as UTC | the conversation of `messages.csv` as a second phone holds it, an empty time element, markup inside CDATA, a message with two addresses and no time, an instruction addressed to a model |
+| `report.html` | a saved page of a fictional gate system | a table of events with local times, a list with unclosed items, a script, a style sheet and a comment (none of them text), a link, an instruction addressed to a model in text a browser would hide |
+| `mail.mbox` | mailbox of three messages | an attachment, a folded header, a body line beginning with `From `, an encoded subject and a quoted-printable body, two `From` fields, an HTML-only body with a script, a remote image and hidden instruction text |
+
+`app.sqlite` is the one file that is not the same byte for byte on every machine: a
+database file records the version of the SQLite library that wrote it.
 
 The story: a logistics clerk ("Mara Voss") says by message that she is at *Pier 9* while
 the location export places the same phone at *Kestrel Street*; a delivery note says 22

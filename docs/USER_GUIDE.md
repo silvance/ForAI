@@ -9,12 +9,12 @@ Installation is covered in `OFFLINE_INSTALL.md`; configuration in `DEPLOYMENT.md
 ## 1. What the workbench is for
 
 It sits *after* your acquisition and extraction tools. You export records from those
-tools as CSV or JSON, import the exports into a case, and then browse, search and
-question them with the help of a language model running on your own machine.
+tools in a common file format, import the exports into a case, and then browse, search
+and question them with the help of a language model running on your own machine.
 
 It does not acquire devices, parse proprietary containers, or replace the tools that
 produced the exports. No export from any particular forensic product has been tested;
-the importers read generic CSV and JSON.
+the importers read file formats (§4 lists them), not the layout of any tool.
 
 ## 2. First start
 
@@ -67,8 +67,10 @@ is being generated.
    and read where it is, never modified, and re-checked every time it is used. The same
    file (same hash) is registered once per case.
 2. **Check the preview.** The workbench detects the format and encoding and shows the
-   first records. Correct the delimiter, header row, encoding or (for JSON) the location
-   of the record array if the detection is wrong.
+   first records. Correct what the detection got wrong, or choose the part of the file
+   you want: the delimiter, header row and encoding of delimited text, the place of the
+   records in a JSON or XML document, the table of a database, the sheet of a workbook.
+   Read the notes above the preview: they say what of the file is *not* read.
 3. **Map the fields.** Say which column is the timestamp, the actor, the title and so on.
    Suggestions are generic guesses from column names; nothing is mapped until you confirm
    it. Fields you do not map are still stored and searchable.
@@ -98,6 +100,30 @@ Things the importer tells you rather than hiding:
 
 A dataset can be **withdrawn** (with a reason) to hide it from search and from the model;
 its records are never deleted, and it can be restored.
+
+### The file formats that are read
+
+Every importer reads a file format as it is defined, with nothing but what is in the
+file. None of them has been tested with files written by a particular forensic tool, and
+only the workbook importer has met a file written by another program at all (one written
+by LibreOffice). Check the preview against what you know the file holds.
+
+| Format | One record is | What you should know |
+| --- | --- | --- |
+| Delimited text (`.csv`, `.tsv`, `.txt`) | a row | Every cell is kept, also cells beyond the header. |
+| JSON, JSON Lines | an element of the array you point to, or a line | Numbers keep their exact spelling; repeated keys are kept. |
+| Plain text (`.txt`, `.log`) | a line, or a paragraph | Empty lines are not records. No time is read out of a line: map the field `text` as the timestamp if the lines begin with one, and look at what was not understood. |
+| SQLite database | a row of **one table** | Import each table you need as a dataset of its own. Views are listed and not read. A binary value is stored as its length and SHA-256, not its content. Content that is only in a write-ahead log beside the file (`-wal`) is **not read** - the preview says when the database is in that mode. Numbers that are times need you to say from which date they count (§5). |
+| Workbook (`.xlsx`, `.xlsm`) | a row of **one sheet** | Hidden sheets are offered like any other. A cell's value is what the file stores, not what the program displays: a rounded display is not rounded here, and a formula is kept with the value the program last saved for it - nothing is calculated. A number formatted as a date is written as a date; dates before 1 March 1900 differ by a day between programs and carry a warning. Old `.xls` files and password-protected workbooks are not read. |
+| XML | an element at the place you name | The preview proposes the shallowest place where an element repeats; name another if that is not the record. Attributes are fields named `@name`. A document that declares entities is refused: such declarations can make a small file expand without end. |
+| HTML page | a row of a table, or a block of text | The page is not displayed and nothing it refers to is fetched. Scripts, style sheets and comments are not read. Text that a browser would hide **is** read - which is what you want, and worth knowing when you compare with a screenshot. |
+| E-mail (`.eml`, mbox) | a message | Header fields keep their names; the `Date` and `Received` fields are what the systems involved wrote and are not checked. Two `From` fields are both kept and pointed out. An HTML body is given as its text. Attachments are **listed, not imported**: name, type, size and SHA-256, so that you can match them with the files if you have them. In a mailbox, a body line beginning with `From ` that the writing program did not quote splits a message in two. |
+
+Not read at all: PDF and word-processor documents, images, the old binary Office formats
+(`.xls`, `.doc`), Outlook stores (`.pst`, `.msg`), archives.
+
+The question "this file has already been imported - import it again?" is asked when you
+import the same table or sheet of a file a second time, not for a second table or sheet.
 
 ## 5. Timestamps
 

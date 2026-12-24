@@ -4,18 +4,22 @@ An importer turns one family of files into a stream of records. Everything after
 (mapping, timestamp normalisation, hashing, duplicate flagging, indexing, audit) is done
 by the shared pipeline and is the same for every format.
 
-Phase 1 ships two importers, both *generic*:
+Eight importers are built in. Each is named after a file format and reads that format;
+none knows the schema of any forensic product, and none has been tested against exports
+of any named tool. All use the Python standard library only.
 
-| Name | Reads | Module |
-| --- | --- | --- |
-| `csv_generic` | delimited text (comma, semicolon, tab, pipe) | `forai/ingest/importers/csv_generic.py` |
-| `json_generic` | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `forai/ingest/importers/json_generic.py` |
+| Name | Version | Reads | Module (`forai/ingest/importers/`) |
+| --- | --- | --- | --- |
+| `csv_generic` | 4 | delimited text (comma, semicolon, tab, pipe) | `csv_generic.py` |
+| `json_generic` | 4 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
+| `text_lines` | 1 | plain text: one record per line, or per paragraph | `text_lines.py` |
+| `sqlite_table` | 1 | one table of an SQLite database file | `sqlite_table.py` |
+| `xlsx_sheet` | 1 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
+| `xml_generic` | 1 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
+| `html_text` | 1 | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
+| `email_message` | 1 | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
 
-Both are at importer version `4`. Neither knows the schema of any forensic product. They
-read columns and keys as they are and the examiner maps them. Neither has been tested
-against exports of any named tool.
-
-What the two built-in importers do, as a reference for a new one:
+What the built-in importers do, as a reference for a new one:
 
 * **`csv_generic`** reads with Python's `csv` module from a decoded text stream. Encodings:
   UTF-8 (with or without BOM), UTF-16 (with a BOM, or recognised without one by its
@@ -32,8 +36,60 @@ What the two built-in importers do, as a reference for a new one:
   document itself is the one record) or `line:N` for JSON Lines. A JSON Lines line that
   is not valid JSON, and a record nested more than 200 levels deep, are kept as one
   unparsed text field with a warning.
+* **`text_lines`** gives each line (or, by option, each run of lines up to an empty line)
+  as one field, `text`. Lines that are empty or only white space are not records; a line
+  longer than 4 MiB of characters is split, with a warning. It reads no timestamp out of
+  a line: the examiner can map `text` as a timestamp field if the lines begin with one.
+  Locators: `line:N`, `line:A-B`.
+* **`sqlite_table`** opens the database through SQLite's read-only, immutable mode and
+  additionally: switches `trusted_schema` off, sets `query_only`, lowers the limits on
+  value length and columns, allows no attached database, and installs an authorizer that
+  permits only reading the schema table and the one chosen table. The table's name must
+  be one the file's own schema lists; it is never taken from the request as SQL. Values
+  are stored as SQLite holds them: integers and reals with their exact text, `NULL` as
+  null, a binary value as its length and SHA-256 (its content is not stored). Views and
+  virtual tables are listed in the preview and never read. Rows are read in row
+  identifier order (`table:<name>;rowid:<n>`), or for a table without row identifiers in
+  the order of all its column values (`table:<name>;row:<i>`). What a write-ahead log
+  beside the file holds is not read: only the one file is registered as a source.
+* **`xlsx_sheet`** reads the workbook as a ZIP archive of XML parts, without any
+  spreadsheet library. It follows relationships inside the archive only (an external
+  target is never opened), refuses entity declarations, and limits the size of a sheet,
+  of the shared strings and of a row. A cell is stored as the file holds it: a number's
+  exact text, a formula with the value the writing program left beside it (nothing is
+  calculated here), an error as its text. A number under a date format is written out as
+  an ISO date or date-time in the field, with the number and the format kept in the
+  stored record. Locators: `sheet:<name>;row:<n>`.
+* **`xml_generic`** makes one record of each element at the examiner's `record_path` (the
+  preview proposes the shallowest place where an element repeats). The stored record is
+  the element as an ordered tree - attributes as `@name`, repeated child names kept as
+  repeated names, text between child elements kept in its place - and the fields are its
+  paths (`sender/name`, `to[2]`, `body/@type`). The parser is fed in blocks; a document
+  that declares entities, nests deeper than 256, or is not well formed is refused, and
+  the records before the damage are kept. An external subset is never fetched. Locators:
+  `xml:<path>[i];line:L`.
+* **`html_text`** uses the standard library's tolerant HTML parser. Scripts, style
+  sheets, comments and attributes other than addresses are not read; text that a browser
+  would hide is. Nothing is rendered or fetched. Locators: `block:N;line:L`,
+  `table:T;row:R;line:L`.
+* **`email_message`** splits a mailbox itself, on lines that begin with `From ` after an
+  empty line (the standard library's mailbox class opens a file for writing and is not
+  used). Header fields keep their names and their order; the stored record holds them as
+  written, the fields hold them decoded. Attachments are listed with name, type, size
+  and SHA-256 and not stored. A message the parser cannot take is kept as text with a
+  warning. Locators: `message:N` and, in a mailbox, `message:N;byte:O`.
 * Options sent by the client are validated; an unusable option (unknown encoding, a
-  delimiter that is not one character, an unknown mode) raises `ImportError_`.
+  delimiter that is not one character, an unknown mode, a table the file does not list)
+  raises `ImportError_`.
+* An importer that reads one **part** of a file (a table, a sheet) names the options that
+  choose the part in `part_options`. The pipeline's question "this file has already been
+  imported - again?" is then asked only when the same part is imported a second time.
+
+For a format that can describe itself in ways that cost the reader (an archive, a
+database, XML), decide what the reader refuses before writing the first line that reads:
+size of one record, depth, number of parts, anything that points outside the file. Each
+of the importers above has such limits as constants at the top of its module and a test
+that meets each of them.
 
 ## Rules for every importer
 
@@ -190,5 +246,6 @@ documentation must state exactly which product versions the samples came from.
 
 ## Planned formats
 
-See `docs/ROADMAP.md`: further formats (XLSX, XML, plain text, PDF, DOCX, HTML, e-mail,
-SQLite, images) are listed under Phase 3. None of them exists yet.
+See `docs/ROADMAP.md` and `docs/PHASE3_PLAN.md`: documents (PDF, DOCX) and images are
+planned in Phase 3 and do not exist yet. The old binary formats (`.xls`, `.doc`, `.msg`,
+`.pst`) are not planned: reading them needs a parser this project does not have.
