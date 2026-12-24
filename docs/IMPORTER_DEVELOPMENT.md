@@ -14,13 +14,13 @@ of any named tool. All but the PDF importer use the Python standard library only
 | `json_generic` | 4 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
 | `text_lines` | 2 | plain text: one record per line, or per paragraph | `text_lines.py` |
 | `sqlite_table` | 2+sqlite-*n* | one table of an SQLite database file | `sqlite_table.py` |
-| `xlsx_sheet` | 2 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
+| `xlsx_sheet` | 3 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
 | `xml_generic` | 2 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
 | `html_text` | 2+python-*n* | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
 | `email_message` | 2+python-*n* | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
-| `docx_paragraphs` | 1 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
-| `pdf_pages` | 1+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
-| `image_files` | 2 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
+| `docx_paragraphs` | 2 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
+| `pdf_pages` | 2+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
+| `image_files` | 3 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
 
 A version that ends in the version of a library (`+sqlite-3.45.1`, `+python-3.12.10`,
 `+pypdf-7.4.2`) belongs to an importer whose reading is done by that library and has
@@ -104,15 +104,40 @@ What the built-in importers do, as a reference for a new one:
   read. The importer's own field names (`body`, `attachments`, `raw`, ...) are never
   given to a header field of the same name: that one gets `_` in front. Locators: `message:N` and, in a mailbox, `message:N;byte:O`.
 * **`docx_paragraphs`** reads the document part and the header, footer, footnote,
-  endnote and comment parts its relationships name, in that order. A paragraph is a
-  record; a table row is a record with its cells side by side. Text of a tracked
-  deletion is kept in `deleted` and out of `text`; inserted text is in both `text` and
-  `inserted`, with author and date as the file states them. Hidden text is text, with a
-  warning. Link addresses and field instructions are kept as text and never followed or
-  evaluated. Content repeated for older programs (`mc:Fallback`) is read once. The
-  first record holds the document's properties and lists every other file in the
-  archive (pictures, embedded objects, macros) with size and SHA-256. Locators:
-  `docx:<part>;paragraph:N`, `docx:<part>;table:T;row:R`, `docx:properties`.
+  endnote and comment parts its relationships name, in that order, each part once. A
+  paragraph is a record; a table row is a record with its cells side by side. Text of a
+  tracked deletion is kept in `deleted` and out of `text`; inserted text is in both
+  `text` and `inserted`, with author and date as the file states them. Text that a run's
+  own formatting hides is text, with a warning (one for `w:vanish` and `w:specVanish`,
+  another for `w:webHidden`). Link addresses, as the file writes them, and field
+  instructions, one entry each, are kept as text and never followed or evaluated. Text
+  that stands in an attribute - a picture's description and title, the string of a text
+  shape, the entries of a drop-down form field - is in `other_text`.
+  Content the file holds in two forms (`mc:AlternateContent`) is read once only where
+  the second form holds what the first holds, value for value: both are hashed while
+  they are read, and the records of the second wait for the comparison. A second form
+  that differs - or one too large to wait (`_MAX_HELD` records, `_RECORD_LIMIT`
+  characters) - is kept: its records have `second_form` in the stored record and a
+  warning, and its text directly inside a paragraph of the first form is a record of
+  its own (`...;alternative:K`).
+  The first record holds the document's properties (a repeated name is counted,
+  `name[2]`; the importer's own field names are never given to a property: that one gets
+  `_` in front), every address outside the file that a relationships part of the
+  archive names (`external_targets`), the parts the document names that were not read
+  (`parts_not_read`: not in the file, or named a second time), and every file of the
+  archive whose text is not in the records, whatever it is called, with size and
+  SHA-256 (`files_not_imported`). Everything a record holds is counted as it arrives,
+  characters and entries, in the first record too; values the file repeats into many
+  records (an author, a date, an identifier, a style, a link address) are cut, and the
+  record says how many and by how much. What a file can ask for before and between
+  records is limited - the XML to unpack and the bytes to hash, both as the archive's
+  entries declare them - and reported to the progress function block by block; a preview
+  stops by itself and says in its notes what it did not do. The labels in locators are
+  the importer's (`header1` only where the part is called that, a repeated label gets
+  `-2`), and an identifier from the file is in a locator only if it is a number.
+  Locators: `docx:<part>;paragraph:N`, `docx:<part>;paragraph:N;alternative:K`,
+  `docx:<part>;table:T;row:R`, each followed by `;comment:I`, `;footnote:I` or
+  `;endnote:I` in those parts, and `docx:properties`.
 * **`image_files`** does not decode a picture: it walks the blocks of the file (chunks,
   segments, directories) and reads the ones that describe it - size, text values, Exif
   with position and clock, comments - with a limit on the number of blocks walked, on
@@ -129,14 +154,23 @@ What the built-in importers do, as a reference for a new one:
   bytes of a record's picture again - the only way the rest of the software gets at
   one (`forai/pictures/service.py`).
 * **`pdf_pages`** does not parse the file itself: `pypdf` does, in a separate process
-  that is given the path and writes one JSON line per page (`DECISIONS.md` D-30). The
-  importer validates every value of every line (the lines are produced from a hostile
-  file), waits a limited time for each, and ends the process on silence, on an early
-  end of reading and on failure. A page is a record; a page without text is a record
+  that is given the path and the limits of a record and writes one JSON line per page
+  (`DECISIONS.md` D-30). The limits are constants of `pdf_pages.py` alone: the reading
+  process keeps a record within them while it puts it together and counts what it cuts,
+  leaves out or does not look at, and `pdf_pages._checked` - the one function that
+  looks at a line - measures every value and the record again (the lines are produced
+  from a hostile file). The lines of a document are counted and must come in order.
+  The importer waits a limited time for each line, calls the progress function twice a
+  second while it waits (a cancel is found there; what that function raises is not
+  caught) and ends the process in a `finally` on every way out; a preview ends itself
+  after 20 seconds. A page is a record; a page without text is a record
   without text and with a warning; a page the parser fails on is a record that says so.
   The first record holds the document's own description (dates written out in ISO form,
-  as written in the stored record), form field values and attachments by name, size and
-  SHA-256. Locators: `page:N`, `pdf:document`. Because a new version of the parser can
+  as written in the stored record, which keeps every entry as a pair), form field
+  values, attachments by name, size and SHA-256, and actions by place, kind and target;
+  a page's record holds its notes, its links, the form fields drawn on it and its
+  actions. A name from the file never takes a field name of the importer's own (`_OWN`,
+  as in `email_message`). Locators: `page:N`, `pdf:document`. Because a new version of the parser can
   give other text, its version is part of the importer's version.
 * Options sent by the client are validated; an unusable option (unknown encoding, a
   delimiter that is not one character, an unknown mode, a table the file does not list)
@@ -234,6 +268,11 @@ review added:
   the bytes that are handed on, not to a record of them.
 * **Does a count say that it stopped?** "64 pages" for a file of 100, because the walk
   had a limit: a count that was not taken to the end is "at least".
+* **Does opening the file already do work without a limit?** `zipfile.ZipFile(path)`
+  reads the archive's whole directory and makes an object of every entry, in `sniff`
+  as in an import. Open archives with `_ooxml.open_archive(path, most)`, which refuses
+  a directory of more than `most` bytes before reading it and closes the file under
+  the archive.
 * **Can it be stopped while it gives no record?** The pipeline looks for a cancellation
   before every record and inside the progress function, which raises. Work that gives
   no record - a part without text, files that are hashed, a wait for another process -
@@ -307,9 +346,10 @@ register(PipeLogImporter())
   `float` is written as Python spells it, which may differ from the source text. For a
   nested source, `original` is the nested object and `fields` its flattened view
   (`a.b[0].c`), as `json_generic` does.
-* `progress(n)` reports bytes consumed; it drives the progress bar. Cancellation is
-  checked by the pipeline after each committed batch (1 000 records), not by the
-  importer.
+* `progress(n)` reports bytes consumed; it drives the progress bar, and it is where an
+  import is stopped: the pipeline looks for a cancellation before every record and
+  inside `progress`, which then raises. Call it during any work that gives no record,
+  do not catch what it raises, and end what you started in a `finally`.
 
 ## Making the workbench load it
 

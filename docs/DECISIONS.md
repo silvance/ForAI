@@ -261,7 +261,8 @@ dependency added since Phase 1, and the only importer that is not standard libra
 A PDF parser working on a hostile file can be kept busy or made to use memory (this
 library has had such defects, and has since gained limits of its own). The parser
 therefore runs in a separate process (`importers/_pdf_child.py`) that is given the path
-and nothing else, imports nothing of the workbench, and writes one line per page. The
+and the limits of a record and nothing else, imports nothing of the workbench, and
+writes one line per page. The
 importer waits a limited time for each line and ends the process when it stays silent,
 when the import is cancelled, or when a preview has what it needs. Rejected: the parser
 inside the server (a stuck import thread cannot be ended on any platform); a thread with
@@ -272,7 +273,7 @@ Not added: a cryptography library, which the parser needs for AES-encrypted docu
 Many "protected" PDFs are AES-encrypted with an empty password; they are refused with
 that reason. Adding the library is a decision of its own (a compiled dependency).
 
-The parser's version is part of the importer's version (`1+pypdf-<version>`), because a
+The parser's version is part of the importer's version (`2+pypdf-<version>` at present), because a
 new version of the parser can give other text for the same file.
 
 ### D-31 DOCX is read with the standard library, a paragraph or a table row per record

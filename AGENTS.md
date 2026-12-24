@@ -229,7 +229,9 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   is opened; XML goes through `importers/_xml.py` (entity declarations refused); a
   database is opened as `sqlite_table.py` does it and a table or column name comes from
   the file's schema, quoted, never from the request. `mailbox.mbox` opens its file for
-  writing: do not use it. An importer of one part of a file names the choosing options in
+  writing: do not use it. A ZIP archive is opened with `importers/_ooxml.py::
+  open_archive`, never with `zipfile.ZipFile` (which reads a directory of any size in
+  one step, also for a sniff). An importer of one part of a file names the choosing options in
   `part_options`.
 * An importer measures while it reads (a value, a record and the number of its values,
   each against a limit, as the data arrives), stays linear in its input (a test reads n
@@ -237,6 +239,11 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   before it raises, and gives no name from a file (character set, collation) to a
   lookup that depends on the machine. `docs/IMPORTER_DEVELOPMENT.md` lists what a
   review found in six importers that had tests; read it before writing a seventh.
+  Three more reviews found the same kinds of defect in the importers written after it,
+  so also: a record is limited as a whole, not value by value; a value the file writes
+  once and the importer repeats into many records is cut; a name from a file never
+  takes one of the importer's own field names; and each limit has a test at its real
+  value (change the constant in a copy and see a test fail).
   Where a library does the reading and its versions differ (`sqlite3`, `html.parser`,
   `pypdf`), the importer's `version` names the library's.
 * An import is stopped where its importer gives a record or reports progress: the

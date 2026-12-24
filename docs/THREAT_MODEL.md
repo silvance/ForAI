@@ -268,18 +268,50 @@ Controls
 * **Word documents** are the same kind of archive as workbooks and are read with the same
   precautions. Field instructions (`INCLUDEPICTURE`, `INCLUDETEXT`, `DDE` and the like)
   and link addresses are stored as text for the examiner to see; nothing evaluates
-  them. Macros are listed by name and hash and never read as code.
+  them. Macros are listed by name and hash and never read as code. Every address
+  outside the file that a relationships part of the archive names - a linked picture, an
+  attached template - is listed in the first record and never fetched, and a
+  relationship marked as external is never taken for a part of the archive, whatever it
+  is spelled like. Every file of the archive whose text is not in the records is listed
+  with its hash, whatever its name says it is. A small archive cannot keep the importer
+  at work unseen: a part is read once whatever names it again; one document may declare
+  4 GiB of XML to unpack and has 4 GiB of files hashed; every block unpacked or hashed
+  is reported as progress, which is where an import is stopped; a preview ends by itself
+  after 4 MiB of XML or 64 MiB hashed. A record is limited as a whole while it is read,
+  in characters and in the number of its entries, and a value the file repeats into many
+  records is cut. Text the file holds in a second form is dropped only where it was
+  compared and found to hold the same as the first. The archive's directory, which
+  Python's `zipfile` reads in one step before any of this, is limited in size before it
+  is read (`_ooxml.open_archive`, used by every importer that opens an archive, also
+  to look at the format). Not covered: that step cannot be stopped while it runs, and
+  a part of nothing but markup reads slowly (both in `docs/KNOWN_LIMITATIONS.md`).
 * **PDF** is the one format parsed by third-party code (`pypdf`). The parser runs in a
   separate process started without a shell, in Python's isolated mode, with the path of
-  the file as its only input; it imports nothing of the workbench and has no handle to
-  the case database. What it writes back is treated as untrusted: every line is size-
-  limited, parsed as JSON and every value checked for its kind before use. The importer
-  ends the process when it is silent too long, when the import ends early, and on any
-  failure, so a file made to occupy the parser costs one failed import. Scripts,
-  launch actions and form submissions in a PDF are never executed (the parser has no
-  such facility); their presence is reported. *Residual:* the process has the examiner's
-  rights like the workbench itself, so a defect in the parser that allowed code
-  execution would not be contained by it; and it is limited in time, not in memory.
+  the file and the limits of a record as its only arguments; it imports nothing of the
+  workbench and has no handle to the case database. What it writes back is treated as
+  untrusted: every line is size-limited and goes through one function
+  (`pdf_pages._checked`) that takes it apart as JSON and checks every value for its
+  kind and its size, and the record as a whole, before anything else uses it; a value
+  that was not asked for is a refusal. The lines of one document are counted: one for
+  the document, one for each page it announced and was asked for, in their order, one
+  for the end - any other line ends the reading. Nothing that differs from one process
+  to the next (an address in memory) is taken into a record. The importer ends the
+  process when it gives nothing for too long, when the import ends early or is
+  cancelled (found within about a second, also while a page is being read), and on any
+  failure; the process also ends itself when its input closes. A file made to occupy
+  the parser costs an import that the examiner has to cancel: each page is limited in
+  time, a whole document is not (`KNOWN_LIMITATIONS.md`). Scripts, launch actions and
+  form submissions in a PDF are never executed (the parser has no such facility). What
+  is reported, with its kind and what it names: an action that stands as `/OpenAction`,
+  `/A` or under an event of `/AA` on the document's catalog, on a page, on an
+  annotation of a page or on a field of the document's form, and every action behind
+  one of those (`/Next`); and, as one entry, that the document names scripts
+  (`/Names /JavaScript`). Not found: actions of bookmarks, anything in an XFA form,
+  anything inside an attachment, and more than 2,000 actions on one record (the record
+  says that there are more). The text of a script is never read. *Residual:* the
+  process has the examiner's rights like the workbench itself, so a defect in the parser
+  that allowed code execution would not be contained by it; and it is limited in time
+  for each page, not in memory.
 
 **Picture files.** The importer walks a picture's blocks and reads its metadata; it does
 not decode picture data, and no imaging library is installed. Limits (blocks walked,

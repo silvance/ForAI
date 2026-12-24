@@ -58,8 +58,12 @@ what it claimed: 31 findings, fixed before package 5 was finished (`CHANGELOG.md
 is in `IMPORTER_DEVELOPMENT.md`). The picture importer and the picture feature of package 5 had the same kind of review
 afterwards (4 findings rated high, 7 medium, 6 low, and 13 of 30 one-line changes that no
 test noticed), fixed with tests (`CHANGELOG.md`, "Fixed after an independent review of
-the pictures"). The DOCX and PDF importers of package 4 are being reviewed in the same
-way as part of the end-of-phase gate.
+the pictures"). The DOCX and PDF importers of package 4 had it next (6 findings rated
+high, 12 medium, 9 low, and 25 of 27 one-line changes that no test noticed), fixed with
+tests (`CHANGELOG.md`, "Fixed after an independent review of the document importers");
+what is not fixed is in `KNOWN_LIMITATIONS.md`: no limit on the time of a whole PDF
+import, text that an annotation only draws, text hidden by a style, and the directory
+of an archive, which Python reads in one step.
 Package 2 ended up in the Entities page and in the record
 view (which the Timeline page shows too), not in a view of its own on the Timeline page:
 the question "what is near this record" starts from a record.

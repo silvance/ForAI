@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import posixpath
 import re
-import zipfile
 from bisect import bisect_right
 from collections.abc import Generator, Iterator
 from contextlib import closing
@@ -50,7 +49,7 @@ from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRe
 from forai.ingest.importers import _xml
 from forai.ingest.importers._ooxml import DAMAGED as _DAMAGED
 from forai.ingest.importers._ooxml import UNREADABLE as _UNREADABLE
-from forai.ingest.importers._ooxml import stored_name, stored_names
+from forai.ingest.importers._ooxml import open_archive, stored_name, stored_names
 from forai.ingest.importers._xml import END, START, TEXT, UNRESOLVED
 from forai.ingest.registry import register
 from forai.util import RawNumber
@@ -261,7 +260,7 @@ class _Workbook:
     def __init__(self, path: Path, budget: int | None = None):
         """``budget``: how many bytes of the shared strings may be read (a preview's limit)."""
         try:
-            self.zip = zipfile.ZipFile(path)
+            self.zip = open_archive(path)
         except _UNREADABLE as exc:
             with open(path, "rb") as fh:
                 magic = fh.read(8)
@@ -483,7 +482,7 @@ _Value = tuple[str, Any, list[str]]     # field text, stored value, warnings
 
 class XlsxSheetImporter(Importer):
     name = "xlsx_sheet"
-    version = "2"
+    version = "3"
     label = "Excel workbook (.xlsx, one sheet)"
     extensions = (".xlsx", ".xlsm")
     part_options = ("sheet",)
@@ -492,7 +491,7 @@ class XlsxSheetImporter(Importer):
         if not head.startswith(b"PK\x03\x04"):
             return None
         try:
-            with zipfile.ZipFile(path) as archive:
+            with open_archive(path) as archive:
                 names = set(stored_names(archive))
         except _UNREADABLE:
             return None

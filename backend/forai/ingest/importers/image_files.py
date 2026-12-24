@@ -30,12 +30,13 @@ from typing import Any
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
 from forai.ingest.importers import _image
-from forai.ingest.importers._ooxml import UNREADABLE, stored_name
+from forai.ingest.importers._ooxml import UNREADABLE, open_archive, stored_name
 from forai.ingest.registry import register
 
 MAX_PICTURE = 256 * 1024 * 1024            # bytes of one picture file
 _MAX_ARCHIVE = 64 * 1024 ** 3              # bytes unpacked out of one archive
 _MAX_MEMBERS = 2_000_000
+_MAX_DIRECTORY = 128 * 1024 ** 2           # bytes of an archive's directory (read in one step)
 _MAX_LISTED = 500                          # members that are not pictures, listed by name
 _NAMES = (".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".bmp", ".webp", ".tif", ".tiff")
 _BLOCK = 1 << 20
@@ -100,7 +101,7 @@ def picture_bytes(path: Path, locator: str) -> bytes:
             data = handle.read(MAX_PICTURE + 1)
     else:
         try:
-            with zipfile.ZipFile(path) as archive:
+            with open_archive(path, _MAX_DIRECTORY) as archive:
                 members = archive.infolist()
                 if number > len(members):
                     raise ImportError_("the archive no longer has this member")
@@ -114,7 +115,7 @@ def picture_bytes(path: Path, locator: str) -> bytes:
 
 class ImageFilesImporter(Importer):
     name = "image_files"
-    version = "2"
+    version = "3"
     label = "Pictures (a picture file, or a ZIP archive of pictures): what each file says about itself"
     extensions = (*_NAMES, ".zip")
 
@@ -126,7 +127,7 @@ class ImageFilesImporter(Importer):
         if not head.startswith(b"PK\x03\x04"):
             return None
         try:
-            with zipfile.ZipFile(path) as archive:
+            with open_archive(path, _MAX_DIRECTORY) as archive:
                 names = [stored_name(info).lower() for info in archive.infolist()[:5000]]
         except UNREADABLE:
             return None
@@ -148,7 +149,7 @@ class ImageFilesImporter(Importer):
 
     def _archive(self, path: Path, progress: ProgressFn | None, limit: int | None) -> Iterator[RawRecord]:
         try:
-            archive = zipfile.ZipFile(path)
+            archive = open_archive(path, _MAX_DIRECTORY)
         except UNREADABLE as exc:
             raise ImportError_(f"the file cannot be opened as a ZIP archive: {exc}") from exc
         with archive:

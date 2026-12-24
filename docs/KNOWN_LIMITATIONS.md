@@ -470,6 +470,59 @@ Not shown by any of this: anything listed in the table above.
   list number or bullet is not part of its text (it is computed when the document is
   laid out). Custom properties and the document's theme, styles and settings are not
   read. `.doc`, `.rtf`, `.odt` and password-protected documents are not read.
+  * *Text that is listed, not read:* building blocks (the glossary document), custom
+    XML parts and every other part that is not the body, a header, a footer, the notes
+    or the comments are in the first record with size and SHA-256 only. Of text that
+    stands in an attribute, three kinds are read (a picture's description and title,
+    the string of a text shape, the entries of a drop-down form field); the help text
+    of a form field, the title and placeholder of a content control and the like are
+    not.
+  * *Hidden text:* the warning follows a run's own formatting (`w:vanish`,
+    `w:specVanish`, `w:webHidden`). Text hidden by its style gets no warning, because
+    styles are not read; neither does a hidden table row or paragraph mark.
+  * *Tracked changes inside one another:* a deletion inside an insertion is read as
+    deleted text; an insertion inside a deletion (`w:ins` in `w:del`) is read as
+    inserted text, which is in `text`. What a word processor shows for the second was
+    not looked at.
+  * *Fields:* an instruction is one entry where the file marks its begin and end
+    (`w:fldChar`, `w:fldSimple`); instruction text without those marks is one entry
+    per paragraph.
+  * *Content in two forms* (`mc:AlternateContent`, as text boxes and shapes are written
+    for older programs): read once where the second form holds what the first holds,
+    compared exactly - the same letters cut into runs or paragraphs at other places
+    count as different. Where the forms differ both are records, the second marked, so
+    a search finds text that one word processor does not show; which form Microsoft
+    Word shows was not tested (the review that found the earlier loss saw LibreOffice
+    24.2 show the second form of a file whose first form asked for something that
+    program does not know). A second form of more than 1,000 records or 4,194,304
+    characters is not compared: it is kept and marked even if it repeats the first.
+  * *Limits:* a paragraph or a table row holds at most 4,194,304 characters and 20,000
+    entries (links, symbols, changes, cells, field instructions, attribute texts); a
+    document with more in one is read up to that paragraph and then refused. An
+    author, date, identifier, style and a symbol's font and code are cut to 1,024
+    characters, a link address to 8,192, a property to 65,536 (1,000 properties), and
+    the record says so. 5,000 files and 5,000 addresses are listed, further ones
+    counted. A file over 1 GiB is listed without a hash, as is every file past 4 GiB
+    of hashed files in one document. The parts read may declare 4 GiB of XML together
+    and 2 GiB each, and there may be 2,000 parts of text. A value that the file writes
+    once and that belongs to many records is still repeated at its cut length: a
+    paragraph of some thirty bytes in a comment can become a record of several
+    thousand characters.
+  * *Time:* a part of nothing but empty paragraphs was read at about 1.8 MiB a second
+    on the development machine (Linux), so the 4 GiB a document may declare are about
+    forty minutes; progress is reported throughout and the import can be stopped.
+    Before any of that, Python's `zipfile` reads the archive's directory in one step,
+    for a preview and for the format detection too, with no progress and no way to
+    stop it. The directory of a document or workbook is therefore limited to 16 MiB
+    (a file with a larger one is refused, and not proposed as a document): 320,000
+    entries of the smallest kind fit into that and took 2.1 seconds and about 170 MiB
+    of memory to open on the development machine. An archive of pictures may have a
+    directory of 128 MiB: 2,000,000 members took 14.7 seconds and about 1 GiB, which
+    is spent before the first record and cannot be stopped. A preview unpacks at most 4 MiB of XML (4,096
+    bytes are counted for every part it opens) and hashes at most 64 MiB; its notes say
+    what it left undone. Where those 4 MiB are nothing but markup a preview took two to
+    three seconds, and it can end before its first record. None of these figures was
+    measured on Windows.
 * **PDF.** Text comes out in the order the file stores it; multi-column pages, tables
   and text placed out of order can read wrongly, and words can be joined or split where
   the file positions letters one by one. **No OCR**: a scanned document gives pages
@@ -482,6 +535,32 @@ Not shown by any of this: anything listed in the table above.
   bookmarks, layers and earlier versions of the file kept in incremental updates are
   not read. The text depends on the version of the parser (`pypdf`), which is recorded
   with each dataset; the same file imported with another version can differ.
+  **A record is limited**: 4,194,304 characters as a whole, 65,536 for one value (a
+  note, a field's value, an address, an entry of the document's description), 1,024 for
+  a name, the first 2,000 entries of a list, the first 20 remarks of the parser. What
+  is cut, left out or not looked at is counted on the record, by kind ("at least" where
+  the counting stops early); the stored source file is the whole. A page with more text
+  than a record holds ends the import of that document, with the pages before it kept.
+  **Actions** are reported with their kind and what they name where they stand as
+  `/OpenAction`, `/A` or under an event of `/AA` - on the document, a page, an
+  annotation or a field of the form - and behind another action (`/Next`); that the
+  document names scripts (`/Names /JavaScript`) is one entry. Not looked at: actions of
+  bookmarks, XFA forms, anything inside an attachment; the text of a script is never
+  read. A jump inside the document is not reported, and an address that a link opens
+  is among the page's links. **Form fields**: the value of a field is on the record of
+  the page that draws the field; a value kept as a stream is counted, not listed. What
+  an annotation draws by an appearance of its own (a stamp, the caption of a button,
+  what a viewer shows in a field where that differs from the field's value) is not
+  read: the page's record counts such annotations. **Attachments**: one that the parser
+  cannot unpack is listed without size and hash; where packed data is damaged the
+  parser gives what it could unpack - possibly nothing - and size and hash are of
+  that, with the parser's remark on the record. The parser has limits of its own (seen
+  with pypdf 7.4.2): a page tree of more than 100,000 entries is refused as a whole, so
+  this importer's own limit of 10,000,000 pages - said on the record when it ends a
+  reading - was reached only with a stand-in for the parser; the list of
+  attachments ends at 1,000, which the record says; and a page whose content the
+  parser gives up on (seen with a content of 2,000,000 operators, after five seconds)
+  is a record that says the page could not be read.
 * **Pictures.** The importer records what a file says about itself and does not look at
   the picture: no text is read out of it (no OCR), nothing in it is recognised, two
   pictures are not compared (the SHA-256 tells identical files, nothing more). Not
@@ -507,11 +586,32 @@ Not shown by any of this: anything listed in the table above.
   is read as a TIFF file - size of its first directory, which may be a small copy - and
   the record says that it looks like one. A PowerPoint or Android package is offered
   as "a ZIP archive of pictures", which it also is.
-* **The PDF reader runs as a separate process** which the import ends if it is silent
-  for 180 seconds. A very slow machine or an enormous single page can reach that limit
-  on a harmless file. The process is limited in time, not in memory: a file that makes
-  the parser use much memory can slow the workstation until the parser's own limits or
-  the operating system stop it.
+* **The PDF reader runs as a separate process** which the import ends if it gives
+  nothing for 180 seconds - for the document's description, or for one page. A very
+  slow machine or an enormous single page can reach that limit on a harmless file.
+  **There is no limit on the time of a whole import**: a document may have 100,000
+  pages (the parser's limit) and each may take up to 180 seconds, so a file made for it
+  can occupy an import until someone cancels it; a limit on the whole would refuse long
+  documents that are harmless. What bounds it is the examiner: the import shows how
+  far it is, and a cancel is found within about a second, also while a page is being
+  read (measured on Linux through the application, with pages of 4 MiB of text each:
+  0.6 s from the cancel to the cancelled job, the reading process gone; before, 43 s
+  and a job that ended as complete). A preview, which nobody can cancel, ends itself
+  after 20 seconds and says so. The process is limited in time, not in memory - but it
+  no longer holds the file. Measured on Linux (Python 3.13, pypdf 7.4.2), the most
+  memory the reading process held: 28 MB for a document of 800 MiB with one picture of
+  that size that no page draws (before: 827 MB); 49 MB for 800 MiB of 40 pages that
+  each draw a picture of 20 MiB (before: 1,628 MB); 70 MB for 6,000 MiB of 150 pages
+  with a picture of 40 MiB each; 45 MB for 469 pages of text written by LibreOffice
+  (before: 57 MB; 11 s both times). What it holds follows the largest things one page
+  uses, so a file can still be made that costs much memory on one page, until the
+  parser's own limits or the operating system stop it. While it reads, the process
+  holds the stored source file open for reading; the file is free again when the
+  process has ended. **Not run on Windows:** there the interpreter of a virtual
+  environment can be a launcher that starts the real one, and ending the process the
+  import started may leave the real one running. The reading process therefore ends
+  itself when its input closes, which the import does on every way out - tested on
+  Linux with a launcher put before it, not on Windows.
 * The header-row number shown by the import wizard was the importer's internal count
   (one less than the line) until this version; it is now the line or row as a person
   counts it. Imports made earlier are unaffected: the option stored with a dataset is the

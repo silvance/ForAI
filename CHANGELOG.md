@@ -253,6 +253,134 @@ found 13 of 30 such changes unnoticed by the tests. The importer is now version 
 A third reviewer was given the DOCX and PDF importers of package 4: 6 findings rated
 high, 12 medium, 9 low, and 25 of 27 one-line changes that no test noticed.
 
+* **DOCX:** the importer's version is `2`; a document imported again gives other records
+  than before: the first record's list is `files_not_imported` (it was
+  `embedded_files`) and holds more, there are the fields `external_targets`,
+  `parts_not_read` and `other_text`, a repeated property is `name[2]`, records of a
+  second form are new, and some locators differ (the labels of parts).
+* **DOCX:** work that a small file asked for without giving a record. The review
+  measured 44 seconds for a file of 1.3 KB whose properties repeated one name (the k-th
+  was named by trying k names), 25 seconds before the first record of four members of
+  1 GiB that were hashed, a properties part read again for every relationship that
+  named it, and 40 seconds of preview for a part of 64 MiB without text - none of it
+  reported, so none of it could be stopped. A repeated name is now counted; a part is
+  read once whatever names it again; one document may declare 4 GiB of XML and has
+  4 GiB of files hashed (what lies past that is listed without a hash, and says so);
+  every block unpacked or hashed is reported as progress, which is where the pipeline
+  looks for a cancellation; a preview ends by itself after 4 MiB of XML or 64 MiB
+  hashed and says so in its notes.
+* **Archives (DOCX, XLSX, pictures in a ZIP):** Python's `zipfile` reads the whole
+  directory of an archive in one step when it opens one, and makes an object of every
+  entry - for an import, a preview and the look at the format alike, and the format
+  allows a directory of any size. Every importer now opens an archive through
+  `_ooxml.open_archive`, which refuses a directory over a limit before it is read
+  (16 MiB for a document or workbook, 128 MiB for an archive of pictures) and closes
+  the file under the archive. What opening costs at those limits is in
+  `docs/KNOWN_LIMITATIONS.md`; it still cannot be stopped while it runs. Because a
+  file that was read before can now be refused, `xlsx_sheet` and `image_files` are
+  version 3.
+* **DOCX:** a record was limited in its text only. Link addresses, symbols, empty
+  cells, simple fields and the authors of changes were not counted (the review: a field
+  of 800 million characters from a file of 1.6 KB). Everything a paragraph or a row
+  holds is counted as it arrives - 4,194,304 characters, 20,000 entries - and the first
+  record is limited as a whole. The authors of the changes of a paragraph were
+  compared with one another; they are collected in one pass.
+* **DOCX:** a value the file writes once and the importer repeats into many records is
+  cut: an author, a date, an identifier, a style and a symbol's font and code to 1,024
+  characters, a link address to 8,192; the record says how many values and how many
+  characters. (A comment's author of 100,000 characters over 8,000 paragraphs gave
+  1.6 billion characters of records from 2.9 KB; now 17 million.)
+* **DOCX:** text in a second form (`mc:Fallback`) was left out on the assumption that it
+  repeats the first. That is now checked: both forms are hashed while they are read; a
+  second form that holds the same is read once, one that differs is kept as records
+  marked `second_form`, with a warning. (Keeping every second form would have given
+  each text box of an ordinary document twice; a warning alone would have left the
+  text out of every search.)
+* **DOCX:** "every other file" is every file. Names ending in `.xml`, `.rels` or `/`
+  were left out of the list - building blocks, custom XML, anything given such a name.
+  Every member whose text is not in the records is listed with size and SHA-256; every
+  address outside the file that a relationships part names (a linked picture, an
+  attached template) is in `external_targets`; parts the document names that are not
+  in the file or are named twice are in `parts_not_read`.
+* **DOCX:** smaller - a property cannot take one of the importer's field names (it gets
+  `_` in front, as in the e-mail importer); two field instructions of a paragraph are
+  two entries, and a link address is kept as written; the warning for hidden text
+  follows a run's own formatting (not its former formatting, not a run before it), and
+  `w:webHidden` has a warning of its own; no two records share a locator, and neither a
+  part's name nor a comment's identifier writes into one; a picture's description and
+  title, the string of a text shape and the entries of a drop-down field are read
+  (`other_text`); a file that is not there, a folder, and memory the machine does not
+  give are refused in the importer's words; text with the replacement character
+  U+FFFD has a warning. The warning for a NUL character is gone: the XML reader
+  refuses a part that holds one, so it could never be given.
+* **DOCX:** tests - every limit is met at its real value (an archive entry is made to
+  declare a size it does not have, so nothing large is unpacked); the archive is shown
+  to be closed after reading, after a preview and after a cancellation while every
+  half-read part is still referenced, as an interpreter that tidies memory later would
+  leave it; progress is tested, and that whatever the progress function raises leaves
+  the importer unchanged. Of 223 one-place changes to a copy of the code - each limit
+  set out of reach, each check removed - the tests notice 223 (182 of the first 208,
+  before tests were added for the rest; seven checks that no input could reach, or
+  that did what another already did, were taken out of the importer instead).
+* **PDF:** the importer's version is `2+pypdf-n`; a document imported again gives other
+  records than before (fields `actions` and, on pages, `form_fields`; the stored
+  description as pairs; other warnings).
+* **PDF:** names of the document's description that are the same after the cut are
+  numbered by counting, not by trying one name after another (2,000 of them took a
+  second in the server and 4,000 eight seconds; now 0.2 s, and 0.4 s for 8,000), at
+  most 2,000 entries are read, and the stored record keeps every entry as a pair where
+  it kept one value of all. A name out of the file no longer takes one of the
+  importer's own field names (`pages`, `part`, `pdf_version`, ...).
+* **PDF:** a cancelled import ends within about a second, also while a page is being
+  read: progress is reported twice a second while the reading process is waited for,
+  what the progress function raises is not caught, and the process is ended in a
+  `finally` (a document of six slow pages ran on for 43 s after the cancel and ended
+  as complete; now 0.6 s, cancelled). A preview ends itself after 20 seconds and says
+  so. There is no limit on the time of a whole import: `docs/KNOWN_LIMITATIONS.md`
+  says so, and why.
+* **PDF:** the reading process keeps a record within 4,194,304 characters as a whole
+  and writes no line the importer refuses (1,100 notes on a page ended the import of
+  the document). Everything cut, left out or not looked at is said on the record, by
+  kind and with how much.
+* **PDF:** actions are reported with their kind and what they name wherever they
+  stand: on the document, a page, an annotation, a field of the form, and behind
+  another action. `docs/THREAT_MODEL.md` says exactly what is found and what is not.
+* **PDF:** nothing that differs from one process to the next reaches a record (a remark
+  of the parser held an address in memory: the same file gave another warning at every
+  import).
+* **PDF:** every line of the reading process goes through one function that checks the
+  kind and the size of each value and the record as a whole, before anything uses it;
+  the lines of a document are counted and have to come in order. A line with a value of
+  the wrong kind raised `KeyError`, `TypeError`, `OverflowError` or `RecursionError`
+  out of the importer, and a page of 60 million characters was taken.
+* **PDF:** the reading process no longer holds the file in memory, nor every object it
+  has read (a document of 800 MiB: 28 MB and 49 MB where it held 827 MB and 1,628 MB;
+  figures in `docs/KNOWN_LIMITATIONS.md`), and asks the parser for the page labels once
+  (4,000 pages: 3 s where it took 8).
+* **PDF:** the value of a form field is read where the field is drawn on a page, also
+  when the document's form does not list the field. What an annotation draws by an
+  appearance of its own is still not read; the page's record now counts such
+  annotations in a warning.
+* **PDF:** a file that is not there is an `ImportError_`; a document with more pages
+  than are read says so; ending a reading no longer waits for something else that
+  holds the reading process's output; the reading process ends itself when its input
+  closes (for an interpreter behind a launcher, as a virtual environment has on
+  Windows - tested on Linux with a launcher put before it, not run on Windows).
+* **Still open after this review**, each in `docs/KNOWN_LIMITATIONS.md`: no limit on the
+  time of a whole PDF import (the examiner's cancel is the limit); text that a PDF
+  annotation only draws is counted, not read; DOCX text hidden by its style has no
+  warning (styles are not read); `w:ins` inside `w:del` is read as inserted text; part
+  names are compared exactly, not without regard to letter case. On Windows none of
+  the new code had run when this was written - above all whether the PDF reading
+  process ends when the workbench lets go of it behind a virtual environment's
+  launcher; the hosted Windows run of the tests is the first evidence either way.
+* **PDF:** tests: the limits at their real values, with the real reading process on
+  generated files; every warning; the weak assertions named by the review. One-line
+  changes to a copy of the two modules (each limit made huge, each check removed): of
+  129 in a first run, 124 were noticed at once, one only by a run that did not end,
+  four by no test; the tests were corrected, and of 130 in the last run all were
+  noticed.
+
 Not fixed, and listed in `docs/KNOWN_LIMITATIONS.md`: a message over 64 MiB still ends a
 mailbox; a legitimate SQLite row near the limit costs two and a half times its size; a
 workbook's small parts may each be 64 MiB and slow to read; HTML dense in markup reads
