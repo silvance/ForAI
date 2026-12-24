@@ -527,7 +527,28 @@ checks that no version is missing in a sequence.
 A file is written to the exports directory first and its hash logged after
 (`report.exported`), as for the translation file.
 
-### 3.15 User interface
+### 3.15 Correlation across evidence
+
+`correlation.py`, read-only: nothing is stored, so there is nothing to audit or verify,
+and both results are recomputed from the case at each request.
+
+* **Shared identifiers.** One grouped query over the derived `entity_mentions` joined to
+  the records in scope, counting distinct evidence items (or datasets) per identifier and
+  keeping those in at least `min_units`. The unit column is one of two fixed names, never
+  request text. Each row carries the per-unit record counts and time range; the result
+  carries the units compared, the records left out for having no unit, and the entity
+  coverage statement (which records the patterns have examined at all).
+* **Near in time.** For one record's placed timestamp value, the placed values of records
+  in other units within a window, ordered by distance. Values of the same unit are
+  counted. Values without a zone (placed as if UTC) or without a time of day are listed
+  with their uncertainty when inside the window as placed, and those outside it that
+  could lie inside (the same bounds the timeline uses: 12 hours earlier, 14 later, a
+  day for a date) are counted as `possible_outside`.
+
+Both results carry a statement of what the comparison does not show. Neither creates an
+identity group, a link or a mark on a record.
+
+### 3.16 User interface
 
 The Reports page shows the server's layout as text, block by block; it holds no report
 logic of its own.

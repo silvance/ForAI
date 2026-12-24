@@ -12,6 +12,20 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
 
 #### Added
 
+* **Correlation across evidence** (no schema change; nothing is stored).
+  * *Entities → In more than one item*: identifiers that stand in records of at least two
+    evidence items, or datasets, with in how many, in how many records, and where. An
+    identifier in every item is marked. Records with no evidence item are counted and
+    left out of the comparison across items.
+  * *Record view → Near in time in other items*: on request, the timestamp values in
+    records of other items within one minute to one day of the record's value, nearest
+    first. Values of the same item, and values without a time zone or time of day that
+    could lie inside the distance, are counted.
+  * Both state what they do not show (same string, not same person; close in time, not
+    connected; device clocks not synchronised), and nothing is merged or marked.
+  * `POST /api/cases/{case}/correlation/identifiers`, `POST …/correlation/near`.
+  * The demonstration case now has two evidence items and one dataset without one.
+
 * **Reports** (case schema 10). A report is assembled by the server from the examiner's
   confirmed findings and from what the case records about itself, stored once
   (`reports`, append-only, content hash in the audit log, recomputed by verification) and

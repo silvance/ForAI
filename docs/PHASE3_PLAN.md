@@ -35,6 +35,10 @@ package has to meet them:
 | 5 | Images | `ingest/importers/`, `inference/`, a task in `rag/tasks.py` | image files are registered with their metadata; a locally hosted vision model's description is a recorded run, marked as a model's and never searched as if it were evidence text without that mark |
 | 6 | LAN use | `security.py`, `auth/`, deployment guide | **not started without answers to Q-04**: which authentication, and whether several examiners work on one case at once |
 
+Packages 1 and 2 are built. Package 2 ended up in the Entities page and in the record
+view (which the Timeline page shows too), not in a view of its own on the Timeline page:
+the question "what is near this record" starts from a record.
+
 Order inside each package, as before: migration, service with tests, API, UI,
 synthetic-data exercise, documentation. One package is finished - tests on Linux and on
 the hosted Windows machine, documents - before the next begins.

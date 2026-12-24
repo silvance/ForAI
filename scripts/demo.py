@@ -29,6 +29,10 @@ from generate import generate  # noqa: E402
 from forai.config import load_config  # noqa: E402
 from forai.main import create_app  # noqa: E402
 
+EVIDENCE = {"messages.csv": "SYN-EV-01", "calls.jsonl": "SYN-EV-01", "locations.tsv": "SYN-EV-01",
+            "contacts.csv": "SYN-EV-01", "browser_history.json": "SYN-EV-02",
+            "file_listing.csv": "SYN-EV-02"}       # sms.csv: no evidence item
+
 FILES = {
     "messages.csv": {"artifact_type": "chat message", "timestamp_field": "Timestamp",
                      "title_field": None, "actor_field": "From", "recipients_field": "To",
@@ -66,6 +70,13 @@ def seed(base: str, fake_url: str, data: Path) -> None:
         case = ok(c.post("/api/cases", json={
             "case_number": "SYN-2025-001", "name": "Harbor Lane (synthetic)",
             "description": "Fictional demonstration data. Not evidence."}))["case_uuid"]
+        # Two evidence items, so that there is something to compare across; one file is
+        # left without an item on purpose (comparisons count what they leave out).
+        items = {number: ok(c.post(f"/api/cases/{case}/evidence", json={
+            "evidence_number": number, "description": description, "item_type": kind}))["id"]
+            for number, description, kind in (
+                ("SYN-EV-01", "Phone (fictional)", "mobile phone"),
+                ("SYN-EV-02", "Laptop (fictional)", "computer"))}
         for name, mapping in FILES.items():
             path = data / name
             src = ok(c.post(f"/api/cases/{case}/sources/upload", params={"filename": name},
@@ -74,7 +85,8 @@ def seed(base: str, fake_url: str, data: Path) -> None:
             suggested = preview["suggested_mapping"]
             ok(c.post(f"/api/cases/{case}/sources/{src['id']}/ingest", json={
                 "importer": preview["importer"]["name"], "options": preview["options"],
-                "mapping": {**suggested, **(mapping or {})}, "name": name}))
+                "mapping": {**suggested, **(mapping or {})}, "name": name,
+                "evidence_item_id": items.get(EVIDENCE.get(name, ""))}))
         wait(c, case)
         ok(c.post(f"/api/cases/{case}/index/embed"))
         wait(c, case)

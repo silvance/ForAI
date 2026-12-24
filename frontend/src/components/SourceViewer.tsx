@@ -8,6 +8,7 @@ import { useLoad } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { useApp } from "../state/app";
 import { RecordNotes, useRecordAnnotations } from "./Annotations";
+import { NearInTime } from "./Correlation";
 import { CopyButton, Empty, ErrorNote, Note, TsBadge } from "./common";
 import { Icon } from "./Icon";
 
@@ -278,6 +279,8 @@ export function SourceViewer({
           </button>
         </div>
       )}
+
+      <NearInTime caseUuid={caseUuid} artifactId={data.id} onOpenArtifact={onOpenArtifact} />
 
       {data.same_content.length > 0 ? (
         <div className="section">

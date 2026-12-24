@@ -19,6 +19,7 @@ from forai.api import (
     case_data,
     cases,
     comms,
+    correlation,
     entities,
     reports,
     system,
@@ -126,7 +127,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return error(exc.status_code, "http_error", str(exc.detail))
 
     for module in (system, cases, case_data, ai, annotations, timeline, entities, comms, triage, translation,
-                   reports):
+                   reports, correlation):
         app.include_router(module.router)
 
     dist = config.frontend_dist

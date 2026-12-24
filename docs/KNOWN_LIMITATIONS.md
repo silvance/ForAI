@@ -555,6 +555,32 @@ Not shown by any of this: anything listed in the table above.
   regular expressions (linear in the text; adversarial input was timed, large real
   exports were not), and the list is counted per request.
 
+## Correlation across evidence
+
+* Both lists compare strings and placed times. **Neither shows that two things belong
+  together**: the same identifier in two items is the same string in two items, and two
+  values close in time are two values close in time. Nothing is merged or marked.
+* Shared identifiers rest on the derived list of identifiers, with all its limits above:
+  what no pattern finds is not compared, records not yet examined are not compared (the
+  note counts them), and two spellings the patterns do not treat as one identifier (a
+  telephone number with and without its country code) are not listed as shared.
+* Nothing weighs an identifier. "In every item" and the record count are shown so that
+  a common one can be recognised; the workbench does not hide or rank down a mail
+  provider's host name or a short number.
+* Time proximity compares values as placed. Device clocks are not synchronised with each
+  other and no clock offset between items can be entered or is estimated. A value placed
+  under a time zone the examiner chose at import is compared under that choice.
+* Values with no time zone or no time of day that are placed outside the distance but
+  could lie inside it are counted, not listed. Unparsed values take no part at all.
+* The comparison is across evidence items or across datasets, nothing finer or coarser
+  (not across source files of one dataset, not across custodians). A record with no
+  evidence item is left out of the comparison across items, and counted.
+* The distance is at most one day and the list at most 1,000 values, nearest first; the
+  statement says when more were found than are listed.
+* Neither list is part of a report, and neither is given to a model.
+* Not measured on a large case: the shared-identifier list is one grouped query over all
+  mentions in scope per request.
+
 ## Communications
 
 * **Nothing is recognised automatically.** A dataset is read as communications only

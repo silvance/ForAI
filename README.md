@@ -55,7 +55,9 @@ not make findings.
 Phase 3 has begun with **reports** ([docs/PHASE3_PLAN.md](docs/PHASE3_PLAN.md)): a report
 is assembled from the examiner's confirmed findings and the case's own facts, stored
 unchangeably, and written as HTML, DOCX, CSV and JSON, with drafts and model output
-marked as such.
+marked as such. **Correlation across evidence** followed: identifiers that stand in
+records of more than one evidence item, and timestamp values of other items near a
+record's - both listed with what they do not show, and nothing merged.
 
 Phase 2 (specialised workflows) is built, and its end-of-phase checks are recorded in
 [docs/PHASE2_PLAN.md](docs/PHASE2_PLAN.md): the examiner's notes, bookmarks and findings
@@ -72,8 +74,8 @@ decisions; and translation - a local model's translation of a field of a record,
 beside the original, as versions the examiner can correct, with a count of each record's
 letters by writing system as the only "language detection" and a side-by-side file.
 
-Not built yet: reports, image
-analysis, other file formats, multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Not built yet: image analysis, other file formats (documents, mail, spreadsheets,
+databases), multi-user access. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout
 

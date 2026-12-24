@@ -134,6 +134,11 @@ if ($facets.totals.artifacts -lt 1) { Fail "the demonstration case holds no reco
 if ($verify.ok -ne $true) { Fail "the demonstration case does not verify: $($verify | ConvertTo-Json -Depth 6 -Compress)" }
 $bad = @($jobs.jobs | Where-Object { $_.status -ne "complete" })
 if ($bad.Count) { Fail "jobs of the demonstration did not complete: $(($bad | ForEach-Object { "$($_.kind): $($_.status) $($_.error)" }) -join '; ')" }
+# The comparison across the two evidence items of the demonstration.
+$shared = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8799/api/cases/$uuid/correlation/identifiers" `
+    -Headers @{ "X-ForAI-Request" = "1" } -ContentType "application/json" -Body "{}"
+Write-Host ("   identifiers in both evidence items: {0}   records with no item, left out: {1}" -f $shared.total, $shared.records_left_out)
+if (@($shared.units).Count -ne 2 -or $shared.total -lt 1 -or $shared.records_left_out -lt 1) { Fail "the comparison across evidence items of the demonstration is not what its data gives" }
 # The stored report of the demonstration, and its four files as written on this machine.
 $reports = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/reports"
 if (@($reports.reports).Count -ne 1) { Fail "the demonstration case does not hold its one stored report" }

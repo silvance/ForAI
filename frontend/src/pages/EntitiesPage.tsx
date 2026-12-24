@@ -26,6 +26,7 @@ import { ScopeFilters } from "../components/ScopeFilters";
 import { SourceViewer } from "../components/SourceViewer";
 import { VirtualTable, type Column } from "../components/VirtualTable";
 import { formatCount, formatUtc, formatUtcSeconds } from "../lib/format";
+import { SharedIdentifiers } from "../components/Correlation";
 import { useInterval, useLoad } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { buildScope, emptyFilters, type FilterState } from "../lib/scope";
@@ -33,7 +34,7 @@ import { useApp } from "../state/app";
 
 const PAGE = 200;
 const JOB_KINDS = ["entities", "entity_names"];
-type Tab = "identifiers" | "groups";
+type Tab = "identifiers" | "shared" | "groups";
 type Source = "any" | "pattern" | "model";
 
 function SourceBadge({ row }: { row: { source: string; inferred: boolean } }) {
@@ -259,13 +260,14 @@ export function EntitiesPage({ caseUuid, params }: { caseUuid: string; params: R
   const [runId, setRunId] = useState<number | null>(null);
   const token = useRef(0);
 
-  const tab: Tab = params.tab === "groups" ? "groups" : "identifiers";
+  const tab: Tab = params.tab === "groups" ? "groups" : params.tab === "shared" ? "shared" : "identifiers";
+  const [sharedTotal, setSharedTotal] = useState<number | null>(null);
   const entityId = params.e ? Number(params.e) || null : null;
   const groupUuid = params.g ?? null;
   const go = useCallback(
     (next: { tab?: Tab; e?: number | null; g?: string | null }) =>
       navigate("/entities", {
-        tab: (next.tab ?? tab) === "groups" ? "groups" : undefined,
+        tab: (next.tab ?? tab) === "identifiers" ? undefined : next.tab ?? tab,
         e: next.e ?? undefined,
         g: next.g ?? undefined,
       }),
@@ -539,6 +541,14 @@ export function EntitiesPage({ caseUuid, params }: { caseUuid: string; params: R
           <button className={`btn small${tab === "identifiers" ? " active" : ""}`} aria-pressed={tab === "identifiers"} onClick={() => go({ tab: "identifiers" })}>
             Identifiers ({formatCount(list?.total ?? 0)})
           </button>
+          <button
+            className={`btn small${tab === "shared" ? " active" : ""}`}
+            aria-pressed={tab === "shared"}
+            title="Identifiers that stand in records of more than one evidence item or dataset"
+            onClick={() => go({ tab: "shared" })}
+          >
+            In more than one item{sharedTotal === null ? "" : ` (${formatCount(sharedTotal)})`}
+          </button>
           <button className={`btn small${tab === "groups" ? " active" : ""}`} aria-pressed={tab === "groups"} onClick={() => go({ tab: "groups" })}>
             Identity groups ({formatCount(activeGroups.length)})
           </button>
@@ -592,7 +602,22 @@ export function EntitiesPage({ caseUuid, params }: { caseUuid: string; params: R
           </Note>
         </div>
       ) : null}
-      {tab === "identifiers" ? identifierList : groupList}
+      {tab === "identifiers" ? (
+        identifierList
+      ) : tab === "shared" ? (
+        <SharedIdentifiers
+          caseUuid={caseUuid}
+          scope={scope}
+          kinds={kinds}
+          text={text}
+          source={source}
+          selectedId={entityId}
+          onOpen={(id) => go({ e: id })}
+          onTotal={setSharedTotal}
+        />
+      ) : (
+        groupList
+      )}
     </>
   );
 

@@ -140,6 +140,29 @@ Evidence text is always shown as plain text. `j`/`k` or the arrow keys move betw
 The record view also has **Bookmark**, and a section *Your notes and findings on this
 record* with **Add note** and **Draft finding** (section 9).
 
+### Near in time in other items
+
+At the foot of the record view, **Near in time in other items** answers one question when
+you press **Look**: which timestamp values in records of *other* evidence items lie within
+a distance (one minute to one day) of this record's value. The answer lists them nearest
+first, each with its distance (*+25 min* is later, *−2 min* earlier), its evidence item,
+and the field the value comes from. With **Across datasets** the comparison is with
+records of other datasets instead, which includes records that have no evidence item. A
+record with several placed values lets you choose which one to compare.
+
+Read the sentence above the list. It says what was compared and counts what the list
+does not show:
+
+* **Close in time is not connected.** The clocks of two devices are not synchronised
+  with each other; each value is compared as it was placed.
+* A value whose source gave no time zone, or no time of day, is listed with that said
+  beside it when it falls inside the distance as placed. Such values placed *outside* the
+  distance that could lie inside it are counted, not listed; the *Timeline* shows them.
+* Values in the same evidence item as the record are counted, not listed: the
+  *Timeline* is the view for those.
+* A record with no value that could be placed has nothing near it, and no time is made
+  up for it.
+
 ## 7. Search
 
 **Search** (`g s`, or `/` from anywhere).
@@ -312,6 +335,27 @@ datasets, the time range of those records, and the other identifiers found in th
 records. Sharing a record does not show that two identifiers belong to the same person;
 the page says so where it lists them. **Search for this text** hands the text to *Search*,
 which looks through every record, including ones the patterns have not examined.
+
+### Identifiers in more than one evidence item
+
+**In more than one item** (beside *Identifiers*) lists the identifiers that stand in
+records of at least two evidence items - or, with **Across datasets**, of at least two
+datasets. The filters on the left apply to it as to the other list. Each row says in how
+many of the items it stands (*2 of 3*), in how many records, and in which items with the
+count for each; hover over an item for the time range of those records.
+
+* It shows that **the same string occurs in both**. It does not show that the items
+  belong to one person, account or device, and the workbench joins nothing: making an
+  identity group remains your step.
+* How common an identifier is matters more than that it is shared. One that stands in
+  every item is marked **all**; a mail provider's host name will usually be there.
+  *In fewest records first* puts the rare ones at the top.
+* A record that belongs to no evidence item cannot be compared across items. Such records
+  are counted in the note above the list and left out; *Across datasets* includes them.
+* The list rests on what the patterns found (and on names a model suggested, marked as
+  such). The note says for how many records in scope identifiers have been looked for.
+  An identifier written differently on two devices - a number with and without its
+  country code - is two identifiers and is not listed as shared.
 
 ### Names suggested by a model
 

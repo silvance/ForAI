@@ -65,7 +65,9 @@ configured local model; no external translation tool has been connected or teste
 
 In progress; plan, order and decisions in [PHASE3_PLAN.md](PHASE3_PLAN.md). Built so far:
 **reporting** (item 5: stored reports written as HTML, DOCX, CSV and JSON; PDF by
-printing the HTML file).
+printing the HTML file) and **cross-evidence correlation** (item 4: identifiers in more
+than one evidence item, and values of other items near a record's in time; both lists
+state what they do not show, and nothing is merged).
 
 1. **More importers** – XLSX, XML, TXT, PDF, DOCX, HTML, EML, SQLite, images; then
    tool-specific profiles built from sanitised samples of AXIOM, Cellebrite, ALEAPP,

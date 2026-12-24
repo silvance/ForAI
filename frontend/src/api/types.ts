@@ -1290,3 +1290,63 @@ export interface ReportRequest {
   note_tag: string;
   verify: boolean;
 }
+
+// --- Correlation across evidence items or datasets ------------------------------------
+
+export type Across = "evidence_item" | "dataset";
+
+export interface SharedIdentifier {
+  id: number;
+  kind: string;
+  kind_label: string;
+  value: string;
+  source: "pattern" | "model" | "both";
+  inferred: boolean;
+  /** In how many items (or datasets) with records in scope. */
+  units: number;
+  records: number;
+  in_every_unit: boolean;
+  found_in: { id: number; name: string; records: number; first_utc: string | null; last_utc: string | null }[];
+  groups: EntityGroupRef[];
+}
+
+export interface SharedIdentifiers {
+  items: SharedIdentifier[];
+  total: number;
+  next_offset: number | null;
+  across: Across;
+  units: { id: number; name: string; records_in_scope: number }[];
+  records_left_out: number;
+  statement: string;
+  coverage: EntityCoverage;
+}
+
+export interface NearValue {
+  source_field: string;
+  role: string;
+  original: string;
+  utc: string | null;
+  status: string;
+  tz: string | null;
+  precision: string | null;
+  uncertainty: string;
+}
+
+export interface NearItem extends ArtifactSummary {
+  event: NearValue & { utc: string; seconds_from_anchor: number };
+  unit: { id: number; name: string };
+}
+
+export interface NearInTimeResult {
+  anchor: NearValue | null;
+  values: NearValue[];
+  across: Across;
+  window_seconds: number;
+  items: NearItem[];
+  total: number;
+  by_unit: { id: number; name: string; values: number }[];
+  same_unit: number;
+  possible_outside: number;
+  uncertain_listed: number;
+  statement: string;
+}

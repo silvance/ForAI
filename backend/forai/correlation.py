@@ -1,0 +1,291 @@
+"""Correlation across evidence: what the records of different items have in common.
+
+Nothing here is stored and nothing is concluded. Two lists are computed on request:
+
+* identifiers that stand in records of more than one evidence item (or dataset), each
+  with how many records and which items - an identifier in every item and in thousands of
+  records says less than one that occurs twice;
+* timestamp values in records of *other* items that lie within a chosen distance of one
+  record's value.
+
+Both are facts about stored text and placed times. That the same string occurs in two
+items does not show that they belong to one person, and two values close together do
+not show that two events are connected: device clocks are not synchronised with each
+other, and a value without a time zone is only placed, not known. Every result says so,
+says what it compared, and counts what it had to leave out.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from forai.entities import service as entities
+from forai.entities.extract import ALL_KINDS, INFERRED_KINDS
+from forai.entities.service import KIND_LABELS
+from forai.errors import NotFound
+from forai.search import service as search
+from forai.search.filters import Scope, where
+from forai.timeline import _ARTIFACT_COLUMNS, _TZ_EARLIER, _TZ_LATER, _uncertainty
+from forai.util import format_utc
+
+Across = Literal["evidence_item", "dataset"]
+_MAX_ID = 2 ** 62
+# The column a comparison runs across: one of exactly these two, never a request's text.
+_UNIT = {"evidence_item": "a.evidence_item_id", "dataset": "a.dataset_id"}
+_NOUN = {"evidence_item": ("evidence item", "evidence items"), "dataset": ("dataset", "datasets")}
+
+NOT_A_LINK = ("That the same identifier stands in records of two {many} shows that the same string occurs "
+              "in both. It does not show that they belong to the same person, account or device.")
+NOT_A_CONNECTION = ("Values close in time are not thereby connected. The clocks of different devices are "
+                    "not synchronised with each other, and each value is compared as it was placed.")
+
+
+def _units(conn: sqlite3.Connection, across: Across, scope: Scope) -> dict[int, dict[str, Any]]:
+    """The items or datasets that have records in scope, with how many."""
+    cond, params = where(scope)
+    unit = _UNIT[across]
+    counts = {row[0]: row[1] for row in conn.execute(
+        f"SELECT {unit}, COUNT(*) FROM artifacts a WHERE {cond} AND {unit} IS NOT NULL GROUP BY {unit}",
+        params)}
+    names = _names(conn, across)
+    return {key: {"id": key, "name": names.get(key, str(key)), "records_in_scope": n}
+            for key, n in sorted(counts.items())}
+
+
+def _names(conn: sqlite3.Connection, across: Across) -> dict[int, str]:
+    if across == "evidence_item":
+        return {row["id"]: row["evidence_number"] for row in conn.execute(
+            "SELECT id, evidence_number FROM evidence_items")}
+    return {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM datasets")}
+
+
+def _unassigned(conn: sqlite3.Connection, across: Across, scope: Scope) -> int:
+    if across != "evidence_item":
+        return 0
+    cond, params = where(scope)
+    return conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.evidence_item_id IS NULL",
+                        params).fetchone()[0]
+
+
+def _left_out(count: int) -> str:
+    return (f" {count} record(s) in scope belong to no evidence item and are left out of this "
+            "comparison; compare by dataset to include them." if count else "")
+
+
+class SharedQuery(BaseModel):
+    scope: Scope = Field(default_factory=Scope)
+    across: Across = "evidence_item"
+    kinds: list[str] = Field(default_factory=list, max_length=len(ALL_KINDS))
+    text: str = Field(default="", max_length=500)
+    source: Literal["any", "pattern", "model"] = "any"
+    min_units: int = Field(default=2, ge=2, le=500)
+    # "rarest": fewest records first - the identifiers that say most are not the commonest.
+    sort: Literal["units", "rarest", "value"] = "units"
+    limit: int = Field(default=100, ge=1, le=500)
+    offset: int = Field(default=0, ge=0, le=1_000_000)
+
+    @field_validator("kinds")
+    @classmethod
+    def _kinds(cls, value: list[str]) -> list[str]:
+        for kind in value:
+            if kind not in ALL_KINDS:
+                raise ValueError(f"unknown kind of identifier: {kind!r}")
+        return value
+
+
+def shared_identifiers(conn: sqlite3.Connection, query: SharedQuery) -> dict[str, Any]:
+    """Identifiers found in records of at least ``min_units`` items (or datasets)."""
+    unit = _UNIT[query.across]
+    one, many = _NOUN[query.across]
+    cond, params = where(query.scope)
+    parts = [cond, f"{unit} IS NOT NULL"]
+    if query.kinds:
+        parts.append(f"e.kind IN ({','.join('?' * len(query.kinds))})")
+        params.extend(query.kinds)
+    if query.text.strip():
+        parts.append("instr(lower(e.value), lower(?)) > 0")
+        params.append(query.text.strip())
+    if query.source != "any":
+        parts.append("m.source = ?")
+        params.append(query.source)
+    cond = " AND ".join(parts)
+    joined = ("FROM entity_mentions m JOIN entities e ON e.id = m.entity_id"
+              " JOIN artifacts a ON a.id = m.artifact_id")
+    order = {"units": "units DESC, records, e.kind, e.value",
+             "rarest": "records, units DESC, e.kind, e.value", "value": "e.value, e.kind"}[query.sort]
+    rows = conn.execute(
+        f"SELECT e.id, e.kind, e.value, COUNT(DISTINCT {unit}) AS units,"
+        " COUNT(DISTINCT m.artifact_id) AS records, MIN(m.source) AS first_source,"
+        f" MAX(m.source) AS last_source {joined} WHERE {cond} GROUP BY e.id HAVING units >= ?"
+        f" ORDER BY {order} LIMIT ? OFFSET ?",
+        [*params, query.min_units, query.limit + 1, query.offset]).fetchall()
+    more = len(rows) > query.limit
+    rows = rows[:query.limit]
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM (SELECT 1 {joined} WHERE {cond} GROUP BY e.id"
+        f" HAVING COUNT(DISTINCT {unit}) >= ?)", [*params, query.min_units]).fetchone()[0]
+
+    units = _units(conn, query.across, query.scope)
+    where_found: dict[int, list[dict[str, Any]]] = {}
+    ids = [row["id"] for row in rows]
+    for start in range(0, len(ids), 400):
+        part = ids[start:start + 400]
+        for row in conn.execute(
+                f"SELECT m.entity_id, {unit} AS unit, COUNT(DISTINCT m.artifact_id) AS records,"
+                f" MIN(a.ts_utc) AS first_utc, MAX(a.ts_utc) AS last_utc {joined} WHERE {cond}"
+                f" AND m.entity_id IN ({','.join('?' * len(part))}) GROUP BY m.entity_id, {unit}"
+                f" ORDER BY m.entity_id, records DESC, {unit}", [*params, *part]):
+            where_found.setdefault(row["entity_id"], []).append({
+                "id": row["unit"], "name": units.get(row["unit"], {}).get("name", str(row["unit"])),
+                "records": row["records"], "first_utc": row["first_utc"], "last_utc": row["last_utc"]})
+    groups = entities._groups_of(conn)
+    items = []
+    for row in rows:
+        first, last = row["first_source"], row["last_source"]
+        items.append({
+            "id": row["id"], "kind": row["kind"], "value": row["value"],
+            "kind_label": KIND_LABELS.get(row["kind"], row["kind"]),
+            "inferred": row["kind"] in INFERRED_KINDS, "source": first if first == last else "both",
+            "units": row["units"], "records": row["records"],
+            "in_every_unit": len(units) > 2 and row["units"] == len(units),
+            "found_in": where_found.get(row["id"], []),
+            "groups": groups.get((row["kind"], row["value"]), [])})
+
+    unassigned = _unassigned(conn, query.across, query.scope)
+    if len(units) < 2:
+        statement = (f"Records of {len(units)} {one if len(units) == 1 else many} are in scope: there is "
+                     f"nothing to compare across {many}.")
+    else:
+        statement = (f"Compared across the {len(units)} {many} that have records in scope: {total} "
+                     f"identifier(s) stand in records of at least {query.min_units} of them. "
+                     + NOT_A_LINK.format(many=many))
+    statement += _left_out(unassigned)
+    return {"items": items, "total": total, "next_offset": query.offset + query.limit if more else None,
+            "across": query.across, "units": list(units.values()), "records_left_out": unassigned,
+            "statement": statement, "coverage": entities.coverage(conn, query.scope)}
+
+
+class NearQuery(BaseModel):
+    scope: Scope = Field(default_factory=Scope)
+    artifact_id: int = Field(ge=1, le=_MAX_ID)
+    # Which of the record's timestamp values; empty: its primary one.
+    source_field: str = Field(default="", max_length=1000)
+    across: Across = "evidence_item"
+    window_seconds: int = Field(default=300, ge=1, le=86_400)
+    limit: int = Field(default=200, ge=1, le=1000)
+
+
+def _moment(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def near_in_time(conn: sqlite3.Connection, query: NearQuery) -> dict[str, Any]:
+    """Timestamp values in records of other items within ``window_seconds`` of one value
+    of one record, nearest first."""
+    unit = _UNIT[query.across]
+    one, many = _NOUN[query.across]
+    record = conn.execute(f"SELECT a.id, {unit} AS unit FROM artifacts a WHERE a.id = ?",
+                          (query.artifact_id,)).fetchone()
+    if record is None:
+        raise NotFound("no such record in this case")
+    values = [dict(row) for row in conn.execute(
+        "SELECT source_field, role, original, utc, status, tz, precision FROM artifact_timestamps"
+        " WHERE artifact_id = ? ORDER BY role != 'primary', source_field", (query.artifact_id,))]
+    for value in values:
+        value["uncertainty"] = _uncertainty(value["status"], value["precision"])
+    wanted = query.source_field or next((v["source_field"] for v in values if v["utc"]), "")
+    anchor = next((v for v in values if v["source_field"] == wanted), None)
+    empty = {"anchor": anchor, "values": values, "across": query.across,
+             "window_seconds": query.window_seconds, "items": [], "total": 0, "by_unit": [],
+             "same_unit": 0, "possible_outside": 0, "uncertain_listed": 0}
+    if query.source_field and anchor is None:
+        raise NotFound("this record has no timestamp value under that field name")
+    if anchor is None or not anchor["utc"]:
+        return {**empty, "statement": "This record has no timestamp value that could be placed in time; "
+                                      "nothing can be said to be near it. No time was made up for it."}
+    if record["unit"] is None:
+        return {**empty, "statement": "This record belongs to no evidence item, so there are no other "
+                                      "items to compare it with; compare by dataset."}
+
+    at = _moment(anchor["utc"])
+    span = timedelta(seconds=query.window_seconds)
+    low, high = format_utc(at - span), format_utc(at + span)
+    cond, params = where(query.scope, ignore_dates=True)
+    joined = "FROM artifact_timestamps t JOIN artifacts a ON a.id = t.artifact_id"
+    inside = f"{cond} AND t.utc >= ? AND t.utc <= ? AND {unit} IS NOT NULL"
+    other = f"{inside} AND {unit} != ?"
+    window = [*params, low, high]
+    rows = conn.execute(
+        f"SELECT {_ARTIFACT_COLUMNS}, a.parse_warnings IS NOT NULL AS has_warnings,"
+        f" substr(a.search_text, 1, 240) AS preview, {unit} AS ev_unit,"
+        " t.role AS ev_role, t.source_field AS ev_field, t.original AS ev_original, t.utc AS ev_utc,"
+        f" t.status AS ev_status, t.tz AS ev_tz, t.precision AS ev_precision {joined} WHERE {other}"
+        " ORDER BY ABS(julianday(t.utc) - julianday(?)), t.utc, t.artifact_id, t.source_field LIMIT ?",
+        [*window, record["unit"], anchor["utc"], query.limit]).fetchall()
+    names = _names(conn, query.across)
+    by_unit = [{"id": row[0], "name": names.get(row[0], str(row[0])), "values": row[1]}
+               for row in conn.execute(
+                   f"SELECT {unit}, COUNT(*) {joined} WHERE {other} GROUP BY {unit} ORDER BY 2 DESC, 1",
+                   [*window, record["unit"]])]
+    total = sum(entry["values"] for entry in by_unit)
+    same = conn.execute(
+        f"SELECT COUNT(*) {joined} WHERE {inside} AND {unit} = ? AND NOT (t.artifact_id = ?"
+        " AND t.source_field = ?)", [*window, record["unit"], query.artifact_id, wanted]).fetchone()[0]
+    # Values placed outside the window that could lie inside it: without a time zone the
+    # real instant is up to 14 hours before or 12 hours after the placed one; a date
+    # without a time lies somewhere in the 24 hours after it.
+    possible = conn.execute(
+        f"SELECT COUNT(*) {joined} WHERE {cond} AND {unit} IS NOT NULL AND {unit} != ?"
+        " AND (t.utc < ? OR t.utc > ?) AND ("
+        " (t.status = 'unknown_tz' AND t.utc >= ? AND t.utc <= ?)"
+        " OR (t.precision = 'date' AND t.utc >= ? AND t.utc <= ?))",
+        [*params, record["unit"], low, high,
+         format_utc(at - span - _TZ_LATER), format_utc(at + span + _TZ_EARLIER),
+         format_utc(at - span - timedelta(hours=24)), high]).fetchone()[0]
+
+    items = []
+    uncertain = 0
+    for row in rows:
+        item = search.summary(row)
+        event = {key[3:]: item.pop(key) for key in list(item) if key.startswith("ev_")}
+        event["source_field"] = event.pop("field")
+        unit_id = event.pop("unit")
+        event["uncertainty"] = _uncertainty(event["status"], event["precision"])
+        event["seconds_from_anchor"] = round((_moment(event["utc"]) - at).total_seconds(), 6)
+        uncertain += event["status"] != "explicit_offset" or event["precision"] == "date"
+        item["event"] = event
+        item["unit"] = {"id": unit_id, "name": names.get(unit_id, str(unit_id))}
+        items.append(item)
+
+    statement = (f"Within {_span_text(query.window_seconds)} of {anchor['utc']} (the value of "
+                 f"\"{anchor['source_field']}\" of ART-{query.artifact_id}): {total} timestamp value(s) in "
+                 f"records of {len(by_unit)} other {one if len(by_unit) == 1 else many}"
+                 + (f"; the nearest {len(items)} are listed" if total > len(items) else "")
+                 + f". {same} more in the same {one} are not listed here. " + NOT_A_CONNECTION)
+    if anchor["uncertainty"]:
+        statement += f" The value compared with: {anchor['uncertainty']}."
+    if uncertain:
+        statement += (f" {uncertain} of the listed value(s) carry no time zone of their own or no time of "
+                      "day; each says so.")
+    if possible:
+        statement += (f" {possible} further value(s) are placed outside this distance but could lie inside "
+                      "it, because they have no time zone or no time of day; the timeline lists them.")
+    unassigned = _unassigned(conn, query.across,
+                             query.scope.model_copy(update={"date_from": None, "date_to": None}))
+    statement += _left_out(unassigned)
+    return {"anchor": anchor, "values": values, "across": query.across,
+            "window_seconds": query.window_seconds, "items": items, "total": total, "by_unit": by_unit,
+            "same_unit": same, "possible_outside": possible, "uncertain_listed": uncertain,
+            "records_left_out": unassigned, "statement": statement}
+
+
+def _span_text(seconds: int) -> str:
+    for size, name in ((3600, "hour"), (60, "minute")):
+        if seconds % size == 0:
+            count = seconds // size
+            return f"{count} {name}{'' if count == 1 else 's'}"
+    return f"{seconds} second{'' if seconds == 1 else 's'}"

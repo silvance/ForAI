@@ -79,6 +79,8 @@ backend/forai/
   translation/              letters counted by writing system (derived), translations as
                             versions (a model's, tied to its recorded run; the examiner's),
                             the provider interface, the queue, the side-by-side file
+  correlation.py            across evidence items or datasets: identifiers in more than one,
+                            values near a record's in time (computed on request, never stored)
   reports/                  a report as a stored record (records.py), its assembling from
                             the case (build.py), its files and the page's layout (render.py)
   jobs.py                   background jobs with checkpoints
@@ -190,6 +192,11 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   The shape of a structured value is not checked on import: new code that reads one from
   the database should take any other shape than the expected one as empty
   (`translation/records.py::checks_of`), not fail on it.
+* A comparison across evidence (`forai/correlation.py`) lists and counts; it never
+  merges, marks or stores. Its result says what it does not show, names what was
+  compared, and counts what it left out (records with no evidence item, values of the
+  same item, values that could lie inside the distance). The column a comparison runs
+  across comes from the fixed allow-list there.
 * A report is a stored record and its files are renderings of it (`forai/reports/`):
   nothing is written into a report file that is not in `reports.content_json`, the same
   stored report gives the same file, and a stored report of another shape than
