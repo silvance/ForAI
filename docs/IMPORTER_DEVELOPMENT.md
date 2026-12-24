@@ -390,9 +390,16 @@ if the SHA-256 no longer matches the one recorded at registration. Then, for eac
    dataset holds (`content_sha256`, `records_stored`) into the audit entry, so later
    verification can detect a changed or missing record (`forai/integrity.py`).
 
-Because a resumed import skips the records already committed by counting them, an
-importer whose record order is not deterministic would corrupt a resumed dataset. That is
-why rule 2 is not optional.
+A resumed import reads the file again from its beginning. It passes over the records the
+dataset holds, comparing the original of each record the importer gives with the one stored
+in its place, and fails at the first difference. An importer whose output is not
+deterministic can therefore not be resumed. That is why rule 2 is not optional - and why
+`version` has to change with the output: a dataset is finished only by the version that
+began it.
+
+When an import ends, the number of records the importer gave is compared with the number
+stored. An importer that wants to leave something out says so in a record or a warning; it
+cannot do it silently.
 
 ## Testing an importer
 

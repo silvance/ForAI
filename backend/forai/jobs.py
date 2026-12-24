@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,7 +20,7 @@ from forai import audit
 from forai.audit import Actor
 from forai.cases import CaseRef, CaseStore
 from forai.db import tx
-from forai.errors import Conflict, NotFound
+from forai.errors import AppError, Conflict, NotFound
 from forai.util import canonical_json, utc_now
 
 log = logging.getLogger("forai.jobs")
@@ -45,6 +46,11 @@ class JobContext:
     current: int = 0
     total: int = 0
     message: str = ""
+    resumed: bool = False            # this run of the job goes on where an earlier one stopped
+    stop_reason: str = ""            # why it was asked to stop, when the workbench asked
+    # Set in the transaction that stores the final state: whoever reads that state finds
+    # that the job holds nothing any more.
+    done: bool = False
     _cancel: threading.Event = field(default_factory=threading.Event)
     _shutdown: threading.Event = field(default_factory=threading.Event)
 
@@ -76,6 +82,11 @@ class JobContext:
 
 
 Handler = Callable[[JobContext], None]
+# Looked at before a job of this kind is resumed: refuses (raises) what must not go on, and
+# gives what the log entry of the resumption says besides. (connection, parameters)
+BeforeResume = Callable[[Any, dict[str, Any]], dict[str, Any]]
+
+ACCOUNT_DISABLED = "the account this work was started under was disabled"
 
 
 class JobManager:
@@ -84,10 +95,15 @@ class JobManager:
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="forai-job")
         self._handlers: dict[str, Handler] = {}
         self._active: dict[tuple[str, int], JobContext] = {}
+        self._before_resume: dict[str, BeforeResume] = {}
+        self._closing: set[str] = set()       # cases that are being archived or deleted
+        self._stopped: dict[str, str] = {}    # examiner identifier -> why nothing starts for them
         self._lock = threading.Lock()
 
-    def register(self, kind: str, handler: Handler) -> None:
+    def register(self, kind: str, handler: Handler, before_resume: BeforeResume | None = None) -> None:
         self._handlers[kind] = handler
+        if before_resume is not None:
+            self._before_resume[kind] = before_resume
 
     # ---- submission -----------------------------------------------------------------
 
@@ -95,12 +111,20 @@ class JobManager:
         if not key:
             return False
         return any(cu == case_uuid and ctx.params.get("_exclusive") == key
-                   for (cu, _), ctx in self._active.items())
+                   for (cu, _), ctx in self._active.items() if not ctx.done)
 
     def running(self, case: CaseRef, exclusive: str) -> bool:
         """Whether a job with this exclusive key is queued or running for the case."""
         with self._lock:
             return self._exclusive_clash(case.case_uuid, exclusive)
+
+    def _admit(self, case: CaseRef, actor: Actor) -> None:
+        """Refuse work that would begin while its case is being archived or deleted, or for
+        an account that has been disabled since the request came in. Under the lock."""
+        if case.case_uuid in self._closing:
+            raise Conflict("this case is being archived or deleted", code="case_busy")
+        if actor.id in self._stopped:
+            raise AppError(self._stopped[actor.id], code="account_disabled", status_code=403)
 
     def submit(self, case: CaseRef, kind: str, params: dict[str, Any], actor: Actor, *,
                exclusive: str | None = None) -> int:
@@ -108,6 +132,7 @@ class JobManager:
             raise NotFound(f"unknown job kind {kind!r}")
         params = {**params, "_exclusive": exclusive} if exclusive else dict(params)
         with self._lock:
+            self._admit(case, actor)
             if self._exclusive_clash(case.case_uuid, exclusive):
                 raise Conflict("an equivalent job is already running for this case")
             with self.store.open_db(case) as conn, tx(conn):
@@ -124,7 +149,9 @@ class JobManager:
 
     def resume(self, case: CaseRef, job_id: int, actor: Actor) -> int:
         with self._lock:
-            if (case.case_uuid, job_id) in self._active:
+            self._admit(case, actor)
+            running = self._active.get((case.case_uuid, job_id))
+            if running is not None and not running.done:
                 raise Conflict("job is already running")
             with self.store.open_db(case) as conn:
                 row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -135,17 +162,20 @@ class JobManager:
                 params = json.loads(row["params_json"])
                 if self._exclusive_clash(case.case_uuid, params.get("_exclusive")):
                     raise Conflict("an equivalent job is already running for this case")
+                before = self._before_resume.get(row["kind"])
+                more = before(conn, params) if before else {}
                 with tx(conn):
                     conn.execute("UPDATE jobs SET status = 'queued', error = '',"
                                  " cancel_requested = 0, finished_at = NULL WHERE id = ?", (job_id,))
                     audit.append(conn, case.case_uuid, actor, "job.resumed", object_type="job",
-                                 object_id=job_id, payload={"kind": row["kind"]})
-            self._start(case, job_id, row["kind"], params, actor, json.loads(row["checkpoint_json"]))
+                                 object_id=job_id, payload={**more, "kind": row["kind"]})
+            self._start(case, job_id, row["kind"], params, actor, json.loads(row["checkpoint_json"]),
+                        resumed=True)
         return job_id
 
     def _start(self, case: CaseRef, job_id: int, kind: str, params: dict[str, Any], actor: Actor,
-               checkpoint: dict[str, Any]) -> None:
-        ctx = JobContext(self.store, case, job_id, kind, params, actor, checkpoint)
+               checkpoint: dict[str, Any], resumed: bool = False) -> None:
+        ctx = JobContext(self.store, case, job_id, kind, params, actor, checkpoint, resumed=resumed)
         key = (case.case_uuid, job_id)
         self._active[key] = ctx
         self._pool.submit(self._run, ctx)
@@ -161,7 +191,7 @@ class JobManager:
             ctx.check()
             self._handlers[ctx.kind](ctx)
         except JobCancelled:
-            status = "cancelled"
+            status, error = "cancelled", ctx.stop_reason
         except JobInterrupted:
             status = "interrupted"
         except Exception as exc:  # noqa: BLE001 - recorded on the job and in the audit log
@@ -177,18 +207,21 @@ class JobManager:
                 audit.append(conn, ctx.case.case_uuid, ctx.actor, "job.finished", object_type="job",
                              object_id=ctx.job_id,
                              payload={"kind": ctx.kind, "status": status, "error": error})
+                ctx.done = True
         except Exception:  # noqa: BLE001
             log.exception("could not record final state of job %s", ctx.job_id)
         finally:
             with self._lock:
-                self._active.pop((ctx.case.case_uuid, ctx.job_id), None)
+                key = (ctx.case.case_uuid, ctx.job_id)
+                if self._active.get(key) is ctx:         # it can have been resumed by now
+                    del self._active[key]
 
     # ---- control and inspection -----------------------------------------------------
 
     def cancel(self, case: CaseRef, job_id: int, actor: Actor) -> None:
         with self._lock:
             ctx = self._active.get((case.case_uuid, job_id))
-        if ctx is None:
+        if ctx is None or ctx.done:
             raise Conflict("job is not running")
         ctx._cancel.set()
         with self.store.open_db(case) as conn, tx(conn):
@@ -196,9 +229,60 @@ class JobManager:
             audit.append(conn, case.case_uuid, actor, "job.cancel_requested", object_type="job",
                          object_id=job_id)
 
+    def stop_for(self, examiner_id: str, reason: str) -> list[JobContext]:
+        """Ask every job of an examiner to stop, and start none for them until ``allow``.
+        As when somebody cancels a job: it ends at its next step, what it has done is kept,
+        and another examiner can resume it. Waits for nothing; ``log_stopped`` with what
+        this returns writes the entries."""
+        with self._lock:
+            self._stopped[examiner_id] = reason
+            asked = [ctx for ctx in self._active.values()
+                     if ctx.actor.id == examiner_id and not ctx.done and not ctx._cancel.is_set()]
+            for ctx in asked:
+                ctx.stop_reason = reason
+                ctx._cancel.set()
+        return asked
+
+    def log_stopped(self, asked: list[JobContext]) -> None:
+        """An entry of the workbench itself in the log of each case, with the reason."""
+        for ctx in asked:
+            try:
+                with self.store.open_db(ctx.case) as conn, tx(conn):
+                    conn.execute("UPDATE jobs SET cancel_requested = 1 WHERE id = ?", (ctx.job_id,))
+                    audit.append(conn, ctx.case.case_uuid, Actor.system(), "job.cancel_requested",
+                                 object_type="job", object_id=ctx.job_id,
+                                 payload={"reason": ctx.stop_reason, "examiner_id": ctx.actor.id})
+            except Exception:  # noqa: BLE001 - the job stops all the same
+                log.exception("could not record why job %s was asked to stop", ctx.job_id)
+
+    def allow(self, examiner_id: str) -> None:
+        with self._lock:
+            self._stopped.pop(examiner_id, None)
+
+    def refusal(self, examiner_id: str) -> str:
+        """Why nothing is done for this examiner any more, or ""."""
+        with self._lock:
+            return self._stopped.get(examiner_id, "")
+
+    @contextmanager
+    def closing(self, case_uuid: str) -> Iterator[None]:
+        """While a case is archived or deleted: no job runs for it, and none begins."""
+        with self._lock:
+            if case_uuid in self._closing:
+                raise Conflict("this case is being archived or deleted", code="case_busy")
+            if any(cu == case_uuid and not ctx.done for (cu, _), ctx in self._active.items()):
+                raise Conflict("jobs are still running for this case; wait for them or cancel them "
+                               "first", code="case_busy")
+            self._closing.add(case_uuid)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._closing.discard(case_uuid)
+
     def has_active(self, case_uuid: str) -> bool:
         with self._lock:
-            return any(cu == case_uuid for cu, _ in self._active)
+            return any(cu == case_uuid and not ctx.done for (cu, _), ctx in self._active.items())
 
     def active_summary(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -235,10 +319,13 @@ class JobManager:
                         " WHERE status IN ('queued', 'running')", (utc_now(),))
                     if cur.rowcount:
                         recovered += cur.rowcount
+                        left = [row[0] for row in conn.execute(
+                            "SELECT id FROM datasets WHERE status = 'ingesting' ORDER BY id")]
                         conn.execute("UPDATE datasets SET status = 'interrupted'"
                                      " WHERE status = 'ingesting'")
                         audit.append(conn, case.case_uuid, Actor.system(), "job.recovered",
-                                     payload={"interrupted_jobs": cur.rowcount})
+                                     payload={"interrupted_jobs": cur.rowcount,
+                                              "interrupted_datasets": left})
             except Exception:  # noqa: BLE001 - one damaged case must not stop start-up
                 log.exception("job recovery failed for case %s", entry.get("case_uuid"))
         return recovered

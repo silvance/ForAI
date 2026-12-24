@@ -118,7 +118,9 @@ is being generated.
    tool that produced the export. The tool name is recorded as *your declaration*; the
    workbench does not verify it.
 5. **Start the import.** It runs in the background with progress, can be cancelled, and
-   can be resumed after an interruption or a crash without storing any record twice.
+   can be resumed after an interruption or a crash without storing any record twice. If
+   the importer was updated in between, it is not resumed: withdraw the dataset and
+   import the file again, so that one version reads the whole file.
 
 What is stored for each record:
 
@@ -138,8 +140,12 @@ Things the importer tells you rather than hiding:
 * if a file cannot be read to the end, the records read so far are kept and the dataset
   is marked **failed** - every search then says that the dataset is incomplete.
 
-A dataset can be **withdrawn** (with a reason) to hide it from search and from the model;
-its records are never deleted, and it can be restored.
+A dataset can be **withdrawn** (with a reason) to hide it from search and from the model:
+from then on nothing of it is given to one - in an answer, a summary, a rating, a
+translation, a list of names, an index or by way of an earlier answer that rests on it.
+A job that is running leaves out what is left of it; a request that is with the model at
+that moment is finished. (Where a filter offers *withdrawn datasets*, ticking it includes
+them again, for the model too.) Its records are never deleted, and it can be restored.
 
 ### The file formats that are read
 
@@ -264,7 +270,7 @@ does not show:
 | --- | --- | --- |
 | Full text | word search with ranking (SQLite FTS5) | names, words, phrases |
 | Exact keyword | literal substring scan | codes, numbers, text in scripts without spaces |
-| Regular expression | pattern scan, each match time-limited | phone numbers, identifiers |
+| Regular expression | pattern scan, each match time-limited; at most 500 characters | phone numbers, identifiers |
 | Semantic | meaning-based, needs the embedding index | paraphrases, other languages |
 | Hybrid | full text and semantic combined | general questions |
 
@@ -320,7 +326,8 @@ How to read an answer:
 
 **Review.** Every answer starts as *unreviewed*. After checking it against the records,
 record a decision - *confirmed*, *rejected* or *needs follow-up* - with a note. Only an
-answer you confirmed counts as an examiner-confirmed finding; decisions are appended to
+answer you confirmed counts as an examiner-confirmed finding, and one you rejected is not
+given to the model again as part of the conversation; decisions are appended to
 the audit log and never overwritten.
 
 **About hostile text in evidence.** Messages and documents can contain text written to
@@ -347,7 +354,8 @@ in, and then the item says so.
   marked *drafted from AI answer* permanently.
 * A finding is a **draft** until you press **Confirm**. That is refused unless the finding
   has a statement and refers to at least one stored record - a model's answer alone is
-  never enough. While it is confirmed its wording and records are fixed; **Return to
+  never enough. If it names an AI run, that run has to be confirmed first (its latest
+  review counts). While it is confirmed its wording and records are fixed; **Return to
   draft** to change it. **Withdraw** needs a reason.
 
 Nothing is overwritten. Each edit, removal, confirmation or withdrawal is a new version;
@@ -895,7 +903,8 @@ read: section 3 says what the case holds, and your statement says what you exami
   never issued, quotations not found in the records). For a run you did not confirm the
   report says that its answer is not repeated and why - or, where your finding quotes
   from it, that only your quotation is repeated. That quotation is marked as quoted from
-  a model's answer.
+  a model's answer. Beside every run stands what the model was and was not given for it,
+  in the words of the run: "messages 1 to 40 of 212", "8 passages from 5,120 records".
 * A report says what it was made from: how many of the case's confirmed findings it
   holds when you chose some of them, and the tag its notes were limited to. The first
   row of the CSV file says the same.
@@ -956,13 +965,18 @@ passage list to see it as imported.
   the head of its log moves on when it is opened. Without accounts it is the
   examiner profile of the workbench, which is a declaration.
 * Stopping a job or an answer is an entry (`job.cancel_requested`,
-  `ai.run.cancel_requested`), under the name of whoever stopped it.
+  `ai.run.cancel_requested`), under the name of whoever stopped it. When an account is
+  disabled, the workbench stops its jobs, under the name *system* and with the reason;
+  another examiner can resume them.
 * **Verify log and records** rechecks the chain, every AI run record, every stored
   record against the hash logged when its import finished, every version of your notes,
   bookmarks, findings, identity groups, conversation profiles, triage criteria and
   decisions and translations, every rating and translation by a model against its run,
-  and the database structure.
-  The result lists what was covered and what was not.
+  what is kept of each source file, dataset and review, and the database structure. What
+  the log names and the case no longer holds is reported by name.
+  The result lists what was covered and what was not. **Resumed imports** are imports
+  that were stopped and went on later: the log has an entry for each time one ended, each
+  is checked, and they are listed so that you can compare them with what you did.
 * **Export (JSONL)** downloads the log as JSON Lines with the verification result. That it
   was exported, by whom and with which head is the next entry of the log
   (`audit.exported`); it is not in the file.

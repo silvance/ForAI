@@ -16,6 +16,7 @@ from forai.errors import Invalid
 from forai.inference.base import InferenceError, InferenceProvider, ModelInfo
 from forai.inference.factory import build_provider
 from forai.jobs import JobContext
+from forai.rag import structured
 from forai.search.vector_store import FlatVectorStore
 from forai.settings import InferenceSettings, load_inference
 from forai.util import utc_now
@@ -53,7 +54,17 @@ def store_for(case: CaseRef, index: sqlite3.Row) -> FlatVectorStore:
     return FlatVectorStore(case.directory / "vectors" / name, int(index["dimensions"]))
 
 
-_NOT_ABOUT_ONE_PASSAGE = ("connection", "timeout", "model_not_found", "remote_model")
+_NOT_ABOUT_ONE_PASSAGE = ("connection", "timeout", "model_not_found", "remote_model", "model_changed")
+# A batch of passages takes a fraction of a second, and a job makes thousands of requests:
+# whether the endpoint still serves the model itself is asked again when its last answer
+# is this old, not every time (the tasks of a chat model ask every time).
+_CONFIRM_EVERY_S = 2.0
+
+
+class _Withdrawn(Exception):
+    """A dataset whose passages were about to be sent has been withdrawn."""
+
+
 # This many passages refused one after another is taken to mean the endpoint is not
 # working, rather than that each passage is unacceptable; the job then fails.
 _REFUSED_IN_A_ROW = 8
@@ -221,20 +232,44 @@ def run_embedding(ctx: JobContext) -> None:
         refused_in_a_row = 0
         ctx.set_progress(done, total, "embedding")
         after = 0
+        asking: list[int] = []         # the records whose passages are about to be sent
+        confirmed = time.monotonic()   # when the endpoint last said that it serves the model itself
+
+        def before_request() -> None:
+            """Called before every request with passages, repeated ones and parts of a batch
+            included."""
+            nonlocal confirmed
+            ctx.check()
+            if structured.withdrawn_among(conn, asking):
+                raise _Withdrawn
+            if time.monotonic() - confirmed > _CONFIRM_EVERY_S:
+                now = provider.model_info(info.name)
+                if now.digest != info.digest:
+                    raise InferenceError("model_changed", f"the model installed as {info.name!r} was "
+                                         "replaced while passages were being embedded; start again to "
+                                         "build an index for the new one")
+                confirmed = time.monotonic()
+
         while True:
             ctx.check()
             rows = conn.execute(
-                "SELECT c.id, c.char_start, c.char_end, a.search_text FROM chunks c"
+                "SELECT c.id, c.artifact_id, c.char_start, c.char_end, a.search_text FROM chunks c"
                 " JOIN artifacts a ON a.id = c.artifact_id"
                 " WHERE c.id > ? AND NOT EXISTS (SELECT 1 FROM chunk_vectors v"
                 "   WHERE v.index_id = ? AND v.chunk_id = c.id)"
+                # The embedding model is a model: nothing of a withdrawn dataset goes to it.
+                " AND a.dataset_id NOT IN (SELECT id FROM datasets WHERE withdrawn = 1)"
                 " ORDER BY c.id LIMIT ?",
                 (after, index_id, settings.embed_batch_size)).fetchall()
             if not rows:
                 break
+            asking = sorted({r["artifact_id"] for r in rows})
             texts = [(doc_prefix + r["search_text"][r["char_start"]:r["char_end"]])[:_MAX_EMBED_CHARS]
                      for r in rows]
-            results = embed_tolerant(provider, info.name, texts, ctx.check)
+            try:
+                results = embed_tolerant(provider, info.name, texts, before_request)
+            except _Withdrawn:
+                continue            # chosen again, without the dataset that was withdrawn
             after = rows[-1]["id"]
             kept = [(r, e) for r, e in zip(rows, results, strict=True) if e.vector is not None]
             skipped.extend(r["id"] for r, e in zip(rows, results, strict=True) if e.vector is None)
@@ -265,6 +300,14 @@ def run_embedding(ctx: JobContext) -> None:
                 embedded_now += len(kept)
                 ctx.set_progress(done, total)
         message = f"{done} of {total} passages embedded"
+        withheld = conn.execute(
+            "SELECT COUNT(*) FROM chunks c JOIN artifacts a ON a.id = c.artifact_id"
+            " JOIN datasets d ON d.id = a.dataset_id WHERE d.withdrawn = 1 AND NOT EXISTS"
+            " (SELECT 1 FROM chunk_vectors v WHERE v.index_id = ? AND v.chunk_id = c.id)",
+            (index_id,)).fetchone()[0]
+        if withheld:
+            message += (f"; {withheld} passage(s) belong to withdrawn datasets and were not given to the "
+                        "embedding model")
         shortened_total = conn.execute("SELECT COUNT(*) FROM vector_truncations WHERE index_id = ?",
                                        (index_id,)).fetchone()[0]
         if shortened_total:

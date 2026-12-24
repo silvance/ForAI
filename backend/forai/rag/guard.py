@@ -34,7 +34,9 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
         r"|\[/?(INST|SYSTEM_PROMPT|AVAILABLE_TOOLS|TOOL_CALLS|TOOL_RESULTS)\]|<</?SYS>>"
         r"|</?(system|assistant|user|think|tool_call|tool_response|start_of_turn|end_of_turn|bos|eos)>"
         r"|\[[|｜][^\[\]|｜\n]{1,40}[|｜]\]|<seed:[a-z_]{2,24}>|\[@(BOS|EOS)@\]|\]~!?b[\]\[]|\[e~\["
-        r"|^\s*#{2,}\s*(system|instruction)s?\b",
+        # (Not "^\s*": white space there would run on over empty lines, from each of them
+        # to the end - a record of nothing but line breaks took minutes.)
+        r"|^[^\S\n]*#{2,}\s*(system|instruction)s?\b",
         re.I | re.M,
     ),
     "output_manipulation": re.compile(
@@ -120,6 +122,22 @@ def header_value(value: object, limit: int = 160) -> str:
     text = " ".join(_HEADER_UNSAFE.sub(" ", str(value)).split())
     text = neutralise(text)
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def header_line(values: list[tuple[str, object, int]]) -> tuple[str, list[str]]:
+    """The header line of a record in a prompt, and the injection heuristics that match it.
+
+    ``values`` are (name, value, most characters); a name may be empty. Every value goes
+    through ``header_value``, whatever it is and whichever column it was read from: in a case
+    made here a normalised time is this software's own text, in an imported case it is
+    whatever somebody wrote into the database. The heuristics are given all of the values as
+    stored. There is no other way to make such a line, and what they find comes with it."""
+    line = " | ".join((f"{name}: " if name else "") + header_value(value, limit)
+                      for name, value, limit in values)
+    return line, scan(" \n ".join(str(value) for _, value, _ in values))
+
+
+HEADER_CHARS = 160       # of one value
 
 
 def fence_earlier(number: int, nonce: str, question: str, answer: str) -> str:

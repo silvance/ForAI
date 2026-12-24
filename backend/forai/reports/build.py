@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import textwrap
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -34,6 +33,7 @@ from forai.reports.shape import (
     MAX_CHECKED,
     MAX_CHECKED_CHARS,
     MAX_EXAMINERS,
+    MAX_GIVEN,
     MAX_ITEMS,
     MAX_LABELS,
     MAX_MODEL_TEXT,
@@ -178,10 +178,9 @@ def _listed(values: Any) -> tuple[list[str], int]:
 # What a run's record of its checks holds that is said in another way, or is no check.
 _NOT_A_CHECK = frozenset(("run_warnings", "unusable", "usable", "cut_off", "instruction_like", "picture",
                           "method"))
-_COVERAGE_PARTS = 8          # of the sentence about what a run was given, each one caution long
 
 
-def _checks(stored: Any, kind: str = "", retrieval: Any = None, not_usable: str = "") -> dict[str, Any]:
+def _checks(stored: Any, kind: str = "", not_usable: str = "") -> dict[str, Any]:
     """What the server found when it checked a run's answer, as recorded with the run: an
     answer to a question holds it by label and quotation, a model task by statement, a list
     of contradictions by the two sides of a pair. ``not_usable`` is why nothing of the reply
@@ -196,7 +195,7 @@ def _checks(stored: Any, kind: str = "", retrieval: Any = None, not_usable: str 
     if kind == tasks.DOCUMENT_CONTRADICTIONS.id and not not_usable:
         said += [NOT_A_FINDING, *_pairs(found, quotes, labels)]
     if kind in _DOCUMENTS:
-        said += _of_documents(found, retrieval)
+        said += _of_documents(found)
     if isinstance(found.get("invalid_labels"), list | dict):
         labels += found["invalid_labels"]
     unknown, unknown_count = _listed(labels)
@@ -243,10 +242,9 @@ def _pairs(found: dict[str, Any], quotes: list[Any], labels: list[Any]) -> list[
         (other, f"Of {other} side(s) of a pair in this list no check is recorded.")) if count]
 
 
-def _of_documents(found: dict[str, Any], retrieval: Any) -> list[str]:
+def _of_documents(found: dict[str, Any]) -> list[str]:
     """What else is recorded with a run about documents: quotations in a summary that were
-    not checked, entries left out, and which records the model was and was not given - whole,
-    in as many pieces as one caution is long."""
+    not checked, and entries left out."""
     out = []
     summary, dropped = found.get("summary"), found.get("dropped")
     for counts, names, words in (
@@ -258,14 +256,17 @@ def _of_documents(found: dict[str, Any], retrieval: Any) -> list[str]:
         numbers = [counts.get(name) for name in names] if isinstance(counts, dict) else []
         if number := sum(n for n in numbers if type(n) is int and n > 0):
             out.append(f"{number} {words}")
+    return out
+
+
+def _given(retrieval: Any) -> dict[str, Any]:
+    """What a run was and was not given: its own coverage statement, whatever kind of run it
+    is, beside every text of a model that a report repeats. ``given_chars`` is its length;
+    0 says that the run records none."""
     statement = _loads(retrieval, {}).get("coverage_statement")
-    words = statement.replace(NOT_A_FINDING, "").split() if isinstance(statement, str) else []
-    pieces = textwrap.wrap(" ".join(words), MAX_CHECKED_CHARS - 80, break_on_hyphens=False)
-    if len(pieces) > _COVERAGE_PARTS:
-        pieces = pieces[:_COVERAGE_PARTS]
-        pieces[-1] += " \u2026 (the run's record holds the rest)"
-    return out + [f"What it was given{f' ({number} of {len(pieces)})' if len(pieces) > 1 else ''}: {piece}"
-                  for number, piece in enumerate(pieces, start=1)]
+    # (The sentence about an empty list is among the cautions of a run about documents.)
+    text = " ".join(statement.replace(NOT_A_FINDING, "").split()) if isinstance(statement, str) else ""
+    return {"given": text[:MAX_GIVEN], "given_chars": len(text)}
 
 
 def _list(value: Any) -> list[dict[str, Any]]:
@@ -328,8 +329,9 @@ def _reference(conn: sqlite3.Connection, link: dict[str, Any]) -> dict[str, Any]
             "model_text_chars": len(text) if confirmed else 0,
             # And never without what its labels stand for and what was found wrong with it.
             "labels": labels, "labels_count": labels_count,
-            "checks": _checks(row["validation_json"], row["kind"], row["retrieval_json"], unusable)
-            if confirmed else None}
+            "checks": _checks(row["validation_json"], row["kind"], unusable) if confirmed else None,
+            # The examiner can have quoted from a run that is not confirmed: given for those too.
+            **_given(row["retrieval_json"])}
 
 
 def _item(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:

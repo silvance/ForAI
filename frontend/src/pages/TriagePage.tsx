@@ -256,7 +256,7 @@ export function TriagePage({ caseUuid, params }: { caseUuid: string; params: Rec
       width: "92px",
       render: (r) => (
         <span className="mono nowrap">
-          {r.injection_flags.length ? (
+          {r.flagged ? (
             <span className="tri-flag" title="Contains instruction-like text: listed first whatever its rating">
               <Icon name="warn" />{" "}
             </span>

@@ -12,7 +12,9 @@ from forai.rag import guard
 TEMPLATE_ID = "evidence_qa"
 # 4: wording as in 3. How record text is prepared changed (forai/rag/guard.py breaks more
 # control-token shapes), and that is part of what a run's template version stands for.
-TEMPLATE_VERSION = "4"
+# 5: wording as in 4. The normalised time in a record's header line is prepared like every
+# other value there; it was put in as stored.
+TEMPLATE_VERSION = "5"
 
 SYSTEM_TEMPLATE = """You are an analysis assistant inside a digital forensics workbench. \
 You help a human forensic examiner review records. You do not make findings; the examiner does.
@@ -78,7 +80,7 @@ def user_prompt(question: str, passages: list[Passage], nonce: str, coverage: st
                              for i, (q, a) in enumerate(earlier, start=1)) + "\n\n" + blocks
     return (
         f"{blocks}\n\n"
-        f"Retrieval note: {coverage}\n\n"
+        f"Retrieval note: {guard.neutralise(coverage)}\n\n"
         f"Examiner's question: {guard.neutralise(question)}\n\n"
         "Answer using only the records above, with a label after each statement of fact."
     )

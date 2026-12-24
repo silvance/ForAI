@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sqlite3
 import zipfile
 from collections.abc import Callable
@@ -684,6 +685,12 @@ def test_the_pages_make_text_only_through_the_layer_that_writes_out_unseen_chara
     forbidden = ("dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML",
                  "document.write", "createElement(", "cloneElement(", "jsx-runtime", "createTextNode",
                  "DOMParser", "createContextualFragment")
+    # What a component returns is shown by the layer for components that are plain functions.
+    # These make one that is not, or put text on the page from a function or a property.
+    passing_by = re.compile(r"\b(memo|forwardRef|lazy|createPortal|hydrateRoot|renderToString)\s*[(<]"
+                            r"|\bextends\s+(React\.)?(Pure)?Component\b|\.Consumer\b|\bSuspense\b"
+                            r"|\.(textContent|innerText|nodeValue|data)\s*=[^=]|\bdocument\.title\s*=[^=]"
+                            r"|\.(append|prepend|replaceWith|insertAdjacentText|setAttribute)\(")
     read = 0
     for path in sorted((source / "src").rglob("*.ts*")):
         inside = path.relative_to(source / "src").parts
@@ -692,4 +699,10 @@ def test_the_pages_make_text_only_through_the_layer_that_writes_out_unseen_chara
         text = path.read_text(encoding="utf-8")
         read += 1
         assert [word for word in forbidden if word in text] == [], path
+        found = [m.group(0) for m in passing_by.finditer(text)
+                 # What is selected on the page is put back to what is stored, in a copy of it.
+                 if not (inside == ("lib", "unseen.ts") and m.group(0) == ".replaceWith(")
+                 # The theme, a word of this page's own, on the document.
+                 and not (inside == ("lib", "theme.ts") and m.group(0) == ".setAttribute(")]
+        assert found == [], (path, found)
     assert read > 40

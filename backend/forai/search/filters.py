@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -84,8 +85,15 @@ class Scope(BaseModel):
                     or self.metadata or self.include_withdrawn or self.bookmarked_only)
 
 
-def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False) -> tuple[str, list[Any]]:
-    """SQL condition (always non-empty) and parameters for ``scope``."""
+def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False,
+          dataset_id: int | None = None,
+          copies: Callable[[str], tuple[str, list[Any]]] | None = None) -> tuple[str, list[Any]]:
+    """SQL condition (always non-empty) and parameters for ``scope``; with ``dataset_id``,
+    for the part of it that is in one dataset. A list that is of one dataset gives it here
+    and adds no condition of its own: which of several equal records is shown is decided
+    among those that every condition admits. ``copies`` gives, for the name of a table, a
+    condition of the caller that belongs to its scope in the same way (the timeline applies
+    the dates to its events)."""
     a = alias
     parts: list[str] = []
     params: list[Any] = []
@@ -98,6 +106,9 @@ def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False) -> tupl
         parts.append(f"{a}.dataset_id NOT IN (SELECT id FROM datasets WHERE withdrawn = 1)")
     if scope.dataset_ids:
         in_list("dataset_id", scope.dataset_ids)
+    if dataset_id is not None:
+        parts.append(f"{a}.dataset_id = ?")
+        params.append(dataset_id)
     if scope.evidence_item_ids:
         in_list("evidence_item_id", scope.evidence_item_ids)
     if scope.artifact_types:
@@ -120,18 +131,18 @@ def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False) -> tupl
             " ON bc.id = bl.annotation_id WHERE bl.target_type = 'artifact'"
             f" AND bl.target_id = {a}.id AND bc.kind = 'bookmark' AND bc.status = 'active')")
     if scope.exclude_duplicates:
-        # Decided against what this scope can see, not against the copy that happened to
-        # be ingested first: if that copy is withdrawn or outside the selected datasets,
-        # hiding this one as "a duplicate" would hide the record altogether.
-        visible = ["d.record_sha256 = " + f"{a}.record_sha256", f"d.id < {a}.id"]
-        if not scope.include_withdrawn:
-            visible.append("d.dataset_id NOT IN (SELECT id FROM datasets WHERE withdrawn = 1)")
-        for column, values in (("dataset_id", scope.dataset_ids),
-                               ("evidence_item_id", scope.evidence_item_ids)):
-            if values:
-                visible.append(f"d.{column} IN ({','.join('?' * len(values))})")
-                params.extend(values)
-        parts.append(f"NOT EXISTS (SELECT 1 FROM artifacts d WHERE {' AND '.join(visible)})")
+        # Decided against what this scope can see, not against the copy that happened to be
+        # ingested first: an earlier copy hides this one only if every other condition
+        # admits it too. Otherwise the record would be hidden altogether. So it is the same
+        # condition, asked of the other copy - not a list of the conditions known here.
+        visible, visible_params = where(scope.model_copy(update={"exclude_duplicates": False}), "d",
+                                        ignore_dates=ignore_dates, dataset_id=dataset_id)
+        if copies is not None:
+            more, more_params = copies("d")
+            visible, visible_params = f"{visible} AND {more}", [*visible_params, *more_params]
+        parts.append(f"NOT EXISTS (SELECT 1 FROM artifacts d WHERE d.record_sha256 = {a}.record_sha256"
+                     f" AND d.id < {a}.id AND {visible})")
+        params.extend(visible_params)
     for cond in scope.metadata:
         if cond.field in _COLUMNS:
             expr = f"{a}.{cond.field}"

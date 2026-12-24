@@ -88,7 +88,7 @@ def test_a_summary_is_a_recorded_run_whose_references_lead_to_messages(env, fake
 
     run = env.ok(env.client.get(f"/api/cases/{case}/ai-runs/{found['run_id']}"))
     assert run["kind"] == "conversation_summary" and run["prompt_template"] == "conversation_summary"
-    assert run["prompt_template_version"] == "1" and run["model_digest"]
+    assert run["prompt_template_version"] == "2" and run["model_digest"]
     assert [s["label"] for s in run["sources"]] == ["S1", "S2", "S3", "S4"]
     assert run["retrieval"]["thread_label"] == "ops" and run["retrieval"]["undated"] == 1
     sent = chats(fake)[-1]

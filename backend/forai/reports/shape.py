@@ -6,8 +6,8 @@ another kind, a part that is not known, a statement that contradicts another par
 refused as a whole. Nothing is completed with a default, because a default would be a
 statement ("no model was asked anything") that nobody made.
 
-Two formats exist. Reports stay as they were stored, so the first is still read; ``read``
-turns it into what the rest of the code works with, in which ``None`` stands for "this
+Four formats exist. Reports stay as they were stored, so the first three are still read;
+``read`` turns them into what the rest of the code works with, in which ``None`` stands for "this
 report does not hold it" and is said as that.
 
 Kept apart from ``build`` so that nothing here needs what assembling a report needs.
@@ -16,16 +16,18 @@ Kept apart from ``build`` so that nothing here needs what assembling a report ne
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, ValidationError, model_validator
 
 from forai.errors import Invalid
 
-CONTENT_FORMAT = 3           # what build.assemble writes; formats 1 and 2 were written before it
+CONTENT_FORMAT = 4           # what build.assemble writes; formats 1 to 3 were written before it
 MAX_EXAMINERS = 200          # names and identifiers of the audit log listed in one report
 MAX_ITEMS = 500              # findings, drafts or notes in one report
 MAX_MODEL_TEXT = 6000        # characters of a confirmed model answer that a report repeats
+MAX_GIVEN = 4000             # characters of what a run says it was and was not given
 MAX_LABELS = 200             # labels of one run listed with their records
 MAX_CHECKED = 20             # labels never issued, or quotations not found, listed for one run
 MAX_CHECKED_CHARS = 500      # of one of them, or of one caution recorded with a run
@@ -270,6 +272,17 @@ class _Run(_Run1):
         return self
 
 
+class _Run4(_Run):
+    given: str = Field(max_length=MAX_GIVEN)     # "" when the run records no such statement
+    given_chars: Count
+
+    @model_validator(mode="after")
+    def _as_long_as_it_says(self) -> _Run4:
+        if len(self.given) != min(self.given_chars, MAX_GIVEN):
+            raise ValueError("the statement of what a run was given is not as long as it says")
+        return self
+
+
 def _which(value: Any) -> str | None:
     if not isinstance(value, dict):
         return None
@@ -282,6 +295,11 @@ _Reference1 = Annotated[
 _Reference = Annotated[
     Annotated[_Missing, Tag("missing")] | Annotated[_Record, Tag("artifact")]
     | Annotated[_Run, Tag("ai_run")], Discriminator(_which)]
+
+
+_Reference4 = Annotated[
+    Annotated[_Missing, Tag("missing")] | Annotated[_Record, Tag("artifact")]
+    | Annotated[_Run4, Tag("ai_run")], Discriminator(_which)]
 
 
 class _Item1(_Part):
@@ -323,6 +341,18 @@ class _Draft(_Draft1):
 
 class _Note(_Note1):
     references: list[_Reference] = Field(max_length=200)
+
+
+class _Finding4(_Finding):
+    references: list[_Reference4] = Field(max_length=200)
+
+
+class _Draft4(_Draft):
+    references: list[_Reference4] = Field(max_length=200)
+
+
+class _Note4(_Note):
+    references: list[_Reference4] = Field(max_length=200)
 
 
 class _Model(_Part):
@@ -469,7 +499,14 @@ class _Report3(_Report):
     history: _History3
 
 
-_SHAPES: dict[int, type[_Report1]] = {1: _Report1, 2: _Report, 3: _Report3}
+class _Report4(_Report3):
+    format: Literal[4]                                                     # type: ignore[assignment]
+    findings: list[_Finding4] = Field(max_length=MAX_ITEMS)                # type: ignore[assignment]
+    drafts: list[_Draft4] = Field(max_length=MAX_ITEMS)                    # type: ignore[assignment]
+    notes: list[_Note4] = Field(max_length=MAX_ITEMS)                      # type: ignore[assignment]
+
+
+_SHAPES: dict[int, type[_Report1]] = {1: _Report1, 2: _Report, 3: _Report3, 4: _Report4}
 
 
 def fits(content: Any) -> bool:
@@ -490,10 +527,24 @@ def usable(content: dict[str, Any]) -> dict[str, Any]:
     earlier format is given the parts it lacks, as ``None``."""
     if content["format"] == CONTENT_FORMAT:
         return content
+
+    def items(name: str, reference: Callable[[dict[str, Any]], dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{**item, "references": [reference(ref) for ref in item["references"]]}
+                for item in content[name]]
+
+    def ungiven(ref: dict[str, Any]) -> dict[str, Any]:
+        """Formats 1 to 3 did not say what a run had been given (format 3 did for runs about
+        documents, among the cautions of the run)."""
+        return {**ref, "given": None, "given_chars": None} if ref["type"] == "ai_run" \
+            and not ref.get("missing") else ref
+
+    if content["format"] == 3:
+        return {**content, **{name: items(name, ungiven) for name in ("findings", "drafts", "notes")}}
     # Formats 1 and 2 did not say who appears in the log.
     history = {**content["history"], "examiners": None, "examiners_count": None}
     if content["format"] == 2:
-        return {**content, "history": history}
+        return {**content, **{name: items(name, ungiven) for name in ("findings", "drafts", "notes")},
+                "history": history}
     # The first format gave a time without a known zone as if it were a UTC time, and took
     # it for the earliest or latest one.
     facts = content["scope"]["facts"]
@@ -505,18 +556,14 @@ def usable(content: dict[str, Any]) -> dict[str, Any]:
             return ref
         if ref["type"] == "artifact":
             return ref if ref["ts_status"] in PLACED else {**ref, "ts_utc": None}
-        return {**ref, "labels": None, "labels_count": None, "checks": None}
-
-    def items(name: str) -> list[dict[str, Any]]:
-        return [{**item, "references": [reference(ref) for ref in item["references"]]}
-                for item in content[name]]
+        return ungiven({**ref, "labels": None, "labels_count": None, "checks": None})
 
     checked = content["history"]["verification"]
     if checked is not None:
         checked = {**checked, "problems_at_least": checked["problems"] >= PROBLEMS_LISTED,
                    "not_checked": None, "not_checked_count": None}
     return {**content, "scope": {**content["scope"], "facts": facts},
-            "findings": items("findings"), "drafts": items("drafts"), "notes": items("notes"),
+            **{name: items(name, reference) for name in ("findings", "drafts", "notes")},
             "history": {**history, "verification": checked},
             "selection": {**content["selection"], "notes_in_case": None}}
 

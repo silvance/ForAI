@@ -152,6 +152,23 @@ def _check_state(kind: str, status: str, title: str, body: str, links: list[dict
                       code="ai_run_link_required")
 
 
+def _check_runs_confirmed(conn: sqlite3.Connection, links: list[dict[str, Any]]) -> None:
+    """A finding that names an AI run is confirmed only when the examiner has confirmed that
+    run: its latest review counts. (A later review of the run does not change the finding;
+    a report prints the state of the run beside it.)"""
+    for link in links:
+        if link["type"] != "ai_run":
+            continue
+        row = conn.execute("SELECT status FROM ai_run_reviews WHERE run_id = ? ORDER BY id DESC LIMIT 1",
+                           (link["id"],)).fetchone()
+        state = row["status"] if row else "unreviewed"
+        if state != "confirmed":
+            words = {"unreviewed": "has not been reviewed", "rejected": "was rejected",
+                     "needs_followup": "is marked for follow-up"}.get(state, f"is \"{state}\"")
+            raise Conflict(f"this finding rests on AI run {link['id']}, which {words}; review that run and "
+                           "confirm it first, or remove the link", code="run_not_confirmed")
+
+
 def _active_bookmark(conn: sqlite3.Connection, artifact_id: int) -> str | None:
     row = conn.execute(
         "SELECT c.item_uuid FROM annotations_current c JOIN annotation_links l ON l.annotation_id = c.id"
@@ -226,6 +243,9 @@ def revise(conn: sqlite3.Connection, case_uuid: str, actor: Actor, item_uuid: st
             "links": links, "origin": current["origin"], "reason": change.reason.strip()}
         _check_state(fields["kind"], fields["status"], fields["title"], fields["body"], links,
                      fields["origin"], fields["reason"])
+        if (fields["kind"] == "finding" and fields["status"] == "confirmed"
+                and current["status"] != "confirmed"):
+            _check_runs_confirmed(conn, links)
         unchanged = all(fields[name] == _row(current)[name]
                         for name in ("status", "title", "body", "tags", "links"))
         if unchanged:

@@ -41,7 +41,108 @@ Plan and order of work: `docs/PHASE4_PLAN.md`.
     draws a direction-changing character instead of writing it out; the name is now
     written out beside the field when it holds such a character.
   * The progress of an import was two numbers without saying that they are bytes.
-* **Not tried**: any browser but Chromium without a window; Edge; a real screen.
+* The job passed on the hosted Windows Server machine and on Linux at its first run: the
+  first time a browser on Windows used the application.
+* **Not tried**: any browser but Chromium without a window; Edge; a real screen; a
+  Windows 10 or 11 workstation.
+
+#### Fixed after an independent review of the whole application against the threat model
+
+A reviewer that had not written the code compared `docs/THREAT_MODEL.md` with it: 2 findings
+rated high, 13 medium, 10 low, three suspicions, and 27 sentences in the documents that were
+not true; of 314 changes to the code that took a control out, 52 were noticed by no test.
+All 25 findings are fixed, the sentences are corrected, and each fix has a test that fails
+without it - with one exception: the limit on the parts of a regular expression was not
+taken out to see its test fail, because the search would then use all the memory of the
+machine. A case and a stored report written before are kept as test files.
+
+The 52 controls that no test noticed, and the 20 limits tested but not at their value:
+216 tests in eleven new files (`tests/test_controls_t*.py`), one or more for each control,
+named after its row in the review. Each was seen to fail with the reviewer's change that
+takes the control out. One row was left to the fixes below (a run the log names and the
+case lacks). Five limits are too large to meet in a test (a JSON record of 256 MiB, the
+shared strings of a workbook, the members and the unpacked bytes of a picture archive):
+there the limit is lowered for the test and the shipped value is asserted on its own. No
+control was found not to hold.
+
+* **Verification did not notice that a whole dataset was gone.** It looked up what the
+  tables hold in the log and never the other way round. Every source file and dataset the
+  log names is now there or reported by name, and so are records that went while their
+  dataset stayed.
+* **Verification took the last entry of the log for a run, a dataset or a source file**, so
+  that a changed one was vouched for by an entry added later. The first entry counts and
+  a second is a problem. An import that was resumed has one for each time it ended: each
+  is checked against the records it spoke of, and they are listed on the Audit page.
+* **What a dataset says of itself was not compared**: a failed import set to *complete* in
+  the database went unnoticed, with the warnings that depend on it. Every column of
+  `datasets`, `source_files` and `ai_run_reviews` is compared, or named as not covered.
+  The entries hold more for that (name, evidence item, tool version, detected format,
+  times); those of earlier versions do not, and the result says so.
+* **Records of a withdrawn dataset reached a model by four ways** - a conversation summary,
+  the translation of one record, an earlier answer given again with a follow-up question,
+  a job that had begun - and by a fifth found while fixing them: the embedding index.
+  None is left. An earlier answer is also left out when it was itself given such an answer
+  or when the examiner rejected it, and the coverage statement counts what was left out.
+* **An instruction in a record's header line steered its neighbours** in a batch: the type,
+  the time or the name of the file. What is about to be given, the header line included,
+  now decides whether a record is asked about alone, whether its run warns, and whether
+  the triage queue lists it first; the translation queue, the record pane and the exported
+  file mark it as well.
+* **A conversation summary that rests on such a message said nothing.** It names the
+  messages now, on the page and in a report.
+* **The normalised time of an imported case went into a prompt as it stood**, control
+  tokens included, and could take over the model. One function writes the header line of
+  every prompt, and every value in it is neutralised. All prompt templates have a new
+  version for that (`evidence_qa` 5, document tasks 3, the others 2); their wording is
+  unchanged.
+* **A database of another structure passed the check of an imported case**, with characters
+  that Python takes for white space and SQLite for letters. Found while fixing it: a
+  column moved into the comment before it passed as well. Only what SQLite takes for white
+  space is collapsed now, and comments and quoted text are kept; a column of an unknown
+  kind is refused.
+* **A resumed import believed the job's note of how far it was**: an archive could make an
+  import of 3,000 records end *complete* with ten. It goes on behind the records that are
+  stored, comparing each, and is complete only if every record given is stored.
+* **An import begun with one version of an importer was finished by another.** Refused now
+  (409 `importer_version_changed`); the entries of the log name the version.
+* **A report repeated a model's text without saying what the model had been given**, except
+  for documents. It stands beside every run a report names, also in the CSV file (new
+  column `given_to_model`). New content format 4; reports of formats 1 to 3 are read as
+  before and say that they do not hold it.
+* **"Exclude duplicates" hid a record altogether** when its first copy was outside another
+  part of the scope (type, dates, metadata, flags, bookmarks, the dataset of a translation).
+* **An answer of 30,000 full stops stopped the server for 17 seconds**, and an answer that
+  ended while somebody else wrote to the case stopped everybody for as long. The check of
+  an answer takes time in proportion to its length (the largest answer: under a second)
+  and runs, like the storing, beside the event loop. An answer that was shown and cannot be
+  stored says so and stays on the page. The pattern that flags records had the same fault
+  for a record of nothing but line breaks.
+* **One regular expression stopped the server for 28 seconds**, and - found while measuring -
+  one of 22 characters asked for more memory than the machine had. Expressions are limited
+  to 500 characters and 100,000 parts with their repetitions written out, and whatever
+  cannot be compiled is a 422 with a sentence. Exact keyword search no longer makes an expression of the text, and marks a
+  match where letters change their number with their case ("STRASSE" for "straße").
+* **The name of a picture could be read in another order on its page**: text directly inside
+  a fragment, or returned bare by a component, passed the layer that writes out unseen
+  characters. It covers both, and a test refuses what would pass it by.
+* **The audit log of a case with a number in Cyrillic or Chinese could not be exported, and
+  the log said that it had been.** The file name is ASCII; the entry is written when the
+  answer can be given.
+* Smaller: a damaged or encrypted case archive is refused in a sentence and not with an
+  internal error; the directory of an archive is limited before it is read; a file in the
+  exports folder is named as a deleted case's only if it is (the names hold a part of the
+  case's identifier now); an upload that ends after its case was archived is not stored,
+  and archiving cannot overlap with the beginning of a job; the jobs and answers of an
+  account that is disabled are ended, with the reason in the log; whether a model is
+  served from another machine is asked before every request of a job; a finding that names
+  an AI run is confirmed only with it; the counters of an imported database are set anew;
+  one file sent several times at once is one source; the list of source files is read in
+  three statements, a page at a time; the tests of the offline guarantee now fail for a
+  contact added in the page, its style, the content policy, the scripts, by host name, or
+  as a dependency.
+* **Not tried**: any of this on Windows other than by the tests that run on every push after
+  this; a real model server; the time and memory of a regular expression on another machine
+  than the development one.
 
 ### Phase 3: advanced capabilities
 

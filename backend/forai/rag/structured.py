@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 from forai import __version__
 from forai.audit import Actor
 from forai.cases import CaseStore
-from forai.errors import Invalid
+from forai.errors import Conflict, Invalid
 from forai.inference.base import ChatOptions, InferenceError, InferenceProvider, ModelInfo
 from forai.inference.factory import build_provider, chat_options
 from forai.rag import guard, prompts, records, tasks
@@ -93,7 +94,14 @@ class Record:
     header: str
     text: str
     chars_total: int
-    flagged: bool = False     # the record holds instruction-like text and is asked about alone
+    # Where instruction-like text stands in what is about to be given: "text", "header".
+    where: tuple[str, ...] = ()
+
+    @property
+    def flagged(self) -> bool:
+        """Whether there is any: the record is then asked about alone in a batch, its run says
+        so, and a result that rests on it with others names it."""
+        return bool(self.where)
 
     def tokens(self) -> int:
         """Counted is the record as it will be sent: between its fence lines, with control
@@ -117,21 +125,107 @@ def flagged(artifact: sqlite3.Row) -> bool:
         return True
 
 
-def takes_alone(batch: list[Record], artifact: sqlite3.Row, also: bool = False) -> tuple[bool, bool]:
+def given(label: str, artifact: sqlite3.Row, header: tuple[str, list[str]], text: str,
+          chars_total: int) -> Record:
+    """A record as a task gives it. ``header`` is what ``guard.header_line`` returns: the
+    line and what the heuristics find in it. ``text`` is what is about to be given, which
+    need not be the searchable text that was looked at when the record was imported (a single
+    field, the body of a message); it is looked at here. The flags stored at import count
+    as well: they are of the whole text, also of what is cut off."""
+    line, matched = header
+    where = [name for name, found in (("text", flagged(artifact) or guard.scan(text)),
+                                      ("header", matched)) if found]
+    return Record(label, artifact["id"], line, text, chars_total, tuple(where))
+
+
+def takes_alone(batch: list[Record], record: Record) -> tuple[bool, bool]:
     """(start a new request before this record, end the request after it). A record with
-    instruction-like text is asked about in a request of its own: whatever it makes a
-    model do, it does to its own result only, which is marked - not to the results of
-    the records that would have stood beside it, which are not. ``also``: the caller
-    found such text in what it is about to give, where that is not the record's
-    searchable text (a single field)."""
-    if also or flagged(artifact):
+    instruction-like text - in what is given of it, the header line included - is asked
+    about in a request of its own: whatever it makes a model do, it does to its own result
+    only, which is marked - not to the results of the records that would have stood beside
+    it, which are not."""
+    if record.flagged:
         return bool(batch), True
     return False, False
 
 
-FLAGGED_ALONE = ("This record holds text that reads like an instruction to an AI system. It was "
-                 "given to the model in a request of its own, so that it could not bear on the "
-                 "result for any other record.")
+_ALONE = ("This record holds text that reads like an instruction to an AI system, {}. It was given to the "
+          "model in a request of its own, so that it could not bear on the result for any other record.")
+_PLACES = {"text": "in its text", "header": "in its header line (its type, its time or the name of its "
+                                            "dataset or evidence item)"}
+
+
+def alone_warning(batch: list[Record]) -> list[str]:
+    """The warning of a run about one record that was asked about alone for what it holds."""
+    if not batch or not batch[0].flagged:
+        return []
+    return [_ALONE.format(" and ".join(_PLACES[name] for name in batch[0].where))]
+
+
+def flagged_in(batch: list[Record]) -> dict[str, Any]:
+    """For the retrieval record of a run: which of its records hold such text, and where."""
+    return {"flagged": [record.label for record in batch if record.flagged],
+            "flagged_where": {record.label: list(record.where) for record in batch if record.flagged}}
+
+
+NAMED = 12                   # labels named in one of the sentences about a result
+
+
+def named(labels: list[str]) -> str:
+    more = len(labels) - NAMED
+    return ", ".join(labels[:NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
+def flagged_warning(found: dict[str, list[str]], places: dict[str, str], opening: str, closing: str) -> str:
+    """The warning on a result that rests on several records of which some hold
+    instruction-like text, saying which and where it was found; "" when there is none."""
+    if not found:
+        return ""
+    said = "; ".join(f"{words} ({named(labels)})" for name, words in places.items()
+                     if (labels := [label for label, where in found.items() if name in where]))
+    return (f"{len(found)} {opening} hold text that reads like an instruction to an AI system: {said}. "
+            + closing)
+
+
+# --- withdrawn datasets ---------------------------------------------------------------------
+
+WITHDRAWN = "nothing of a withdrawn dataset is given to a model"
+
+
+def refuse_withdrawn(conn: sqlite3.Connection, dataset_id: int) -> None:
+    """Refuses (409) what would give records of this dataset to a model, if it is withdrawn."""
+    row = conn.execute("SELECT withdrawn FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+    if row is not None and row[0]:
+        raise Conflict(f"dataset {dataset_id} is withdrawn: {WITHDRAWN}", code="dataset_withdrawn")
+
+
+def withdrawn_among(conn: sqlite3.Connection, artifact_ids: Iterable[int]) -> set[int]:
+    """Those of the records whose dataset is withdrawn at this moment."""
+    wanted = list(artifact_ids)
+    out: set[int] = set()
+    for start in range(0, len(wanted), 500):
+        part = wanted[start:start + 500]
+        out.update(row[0] for row in conn.execute(
+            "SELECT a.id FROM artifacts a JOIN datasets d ON d.id = a.dataset_id WHERE d.withdrawn = 1"
+            f" AND a.id IN ({','.join('?' * len(part))})", part))
+    return out
+
+
+def without_withdrawn(conn: sqlite3.Connection, pending: list[int], next_ones: int,
+                      asked_for: bool) -> tuple[list[int], int]:
+    """The records a job has yet to ask about, without those of a dataset that was withdrawn
+    since the list was made, and how many those were. Looked at before every request, for
+    the records that request can hold. ``asked_for``: the scope names withdrawn datasets."""
+    left_out = 0
+    while not asked_for and (gone := withdrawn_among(conn, pending[:next_ones])):
+        left_out += len(gone)
+        pending = [number for number in pending[:next_ones] if number not in gone] + pending[next_ones:]
+    return pending, left_out
+
+
+def left_out_note(count: int) -> str:
+    """For the message a job ends with."""
+    return (f"; {count} not given because their dataset was withdrawn while the job ran" if count else "")
 
 
 def given_before(conn: sqlite3.Connection, kind: str, up_to_run: int,
@@ -192,6 +286,27 @@ class Outcome:
     cut_off: bool = False     # the answer itself ended at the maximum output length
 
 
+# The endpoint could not be asked, or did not answer properly: nothing is known of the model.
+_NO_ANSWER = ("connection", "timeout", "http", "protocol", "server")
+
+
+def still_local(ctx: ModelContext) -> str:
+    """Asked before every request that holds records: whether the endpoint still has the
+    model and still serves it itself. What stood under a name when a job began can be
+    another model, or one of another machine, an hour later. Two short requests to the
+    endpoint beside one that takes seconds, so the answer is not kept.
+
+    Raises when the model is not to be used. When the endpoint does not say, it returns why,
+    and nothing is sent either."""
+    try:
+        ctx.model = ctx.provider.model_info(ctx.model.name)
+    except InferenceError as exc:
+        if exc.kind in _NO_ANSWER:
+            return exc.message
+        raise Invalid(f"{exc.message} Nothing more was sent to it.", code=f"inference_{exc.kind}") from exc
+    return ""
+
+
 def ask(ctx: ModelContext, task: tasks.Task, batch: list[Record], schema: type[BaseModel],
         values: dict[str, str] | None = None) -> Outcome:
     nonce = guard.new_nonce()
@@ -201,6 +316,9 @@ def ask(ctx: ModelContext, task: tasks.Task, batch: list[Record], schema: type[B
             task, [(r.label, r.header, r.text) for r in batch], nonce)},
     ]
     outcome = Outcome(run_uuid=str(uuid.uuid4()), started_at=utc_now(), messages=messages)
+    if reason := still_local(ctx):
+        outcome.status, outcome.error, outcome.error_kind = "failed", reason, "connection"
+        return outcome
     try:
         reply = ctx.provider.chat(ctx.model.name, messages, ctx.options,
                                   response_schema=schema.model_json_schema())

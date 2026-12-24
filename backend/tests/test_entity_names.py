@@ -109,7 +109,7 @@ def test_each_batch_is_a_recorded_run_with_what_the_model_was_shown(env, fake, c
     assert "tools" not in request
     recorded, second, third = runs(env, case)
     assert recorded["kind"] == "entity_names" and recorded["status"] == "completed"
-    assert recorded["prompt_template"] == "entity_names" and recorded["prompt_template_version"] == "1"
+    assert recorded["prompt_template"] == "entity_names" and recorded["prompt_template_version"] == "2"
     assert recorded["conversation_id"] is None and recorded["model_digest"]
     assert [s["label"] for s in recorded["sources"]] == ["S1", "S2", "S3"]
     assert recorded["messages"] == request["messages"]

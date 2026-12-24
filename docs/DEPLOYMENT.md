@@ -391,6 +391,6 @@ Windows check that runs on every push starts both through `start-forai.bat`.
 
 Not provided. Run it in the examiner's session with the launch script; stop it by closing
 the console window. Jobs that were running are marked interrupted at the next start and
-can be resumed by the examiner from their last checkpoint. An answer that was being
+can be resumed by the examiner; they go on where they stopped. An answer that was being
 generated when the application stopped may have no run record; its `ai.run.started`
 audit entry remains.

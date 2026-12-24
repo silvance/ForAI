@@ -304,8 +304,12 @@ export function Conversation({
         <span className="spacer" />
         <button
           className="btn small"
-          disabled={readOnly || jobId !== null || data.dated === 0}
-          title="Ask the configured local model to summarise a stretch of this conversation"
+          disabled={readOnly || jobId !== null || data.dated === 0 || data.withdrawn}
+          title={
+            data.withdrawn
+              ? "The dataset of this conversation is withdrawn: nothing of it is given to a model"
+              : "Ask the configured local model to summarise a stretch of this conversation"
+          }
           onClick={() => {
             setFrom(String(lastSummarised && lastSummarised < data.dated ? lastSummarised + 1 : 1));
             setAsking(true);

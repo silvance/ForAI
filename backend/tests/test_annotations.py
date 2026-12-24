@@ -113,6 +113,10 @@ def test_a_finding_is_confirmed_only_by_the_examiner_and_only_with_a_record(env,
     assert refused["error"]["code"] == "finding_without_record"
     linked = revise(env, case, drafted, links=[{"type": "ai_run", "id": run["run_id"]},
                                                {"type": "artifact", "id": 6}])["item"]
+    # Not while the run it was drafted from has not been confirmed itself.
+    early = revise(env, case, linked, 409, status="confirmed")["error"]
+    assert early["code"] == "run_not_confirmed" and "has not been reviewed" in early["message"]
+    env.ok(env.client.post(f"/api/cases/{case}/ai-runs/{run['run_id']}/review", json={"status": "confirmed"}))
     confirmed = revise(env, case, linked, status="confirmed")["item"]
     assert (confirmed["version"], confirmed["status"], confirmed["origin"]) == (4, "confirmed", "ai_assisted")
     # What was confirmed stays as it was confirmed; tags are only for finding it again.

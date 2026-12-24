@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 from typing import Any
 
 # Labels are ASCII only: "S" or "s" and ASCII digits. Look-alike letters and digits from
@@ -22,10 +23,12 @@ _LABEL_RE = re.compile(r"[Ss]([0-9]{1,4})")
 _RANGE_RE = re.compile(r"[Ss]([0-9]{1,4})\s*(?:-|–|to)\s*[Ss]([0-9]{1,4})")
 # Where a sentence may end: Western punctuation followed by space; CJK punctuation with or
 # without space; a full stop run straight into a capitalised word or a citation; and a
-# semicolon (used only when a citation comes before it, see _spans).
+# semicolon (used only when a citation comes before it, see _spans). A run of punctuation is
+# looked at from its first character only: what a model writes is untrusted, and an answer
+# of nothing but full stops, tried from each of them, stopped the server for minutes.
 _SENT_END = re.compile(
-    r"[.!?]+[\"'”’)\]】»]*\s+(?=\S)"
-    r"|[。！？]+[\"'”’)\]】」』]*\s*(?=\S)"
+    r"(?<![.!?])[.!?]+[\"'”’)\]】»]*\s+(?=\S)"
+    r"|(?<![。！？])[。！？]+[\"'”’)\]】」』]*\s*(?=\S)"
     r"|(?<=[a-z0-9\]】\"”’)])\.(?=[A-Z\[【])"
     r"|;\s+(?=\S)")
 # Abbreviations after which a full stop is not the end of a sentence. Those in the second
@@ -54,16 +57,23 @@ _SENTENCE_STARTERS = frozenset(
     "Three Thus To Two Was We Were What When Where While Who Why With Yet You Your".split())
 
 
-def _initial_of_a_name(head: str, content: str, after: int) -> bool:
-    """Whether the full stop ending ``head`` follows an initial of a name, not a sentence."""
-    if not _INITIAL.search(head):
+_TAIL = 40        # characters before a full stop that are looked at to tell what it ends
+
+
+def _initial_of_a_name(content: str, last: int, end: int, after: int) -> bool:
+    """Whether the full stop before ``end`` follows an initial of a name, not a sentence;
+    the sentence began at ``last``."""
+    if not _INITIAL.search(content[max(last, end - _TAIL):end]):
         return False
     if _NEXT_INITIAL.match(content, after):
         return True          # "J. K. Okafor": the first of several initials
     word = _NEXT_WORD.match(content, after)
     if not word or word.group(0) in _SENTENCE_STARTERS:
         return False
-    before = head[:-2].rstrip()
+    stop = end - 2
+    while stop > last and content[stop - 1].isspace():
+        stop -= 1
+    before = content[max(last, stop - _TAIL):stop]
     if not before or before[-1] in "([\"“'‘" or _ANOTHER_INITIAL.search(before):
         return True
     words = re.findall(r"[^\W\d_]+", before[-24:])
@@ -83,27 +93,19 @@ _MIN_QUOTE = 8
 
 
 def strip_citations(text: str) -> str:
-    return re.sub(r"[ \t]+([.,;])", r"\1", CITE_RE.sub("", text)).strip()
+    return re.sub(r"(?<![ \t])[ \t]+([.,;])", r"\1", CITE_RE.sub("", text)).strip()
 
 
 def _labels(group: str) -> list[str]:
-    labels: list[str] = []
-    consumed: list[tuple[int, int]] = []
-    for m in _RANGE_RE.finditer(group):
-        lo, hi = int(m.group(1)), int(m.group(2))
-        consumed.append(m.span())
-        if lo <= hi and hi - lo <= 50:
-            labels.extend(f"S{n}" for n in range(lo, hi + 1))
-        else:
-            labels.extend([f"S{lo}", f"S{hi}"])
-    for m in _LABEL_RE.finditer(group):
-        if not any(a <= m.start() < b for a, b in consumed):
-            labels.append(f"S{int(m.group(1))}")
-    seen: list[str] = []
-    for label in labels:
-        if label not in seen:
-            seen.append(label)
-    return seen
+    """The labels of one citation, each once: those of its ranges, then the others."""
+    ranges = list(dict.fromkeys((int(m.group(1)), int(m.group(2))) for m in _RANGE_RE.finditer(group)))
+    numbers: dict[int, None] = {}
+    for lo, hi in ranges:
+        numbers.update(dict.fromkeys(range(lo, hi + 1) if lo <= hi and hi - lo <= 50 else (lo, hi)))
+    # (Ranges and single labels are separate parts of the citation, so what is left when
+    # the ranges are taken out are the others.)
+    numbers.update(dict.fromkeys(int(m.group(1)) for m in _LABEL_RE.finditer(_RANGE_RE.sub(" ", group))))
+    return [f"S{number}" for number in numbers]
 
 
 def _quote_text(match: re.Match[str]) -> str:
@@ -117,23 +119,30 @@ def _spans(text: str) -> list[tuple[int, int]]:
             continue
         base, content = line.start(), line.group(0)
         last = 0
+        # Both are looked up by position: an answer can hold as many of them as sentences.
         quoted = [q.span() for q in _QUOTE_RE.finditer(content)]
+        quote_starts = [a for a, _ in quoted]
+        cites = [c.span() for c in CITE_RE.finditer(content)]
+        cite_starts = [a for a, _ in cites]
         for m in _SENT_END.finditer(content):
-            head = content[last:m.start() + 1]
+            end = m.start() + 1
+            tail = content[max(last, end - _TAIL):end]
             following = content[m.end():m.end() + 1]
             if m.group(0).startswith(";"):
                 # "A [S1]; B." - the part after the semicolon needs its own reference.
                 # "A; B [S1]." - one statement with one reference.
-                if not CITE_RE.search(head):
+                first = bisect_left(cite_starts, last)
+                if first == len(cites) or cites[first][1] > end:
                     continue
-            elif _ABBR_ALWAYS.search(head) or (
-                    _ABBR_IF_CONTINUES.search(head)
+            elif _ABBR_ALWAYS.search(tail) or (
+                    _ABBR_IF_CONTINUES.search(tail)
                     and (following.islower() or following.isdigit())):
                 continue
-            elif "." in m.group(0)[:1] and _initial_of_a_name(head, content, m.end()):
+            elif "." in m.group(0)[:1] and _initial_of_a_name(content, last, end, m.end()):
                 continue
             # A full stop inside a quotation does not end the sentence that quotes it.
-            if any(a < m.start() and m.end() < b for a, b in quoted):
+            around = bisect_left(quote_starts, m.start()) - 1
+            if around >= 0 and m.end() < quoted[around][1]:
                 continue
             spans.append((base + last, base + m.end()))
             last = m.end()
@@ -141,14 +150,16 @@ def _spans(text: str) -> list[tuple[int, int]]:
             spans.append((base + last, base + len(content)))
     # A citation written after the full stop belongs to the sentence before it.
     fixed: list[tuple[int, int]] = []
+    line_ended = False             # whether the last of ``fixed`` holds a line break
     for start, end in spans:
-        lead = _LEADING_CITES.match(text[start:end]) if fixed else None
-        same_line = fixed and "\n" not in text[fixed[-1][0]:fixed[-1][1]]
-        if lead and same_line:
-            fixed[-1] = (fixed[-1][0], start + lead.end())
-            start += lead.end()
+        lead = _LEADING_CITES.match(text, start, end) if fixed and not line_ended else None
+        if lead:
+            fixed[-1] = (fixed[-1][0], lead.end())
+            line_ended = "\n" in lead.group(0)
+            start = lead.end()
         if end > start:
             fixed.append((start, end))
+            line_ended = "\n" in text[start:end]
     return fixed
 
 
@@ -200,11 +211,7 @@ def validate(text: str, passages: dict[str, str]) -> dict[str, Any]:
 
     for start, end in _spans(text):
         body = text[start:end]
-        labels: list[str] = []
-        for m in CITE_RE.finditer(body):
-            for label in _labels(m.group(1)):
-                if label not in labels:
-                    labels.append(label)
+        labels = list(dict.fromkeys(label for m in CITE_RE.finditer(body) for label in _labels(m.group(1))))
         valid = [label for label in labels if label in passages]
         bad = [label for label in labels if label not in passages]
         for label in valid:

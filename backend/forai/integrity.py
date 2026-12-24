@@ -12,6 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from forai import annotations, audit
@@ -27,8 +30,14 @@ from forai.util import canonical_json
 
 _BATCH = 500
 _MAX_PROBLEMS = 20
+# What an entry says an import had become when it was written.
+_STATUS_OF = {"dataset.ingested": "complete", "dataset.ingest_failed": "failed",
+              "dataset.ingest_cancelled": "cancelled", "dataset.ingest_interrupted": "interrupted"}
 _FINISHED = ("complete", "failed", "cancelled")
-_DIGEST_ACTIONS = ("dataset.ingested", "dataset.ingest_failed", "dataset.ingest_cancelled")
+# How far a time kept in a row may lie from the time of the log entry made with it, where
+# the entry does not hold it: entries of earlier versions. Both are of one transaction.
+_SAME_MOMENT_S = 60
+_ABSENT = object()
 
 
 def _feed(digest: Any, values: list[Any]) -> None:
@@ -38,14 +47,15 @@ def _feed(digest: Any, values: list[Any]) -> None:
 
 
 def dataset_digest(conn: sqlite3.Connection, dataset_id: int,
-                   prefix: int | None = None) -> tuple[str, int, str | None]:
+                   prefixes: Iterable[int] = ()) -> tuple[str, dict[str, int], dict[int, str]]:
     """SHA-256 over every stored record of a dataset, in source order, with its normalised
-    timestamps and passage boundaries. Returns ``(digest, records, digest_of_first_prefix)``;
-    the last is the digest as it stood after ``prefix`` records (None if there are fewer).
-    """
+    timestamps and passage boundaries. Returns the digest, what was counted on the way
+    (records, records with a warning, records that repeat an earlier one) and the digest as
+    it stood after each of ``prefixes`` records (without those there are too few for)."""
     digest = hashlib.sha256()
-    count = 0
-    at_prefix: str | None = digest.hexdigest() if prefix == 0 else None
+    counts = {"records": 0, "warnings": 0, "duplicates": 0}
+    wanted = set(prefixes)
+    at: dict[int, str] = {0: digest.hexdigest()} if 0 in wanted else {}
     last_seq = -1
     while True:
         rows = conn.execute("SELECT * FROM artifacts WHERE dataset_id = ? AND source_seq > ?"
@@ -65,11 +75,13 @@ def dataset_digest(conn: sqlite3.Connection, dataset_id: int,
             chunks.setdefault(chunk["artifact_id"], []).append(list(chunk)[1:])
         for row in rows:
             _feed(digest, [list(row), stamps.get(row["id"], []), chunks.get(row["id"], [])])
-            count += 1
-            if count == prefix:
-                at_prefix = digest.hexdigest()
+            counts["records"] += 1
+            counts["warnings"] += row["parse_warnings"] is not None
+            counts["duplicates"] += row["duplicate_of"] is not None
+            if counts["records"] in wanted:
+                at[counts["records"]] = digest.hexdigest()
         last_seq = rows[-1]["source_seq"]
-    return digest.hexdigest(), count, at_prefix
+    return digest.hexdigest(), counts, at
 
 
 def _payload(entry: sqlite3.Row) -> dict[str, Any]:
@@ -78,6 +90,48 @@ def _payload(entry: sqlite3.Row) -> dict[str, Any]:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
+
+
+@dataclass
+class _Import:
+    """What the log says of one dataset."""
+
+    created: dict[str, Any] | None = None
+    created_by: tuple[str, str] = ("", "")           # (who, when), of the entry
+    # An entry for each time its import stopped: (seq, time, action, payload)
+    ends: list[tuple[int, str, str, dict[str, Any]]] = field(default_factory=list)
+    begun: int = 0             # seq of the last entry by which its import began or was resumed
+    recovered: int = 0         # seq of the last start of the server that found jobs cut off
+    withdrawn: tuple[bool, str] = (False, "")
+    named_at: int = 0          # seq of the first entry that names it
+
+
+def _near(stored: Any, logged_at: str) -> bool:
+    try:
+        apart = datetime.fromisoformat(stored) - datetime.fromisoformat(logged_at)
+        return abs(apart.total_seconds()) <= _SAME_MOMENT_S
+    except (ValueError, TypeError):
+        return False
+
+
+def _same_time(stored: Any, payload: dict[str, Any], name: str, logged_at: str) -> bool:
+    """A time in a row against the entry made with it: the time the entry holds, or for an
+    entry of an earlier version that of the entry itself, to within a minute."""
+    return stored == payload[name] if name in payload else _near(stored, logged_at)
+
+
+def _differs(row: sqlite3.Row, payload: dict[str, Any], columns: dict[str, str]) -> list[str]:
+    """The columns whose value is not the one logged. ``columns``: column -> name in the
+    payload. What an entry of an earlier version does not hold is not compared."""
+    return [column for column, name in columns.items()
+            if payload.get(name, _ABSENT) is not _ABSENT and row[column] != payload[name]]
+
+
+def _number(text: Any) -> int | None:
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
 
 
 def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
@@ -91,6 +145,124 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         return _verify_case(conn, case_uuid)
     finally:
         conn.execute("ROLLBACK")
+
+
+def _quoted(name: Any) -> str:
+    return f" (\"{' '.join(name.split())[:120]}\")" if isinstance(name, str) and name.strip() else ""
+
+
+def _states(of: _Import) -> set[str]:
+    """The states a dataset can be in after what the log says last of its import."""
+    last, status = (of.ends[-1][0], _STATUS_OF[of.ends[-1][2]]) if of.ends else (0, "pending")
+    states = {status}
+    if of.begun > last:
+        states.add("ingesting")
+        if of.recovered > of.begun:       # the server ended while it ran
+            states.add("interrupted")
+    return states
+
+
+def _verify_dataset(conn: sqlite3.Connection, dataset: sqlite3.Row, of: _Import,
+                    problem: Callable[..., None], not_checked: list[str],
+                    resumed: list[str]) -> tuple[bool, int]:
+    """One dataset against the log. (whether its records have a logged hash, records held)
+
+    An import that was stopped and resumed has an entry for each time it ended. Each of
+    them vouches for the records that were there then, and each is checked: a later entry
+    adds to what an earlier one says and never takes its place."""
+    number = dataset["id"]
+
+    def wrong(text: str) -> None:
+        problem(dataset_id=number, problem=text)
+
+    created = of.created
+    if created is None:
+        wrong("dataset has no audit entry")
+    else:
+        differ = _differs(dataset, created, {
+            "name": "name", "source_file_id": "source_file_id", "evidence_item_id": "evidence_item_id",
+            "importer": "importer", "importer_version": "importer_version",
+            "source_tool_version": "source_tool_version_declared"})
+        # (Entries of earlier versions hold it with the spaces that were typed around it.)
+        if dataset["source_tool"] != str(created.get("source_tool_declared", "")).strip():
+            differ.append("source_tool")
+        try:
+            mapping = json.loads(dataset["mapping_json"])
+        except (ValueError, RecursionError):
+            mapping = None
+        if mapping != created.get("config"):
+            differ.append("mapping")
+        if dataset["created_by"] != of.created_by[0]:
+            differ.append("created_by")
+        if not _same_time(dataset["created_at"], created, "created_at", of.created_by[1]):
+            differ.append("created_at")
+        if differ:
+            wrong(f"what is kept of a dataset differs from its audit entry: {', '.join(differ)}")
+    if bool(dataset["withdrawn"]) != of.withdrawn[0] or (
+            of.withdrawn[0] and dataset["withdrawn_reason"] != of.withdrawn[1]):
+        wrong("withdrawn state differs from the last audited withdrawal or restoration")
+    if created is not None and dataset["status"] not in _states(of):
+        wrong(f"the state of the import (\"{dataset['status']}\") is not the one the audit log gives")
+
+    # The records, as each entry found them.
+    vouched = [(seq, action, payload["records_stored"], payload["content_sha256"])
+               for seq, _, action, payload in of.ends
+               if isinstance(payload.get("content_sha256"), str)
+               and type(payload.get("records_stored")) is int]
+    _, counts, at = dataset_digest(conn, number, [records_ for _, _, records_, _ in vouched])
+    count = counts["records"]
+    said = 0                 # the most records an entry speaks of
+    complete = None
+    for seq, action, records_, digest in vouched:
+        if records_ > count or at.get(records_) != digest:
+            wrong(f"{records_ - count} audited record(s) are missing" if records_ > count else
+                  "stored records differ from the content hash in the audit log")
+            said = max(entry[2] for entry in vouched)
+            break
+        if records_ < said or (complete is not None and records_ != complete):
+            problem(audit_seq=seq, dataset_id=number,
+                    problem="the audit log holds a second entry for the records of a dataset that does "
+                            "not go on from the one before")
+        said = max(said, records_)
+        if action == "dataset.ingested" and complete is None:
+            complete = records_
+    if len(of.ends) > 1:
+        resumed.append(f"dataset {number}: its import ended {len(of.ends)} times and was resumed in "
+                       "between (" + "; ".join(
+                           f"entry {seq}: {_STATUS_OF[action]}, {payload.get('records', 'unknown')} record(s)"
+                           for seq, _, action, payload in of.ends) + "). Each entry was checked.")
+    finished = dataset["status"] in _FINISHED
+    interrupted = max((payload.get("records") for _, _, action, payload in of.ends
+                       if action == "dataset.ingest_interrupted" and type(payload.get("records")) is int),
+                      default=0)
+    if count < interrupted and said < interrupted:
+        wrong(f"{interrupted - count} audited record(s) are missing")
+    if count > said:
+        if vouched and finished:
+            wrong(f"{count - said} record(s) were added after the audited import")
+        else:
+            not_checked.append(
+                f"dataset {number}: {count - said} record(s) have no recorded content hash "
+                + ("(written by an earlier version)" if finished
+                   else f"yet (import status: {dataset['status']})"))
+    if dataset["record_count"] != count:
+        wrong("record count differs from the records stored")
+    if (dataset["warning_count"], dataset["duplicate_count"]) != (counts["warnings"], counts["duplicates"]):
+        wrong("the number of records with a warning, or that repeat another, differs from the records "
+              "stored")
+    if of.ends:
+        _, ended_at, action, payload = of.ends[-1]
+        if finished and any(type(payload.get(name)) is int and payload[name] != dataset[column]
+                            for name, column in (("records", "record_count"), ("warnings", "warning_count"),
+                                                 ("duplicates", "duplicate_count"))):
+            wrong("the counts of a dataset differ from its audit entry")
+        done = action == "dataset.ingested"
+        if not (_same_time(dataset["completed_at"], payload, "completed_at", ended_at) if done
+                else dataset["completed_at"] is None):
+            wrong("the time at which an import was completed differs from its audit entry")
+    elif dataset["completed_at"] is not None:
+        wrong("the time at which an import was completed differs from its audit entry")
+    return bool(vouched), count
 
 
 def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
@@ -112,7 +284,9 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         problem(problem=f"the database structure could not be checked: {exc}")
 
     # 2. What the log says was stored.
-    audited: dict[str, dict[str, Any]] = {"digest": {}, "withdrawn": {}, "source": {}}
+    imports: dict[int, _Import] = {}
+    sources: dict[int, tuple[dict[str, Any] | None, str, str]] = {}   # payload, who, when
+    ingest_jobs: dict[str, int] = {}                                  # job -> its dataset
     annotation_hashes: dict[tuple[str, int], str] = {}
     identity_hashes: dict[tuple[str, int], str] = {}
     report_hashes: dict[str, tuple[str, str]] = {}
@@ -120,7 +294,7 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     criteria_hashes: dict[tuple[str, int], str] = {}
     decision_hashes: dict[tuple[str, int, int], str] = {}
     translation_hashes: dict[tuple[Any, ...], tuple[str, str]] = {}
-    reviews: dict[str, list[list[str]]] = {}
+    reviews: dict[str, list[tuple[Any, ...]]] = {}
 
     def logged(hashes: dict[Any, Any], key: Any, value: Any, what: str, seq: int) -> None:
         """One entry per version: the application writes exactly one. A second entry for
@@ -132,22 +306,66 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         else:
             hashes[key] = value
 
+    def dataset_named(value: Any, seq: int) -> _Import | None:
+        number = _number(value)
+        if number is None:
+            return None
+        found = imports.setdefault(number, _Import())
+        found.named_at = found.named_at or seq
+        return found
+
     for entry in conn.execute(
-            "SELECT seq, ts, action, object_id, payload_json FROM audit_log WHERE action IN"
-            " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
-            "  'dataset.withdrawn','dataset.restored','source.registered','ai.run.reviewed',"
+            "SELECT seq, ts, actor_name, actor_id, action, object_type, object_id, payload_json"
+            " FROM audit_log WHERE seq <= ? AND (object_type IN ('dataset', 'source_file') OR action IN"
+            " ('job.submitted','job.resumed','job.recovered','ai.run.reviewed',"
             "  'annotation.saved','identity.saved','comms.profile.saved','report.created',"
-            "  'triage.criteria.saved','triage.decision.saved','translation.saved')"
-            " AND seq <= ? ORDER BY seq", (result["head_seq"],)):
+            "  'triage.criteria.saved','triage.decision.saved','translation.saved'))"
+            " ORDER BY seq", (result["head_seq"],)):
         payload = _payload(entry)
         action = entry["action"]
-        if action in _DIGEST_ACTIONS:
-            audited["digest"][entry["object_id"]] = payload
-        elif action in ("dataset.withdrawn", "dataset.restored"):
-            audited["withdrawn"][entry["object_id"]] = (action == "dataset.withdrawn",
-                                                        payload.get("reason", ""))
-        elif action == "source.registered":
-            audited["source"][entry["object_id"]] = payload
+        if entry["object_type"] == "dataset":
+            found = dataset_named(entry["object_id"], entry["seq"])
+            if found is None:
+                problem(audit_seq=entry["seq"], problem="an entry of the audit log names no dataset")
+            elif action == "dataset.created":
+                if found.created is not None:
+                    problem(audit_seq=entry["seq"], dataset_id=int(entry["object_id"]),
+                            problem="the audit log holds a second entry for the making of one dataset")
+                    continue
+                found.created = payload
+                found.created_by = (entry["actor_id"], entry["ts"])
+                if (number := _number(payload.get("source_file_id"))) is not None:
+                    sources.setdefault(number, (None, "", ""))
+            elif action in _STATUS_OF:
+                found.ends.append((entry["seq"], entry["ts"], action, payload))
+            elif action in ("dataset.withdrawn", "dataset.restored"):
+                found.withdrawn = (action == "dataset.withdrawn", payload.get("reason", ""))
+        elif entry["object_type"] == "source_file":
+            number = _number(entry["object_id"])
+            if number is None:
+                problem(audit_seq=entry["seq"], problem="an entry of the audit log names no source file")
+            elif action == "source.registered":
+                if sources.get(number, (None,))[0] is not None:
+                    problem(audit_seq=entry["seq"], source_file_id=number,
+                            problem="the audit log holds a second entry for the registration of one "
+                                    "source file")
+                else:
+                    sources[number] = (payload, entry["actor_id"], entry["ts"])
+            else:
+                sources.setdefault(number, (None, "", ""))
+        elif action == "job.submitted":
+            params = payload.get("params")
+            if payload.get("kind") == "ingest" and isinstance(params, dict):
+                found = dataset_named(params.get("dataset_id"), entry["seq"])
+                if found is not None:
+                    found.begun = entry["seq"]
+                    ingest_jobs[entry["object_id"]] = int(params["dataset_id"])
+        elif action == "job.resumed":
+            if entry["object_id"] in ingest_jobs:
+                imports[ingest_jobs[entry["object_id"]]].begun = entry["seq"]
+        elif action == "job.recovered":
+            for found in imports.values():
+                found.recovered = entry["seq"]
         elif action in ("annotation.saved", "identity.saved"):
             version = payload.get("version")
             if isinstance(version, int):
@@ -186,64 +404,66 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
                        str(payload.get("content_sha256")), "a triage decision", entry["seq"])
         else:
             reviews.setdefault(entry["object_id"], []).append(
-                [str(payload.get("status")), str(payload.get("note"))])
+                (str(payload.get("status")), str(payload.get("note")), entry["actor_name"],
+                 entry["actor_id"], payload, entry["ts"]))
 
-    # 3. Source files: identity as registered.
-    for source in conn.execute("SELECT id, sha256, size_bytes, stored_path FROM source_files"):
-        logged = audited["source"].get(str(source["id"]))
-        if logged is None:
+    # 3. Source files: every one the log names, and what was registered of it.
+    held_sources: set[int] = set()
+    for source in conn.execute("SELECT * FROM source_files ORDER BY id"):
+        held_sources.add(source["id"])
+        logged_source, who, at = sources.get(source["id"], (None, "", ""))
+        if logged_source is None:
             problem(source_file_id=source["id"], problem="source file has no audit entry")
-        elif (logged.get("sha256"), logged.get("size"), logged.get("stored_path")) != (
+            continue
+        if (logged_source.get("sha256"), logged_source.get("size"), logged_source.get("stored_path")) != (
                 source["sha256"], source["size_bytes"], source["stored_path"]):
             problem(source_file_id=source["id"],
                     problem="source file hash, size or location differs from its audit entry")
+        wrong = _differs(source, logged_source, {
+            "original_filename": "filename", "original_path": "original_path",
+            "evidence_item_id": "evidence_item_id", "detected_format": "detected_format",
+            "detected_encoding": "detected_encoding"})
+        if source["registered_by"] != who:
+            wrong.append("registered_by")
+        if not _same_time(source["registered_at"], logged_source, "registered_at", at):
+            wrong.append("registered_at")
+        if wrong:
+            problem(source_file_id=source["id"], problem="what is kept of a source file differs from its "
+                                                         f"audit entry: {', '.join(wrong)}")
+    for number in sorted(set(sources) - held_sources):
+        name = (sources[number][0] or {}).get("filename")
+        problem(source_file_id=number, problem=f"source file {number}{_quoted(name)} is named in the audit "
+                                               "log and is missing")
 
-    # 4. Datasets: every stored record, and the withdrawn state.
+    # 4. Datasets: every one the log names, what it says of itself, and every stored record.
     datasets_checked = artifacts_checked = 0
-    for dataset in conn.execute("SELECT id, status, withdrawn, withdrawn_reason, record_count"
-                                " FROM datasets ORDER BY id").fetchall():
-        key = str(dataset["id"])
-        withdrawn, reason = audited["withdrawn"].get(key, (False, ""))
-        if bool(dataset["withdrawn"]) != withdrawn or (withdrawn and dataset["withdrawn_reason"] != reason):
-            problem(dataset_id=dataset["id"],
-                    problem="withdrawn state differs from the last audited withdrawal or restoration")
-        logged = audited["digest"].get(key)
-        expected = logged.get("content_sha256") if logged else None
-        expected_records = logged.get("records_stored") if logged else None
-        prefix = expected_records if isinstance(expected_records, int) else None
-        _, count, at_prefix = dataset_digest(conn, dataset["id"], prefix)
+    resumed: list[str] = []
+    held_datasets: set[int] = set()
+    for dataset in conn.execute("SELECT * FROM datasets ORDER BY id").fetchall():
+        held_datasets.add(dataset["id"])
+        of = imports.get(dataset["id"], _Import())
+        checked, count = _verify_dataset(conn, dataset, of, problem, not_checked, resumed)
+        datasets_checked += checked
         artifacts_checked += count
-        finished = dataset["status"] in _FINISHED
-        if expected is None:
-            if count:
-                not_checked.append(
-                    f"dataset {dataset['id']}: {count} record(s) have no recorded content hash "
-                    + ("(written by an earlier version)" if finished
-                       else f"yet (import status: {dataset['status']})"))
-            continue
-        datasets_checked += 1
-        if at_prefix != expected:
-            problem(dataset_id=dataset["id"],
-                    problem="stored records differ from the content hash in the audit log"
-                    if count >= (prefix or 0) else
-                    f"{(prefix or 0) - count} audited record(s) are missing")
-        elif count > (prefix or 0):
-            if finished:
-                problem(dataset_id=dataset["id"],
-                        problem=f"{count - (prefix or 0)} record(s) were added after the audited import")
-            else:
-                not_checked.append(f"dataset {dataset['id']}: {count - (prefix or 0)} record(s) from "
-                                   f"an unfinished import (status: {dataset['status']})")
-        if dataset["record_count"] != count:
-            problem(dataset_id=dataset["id"], problem="record count differs from the records stored")
+    for number in sorted(set(imports) - held_datasets):
+        of = imports[number]
+        records_ = next((e[3].get("records") for e in reversed(of.ends)), None)
+        problem(dataset_id=number,
+                problem=f"dataset {number}{_quoted((of.created or {}).get('name'))} is named in the audit "
+                        "log and is missing" + (f", with its {records_} record(s)"
+                                                if isinstance(records_, int) else ""))
 
-    # 5. Review decisions on AI runs.
-    stored: dict[str, list[list[str]]] = {}
-    for review in conn.execute("SELECT r.run_uuid, v.status, v.note FROM ai_run_reviews v"
-                               " JOIN ai_runs r ON r.id = v.run_id ORDER BY v.id"):
-        stored.setdefault(review["run_uuid"], []).append([review["status"], review["note"]])
+    # 5. Review decisions on AI runs: what was decided, by whom and when.
+    stored: dict[str, list[tuple[Any, ...]]] = {}
+    for review in conn.execute("SELECT r.run_uuid, v.status, v.note, v.reviewer_name, v.reviewer_id,"
+                               " v.reviewed_at FROM ai_run_reviews v JOIN ai_runs r ON r.id = v.run_id"
+                               " ORDER BY v.id"):
+        stored.setdefault(review["run_uuid"], []).append(tuple(review)[1:])
     for run_uuid in sorted(set(stored) | set(reviews)):
-        if stored.get(run_uuid, []) != reviews.get(run_uuid, []):
+        kept, told = stored.get(run_uuid, []), reviews.get(run_uuid, [])
+        if [row[:4] for row in kept] != [entry[:4] for entry in told] or not all(
+                _same_time(row[4], entry[4], "reviewed_at", entry[5])
+                for row, entry in zip(kept, told, strict=True)):
             problem(run_uuid=run_uuid, problem="review decisions differ from the audit log")
 
     # 6. The examiner's own records, version by version.
@@ -295,12 +515,21 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         "datasets_checked": datasets_checked,
         "artifacts_checked": artifacts_checked,
         "not_checked": not_checked,
+        # Imports with more than one entry, which is how the application writes an import
+        # that was resumed: shown, so that nobody has to take that for granted.
+        "resumed_imports": resumed,
         "covers": [
             "the audit log's hash chain",
             "each AI run record against the hash logged when it was written",
+            "that every source file and every dataset the log names is there",
             "every stored record, its normalised timestamps and passage boundaries against the "
-            "content hash logged when its import finished",
-            "source file hashes, dataset withdrawals and review decisions against their log entries",
+            "content hash logged when its import finished; where an import was resumed, against the "
+            "hash of every entry it has",
+            "what is kept of a source file (hash, size, location, name, path it came from, evidence "
+            "item, detected format, who registered it and when) and of a dataset (name, importer and "
+            "version, mapping, declared tool, evidence item, state, counts, who made it and when, "
+            "withdrawal) against their log entries",
+            "every review of an AI run (state, note, who and when) against its log entry",
             "every version of every bookmark, note, finding, identity group, conversation "
             "profile, triage criterion, triage decision and translation against the content hash "
             "logged when it was written",
@@ -309,7 +538,9 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "every stored report against the content hash logged when it was stored, and the title, "
             "author and time kept beside it against what the report says (for a report stored by an "
             "earlier version, the time to within a minute of its log entry)",
-            "that the log holds one entry, not more, for each version of each of these records",
+            "that the log holds one entry, not more, for each AI run, each source file, the making of "
+            "each dataset and each version of the records above; an import that was resumed has one for "
+            "each time it ended, and those are listed (resumed_imports)",
             "the database structure, including the triggers that refuse changes",
         ],
         "does_not_cover": [
@@ -337,7 +568,12 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "is checked to be the one that was stored, not to be right",
             "the request kept beside a stored report (reports.options_json): what was chosen for the "
             "report is also in the report itself, which is checked",
-            "case details, evidence item descriptions, the grouping of AI questions and job history",
+            "for entries written by earlier versions: the name, the evidence item and the version of the "
+            "declared tool of a dataset, and the detected format of a source file, which those entries do "
+            "not hold; and the times kept beside a source file, a dataset or a review, which are compared "
+            "with the time of the entry to within a minute",
+            "case details, evidence items (number, description, type and notes), the grouping of AI "
+            "questions and job history",
             "replacement of the whole database together with its log, or removal of the newest "
             "entries: compare the head hash with a copy recorded outside this system",
         ],

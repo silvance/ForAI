@@ -1,6 +1,6 @@
 // The form of the same thing that the development server and the tests compile to.
 import * as runtime from "react/jsx-dev-runtime";
-import { shownProps } from "./shown";
+import { shownProps, shownType } from "./shown";
 
 export type { JSX } from "./jsx-runtime";
 
@@ -12,5 +12,5 @@ export const Fragment = base.Fragment;
 
 export function jsxDEV(type: unknown, props: unknown, key: unknown, isStatic: boolean, source: unknown,
   self: unknown): unknown {
-  return base.jsxDEV(type, shownProps(type, props), key, isStatic, source, self);
+  return base.jsxDEV(shownType(type), shownProps(type, props), key, isStatic, source, self);
 }

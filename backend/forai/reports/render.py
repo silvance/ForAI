@@ -141,6 +141,22 @@ def _checks_line(ref: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# How format 3 began the caution that said what a run about documents had been given.
+_GIVEN_AS_CAUTION = "What it was given"
+
+
+def given_text(ref: dict[str, Any]) -> str:
+    """What the model was and was not given for a run, in the words of the run."""
+    if ref["given"] is None:
+        if ref["checks"] is not None and any(caution.startswith(_GIVEN_AS_CAUTION)
+                                             for caution in ref["checks"]["cautions"]):
+            return "said below, among the cautions about this run"
+        return _NOT_HELD
+    if ref["given_chars"] > len(ref["given"]):
+        return ref["given"] + " \u2026 (the run's record holds the rest)"
+    return ref["given"] or "the run does not record it"
+
+
 def reference_lines(ref: dict[str, Any]) -> list[tuple[str, str]]:
     """One reference as labelled lines, the same in every format."""
     if ref.get("missing"):
@@ -169,7 +185,8 @@ def reference_lines(ref: dict[str, Any]) -> list[tuple[str, str]]:
              ("Review", review + (f" ({ref['reviewed_by']}, {ref['reviewed_at']})"
                                   if ref["reviewed_at"] else "")),
              ("The examiner's note on that review", ref["review_note"]),
-             ("Asked", ref["question"])]
+             ("Asked", ref["question"]),
+             ("What the model was and was not given", given_text(ref))]
     # A report stored by an earlier version can hold the text of a reply that is no answer.
     unusable = ref["checks"] is not None and any(caution.startswith(UNUSABLE_REPLY)
                                                  for caution in ref["checks"]["cautions"])
@@ -600,7 +617,7 @@ CSV_COLUMNS = ("section", "item", "status", "origin", "title", "statement", "tag
                "version_written_at", "reference", "reference_kind", "time_utc", "time_as_written",
                "time_status", "from", "record_title", "dataset", "source_file", "source_locator",
                "source_sha256", "record_sha256", "quote", "model", "review_status", "review_note",
-               "dataset_withdrawn")
+               "given_to_model", "dataset_withdrawn")
 
 # The last column holds a word of this software and never a value from the case: a value
 # that ends in a separator, last in its row, would take the row after it into its cell.
@@ -656,6 +673,7 @@ def write_csv(content: dict[str, Any], meta: dict[str, Any], out: BinaryIO) -> N
                          "ts_utc", "ts_original", "ts_status", "actor", "title", "dataset", "source_file",
                          "source_locator", "source_sha256", "record_sha256", "quote", "model",
                          "review_status", "review_note")],
+                     given_text(ref) if ref and ref["type"] == "ai_run" and not ref.get("missing") else "",
                      "withdrawn" if ref.get("dataset_withdrawn") else ""])
 
 

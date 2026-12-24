@@ -145,6 +145,12 @@ function WithdrawDialog({
   );
 }
 
+interface SourcePage {
+  sources: SourceFile[];
+  total: number;
+  next_before_id: number | null;
+}
+
 interface UploadState {
   name: string;
   sent: number;
@@ -156,7 +162,10 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
   const app = useApp();
   const base = `/api/cases/${caseUuid}`;
   const evidence = useLoad(() => get<{ evidence_items: EvidenceItem[] }>(`${base}/evidence`), [caseUuid]);
-  const sources = useLoad(() => get<{ sources: SourceFile[] }>(`${base}/sources`), [caseUuid]);
+  const sources = useLoad(() => get<SourcePage>(`${base}/sources`), [caseUuid]);
+  // Pages after the first, as far as they were asked for; the first one is loaded again
+  // with everything else.
+  const [olderSources, setOlderSources] = useState<{ first: SourcePage; pages: SourcePage[] } | null>(null);
   const datasets = useLoad(() => get<{ datasets: Dataset[] }>(`${base}/datasets`), [caseUuid]);
   const jobs = useLoad(() => get<{ jobs: Job[] }>(`${base}/jobs`), [caseUuid]);
 
@@ -171,6 +180,22 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
   const [pathCopy, setPathCopy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const readOnly = app.readOnly;
+
+  const sourcePages = sources.data
+    ? [sources.data, ...(olderSources?.first === sources.data ? olderSources.pages : [])]
+    : [];
+  const sourceList = sourcePages.flatMap((page) => page.sources);
+  const nextSources = sourcePages[sourcePages.length - 1]?.next_before_id ?? null;
+  const showOlderSources = async () => {
+    const first = sources.data;
+    if (!first || nextSources === null) return;
+    try {
+      const page = await get<SourcePage>(`${base}/sources?before_id=${nextSources}`);
+      setOlderSources({ first, pages: [...sourcePages.slice(1), page] });
+    } catch (err) {
+      app.notifyError(err);
+    }
+  };
 
   const jobList = jobs.data?.jobs ?? [];
   const anyActive = jobList.some((job) => job.active || job.status === "queued" || job.status === "running");
@@ -567,6 +592,12 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                   </div>
                   <ProgressBar current={index.embedded_chunks} total={Math.max(index.total_chunks, 1)} label="Embedding coverage" />
                   {index.detail ? <Note kind="warn">{index.detail}</Note> : null}
+                  {index.withdrawn_chunks ? (
+                    <p className="muted">
+                      {formatCount(index.withdrawn_chunks)} passage(s) belong to withdrawn datasets and are not given to
+                      the embedding model.
+                    </p>
+                  ) : null}
                   {index.shortened_chunks > 0 ? (
                     <Note kind="warn">
                       {formatCount(index.shortened_chunks)} passage(s) are longer than the embedding model accepts.
@@ -594,7 +625,7 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
               <div className="row">
                 <button
                   className="btn"
-                  disabled={readOnly || !index || index.total_chunks === 0 || index.embedded_chunks >= index.total_chunks}
+                  disabled={readOnly || !index || index.total_chunks === 0 || index.embedded_chunks + (index.withdrawn_chunks ?? 0) >= index.total_chunks}
                   onClick={() => void buildEmbeddings()}
                 >
                   <Icon name="play" /> Build embeddings
@@ -669,14 +700,14 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {(sources.data?.sources ?? []).length === 0 ? (
+                  {sourceList.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="muted" style={{ padding: 16, textAlign: "center" }}>
                         No files registered.
                       </td>
                     </tr>
                   ) : null}
-                  {(sources.data?.sources ?? []).map((source) => (
+                  {sourceList.map((source) => (
                     <tr key={source.id}>
                       <td>
                         {source.original_filename}
@@ -698,6 +729,16 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                   ))}
                 </tbody>
               </table>
+              {nextSources !== null ? (
+                <div className="row wrap" style={{ padding: 8 }}>
+                  <span className="muted">
+                    The newest {formatCount(sourceList.length)} of {formatCount(sources.data?.total ?? 0)} source files.
+                  </span>
+                  <button className="btn small" onClick={() => void showOlderSources()}>
+                    Show older ones
+                  </button>
+                </div>
+              ) : null}
             </div>
           </section>
         </div>

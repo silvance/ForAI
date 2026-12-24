@@ -75,8 +75,9 @@ def write_file(body: FileRequest, report_uuid: str = _UUID, case: CaseRef = Depe
     """One file of a stored report in the exports folder. Written first, logged after."""
     with state.store.open_db(case) as conn:
         meta, stored, content = records.opened(conn, report_uuid)
-        written = render.write_file(state.config.exports_dir, export_label(case.case_number), meta,
-                                    stored, content, body.format)
+        written = render.write_file(state.config.exports_dir,
+                                    export_label(case.case_number, case.case_uuid), meta, stored, content,
+                                    body.format)
         path = written.pop("path")
         try:
             with tx(conn):

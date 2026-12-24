@@ -226,7 +226,7 @@ def test_each_request_is_a_recorded_run_with_the_criterion_and_fenced_records(en
     runs = sorted((env.ok(env.client.get(f"/api/cases/{case}/ai-runs/{r['id']}")) for r in listed),
                   key=lambda r: r["id"])
     run = runs[0]
-    assert (run["kind"], run["prompt_template"], run["prompt_template_version"]) == ("triage", "triage", "1")
+    assert (run["kind"], run["prompt_template"], run["prompt_template_version"]) == ("triage", "triage", "2")
     assert run["retrieval"]["criteria_uuid"] == uuid and run["retrieval"]["criteria_version"] == 1
     assert "No search chose them" in run["retrieval"]["coverage_statement"]
     assert [len(r["sources"]) for r in runs] == [4, 1, 2]

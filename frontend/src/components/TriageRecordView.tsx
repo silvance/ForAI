@@ -118,9 +118,10 @@ export function TriageRecordView({
         <span className="muted">under “{data.criterion.name}”</span>
       </div>
       <div className="pane-body ent-detail">
-        {item.injection_flags.length ? (
+        {item.flagged ? (
           <Note kind="warn">
-            This record contains text that reads like an instruction to an AI system. It is listed first whatever a
+            This record contains text that reads like an instruction to an AI system
+            {item.flagged_in_header ? " in its header line (its type, its time or the name of its dataset)" : ""}. It is listed first whatever a
             model says about it: a rating of such a record cannot be relied on. Read it yourself.
           </Note>
         ) : null}

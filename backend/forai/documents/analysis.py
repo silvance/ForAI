@@ -43,11 +43,8 @@ MAX_RECORD_CHARS = 8000      # characters of one record given to the model
 MAX_LISTED = 200             # recorded results returned by one request
 _LEAST_CHARS = 200           # a record is not given in a smaller part than this
 _LONGEST_LABEL = "S000"      # what a record is counted under before it has its label
-_NAMED = 12                  # labels named in one of the sentences about a result
 _MAX_ID = 2 ** 62
 _PAGE = 50
-
-WITHDRAWN = "nothing of a withdrawn dataset is given to a model"
 
 
 class _Body(BaseModel):
@@ -97,8 +94,7 @@ def check_request(conn: sqlite3.Connection, request: AnalyseRequest) -> list[tup
     found = []
     for part in request.parts:
         dataset = _dataset(conn, part.dataset_id)
-        if dataset["withdrawn"]:
-            raise Conflict(f"dataset {dataset['id']} is withdrawn: {WITHDRAWN}", code="dataset_withdrawn")
+        structured.refuse_withdrawn(conn, dataset["id"])
         total = _count(conn, part.dataset_id)
         if part.from_position > total:
             raise Invalid(f"dataset {dataset['id']} has {total} record(s); there is none at position "
@@ -116,10 +112,12 @@ def _header(conn: sqlite3.Connection, label: str, row: sqlite3.Row, position: in
             total: int) -> tuple[str, list[str]]:
     """The header line of a record, and where in it text reads like an instruction."""
     header, matched = rag.record_header(conn, label, row)
-    place = row["source_locator"] or "not given"
-    where = [name for name, found in (("header", matched), ("place", guard.scan(place))) if found]
-    return (f"{header} | Record {position} of {total} of this file | Place: {guard.header_value(place)}",
-            where)
+    short = guard.HEADER_CHARS
+    place, matched_place = guard.header_line([
+        ("", f"Record {position} of {total} of this file", short),
+        ("Place", row["source_locator"] or "not given", short)])
+    return f"{header} | {place}", [name for name, found in (("header", matched), ("place", matched_place))
+                                   if found]
 
 
 def _least(record: structured.Record) -> structured.Record:
@@ -251,7 +249,7 @@ def build(conn: sqlite3.Connection, request: AnalyseRequest,
                 found.insert(0, "text")
             if found:
                 where[label] = found
-            batch.append(replace(taken, label=label, header=header, flagged=bool(found)))
+            batch.append(replace(taken, label=label, header=header, where=tuple(found)))
             labels[label] = reading.first + index
         parts.append({
             "dataset_id": reading.dataset["id"], "dataset_name": reading.dataset["name"],
@@ -264,11 +262,7 @@ def build(conn: sqlite3.Connection, request: AnalyseRequest,
     return parts, batch
 
 
-def _named(labels: list[str]) -> str:
-    more = len(labels) - _NAMED
-    return ", ".join(labels[:_NAMED]) + (f" and {more} more" if more > 0 else "")
-
-
+_named = structured.named
 _STOPPED = {"room": "there was no room for more in the model's context window",
             "limit": f"one request holds at most {MAX_RECORDS} records"}
 
@@ -324,14 +318,10 @@ _WHERE = {"text": "in their text", "place": "in their place in the file (a name 
 def flagged_warning(parts: list[dict[str, Any]]) -> str:
     """The warning on a result that rests on records with instruction-like text, saying where
     it was found; "" when there is none."""
-    found = {label: where for part in parts for label, where in part["flagged"].items()}
-    if not found:
-        return ""
-    places = "; ".join(f"{words} ({_named(labels)})" for name, words in _WHERE.items()
-                       if (labels := [label for label, where in found.items() if name in where]))
-    return (f"{len(found)} of the records given hold text that reads like an instruction to an AI system: "
-            f"{places}. They are part of the file and were given with the others: anything in this result "
-            "may have been written under their influence. Read those records.")
+    return structured.flagged_warning(
+        {label: where for part in parts for label, where in part["flagged"].items()}, _WHERE,
+        "of the records given", "They are part of the file and were given with the others: anything in this "
+        "result may have been written under their influence. Read those records.")
 
 
 def identity(parts: list[dict[str, Any]]) -> list[list[int]]:

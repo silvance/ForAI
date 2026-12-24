@@ -171,8 +171,17 @@ def test_model_text_is_repeated_only_when_confirmed_and_always_marked(env, case:
     env.use_models(fake, embedding_model="")
     fake.reply = lambda _: "The gate code was sent on Tuesday [S1]."
     run = env.chat(case, "gate code", retrieval="fulltext")["final"]
+
+    def review(status: str, note: str = "") -> None:
+        env.ok(env.client.post(f"/api/cases/{case}/ai-runs/{run['run_id']}/review",
+                               json={"status": status, "note": note}))
+
+    # A finding that names a run is confirmed only with it; the examiner can take the review
+    # of the run back afterwards, and the report goes by what holds when it is made.
+    review("confirmed")
     confirmed(env, case, "Gate code", origin="ai_assisted",
               links=[{"type": "ai_run", "id": run["run_id"], "quote": "The gate code was sent"}])
+    review("unreviewed")
 
     made = make(env, case)
     assert made["outline"]["remarks"] == [
@@ -189,8 +198,7 @@ def test_model_text_is_repeated_only_when_confirmed_and_always_marked(env, case:
     assert b"on Tuesday" not in page and b'<span class="ai">AI-ASSISTED</span>' in page
     assert page.count(b'<span class="ai">AI-GENERATED</span>') == 2
 
-    env.ok(env.client.post(f"/api/cases/{case}/ai-runs/{run['run_id']}/review",
-                           json={"status": "confirmed", "note": "checked against ART-3"}))
+    review("confirmed", "checked against ART-3")
     # The stored report is what it was; a new one says what is true now.
     assert "on Tuesday" not in text_of(env, case, made["report"])
     later = make(env, case)

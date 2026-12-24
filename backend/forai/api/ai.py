@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -15,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from forai import __version__, audit, integrity
 from forai.api.deps import (
+    Answering,
     AppState,
     actor_or_system,
     get_actor,
@@ -24,9 +24,9 @@ from forai.api.deps import (
     get_state,
 )
 from forai.audit import Actor
-from forai.cases import CaseRef
+from forai.cases import CaseRef, export_label
 from forai.db import tx
-from forai.errors import Conflict, NotFound
+from forai.errors import AppError, Conflict, NotFound
 from forai.rag import records
 from forai.rag import service as rag
 from forai.settings import ExaminerProfile, load_inference
@@ -54,22 +54,26 @@ async def chat(body: rag.ChatRequest, case: CaseRef = Depends(get_open_case),
         raise Conflict(f"{len(state.active_runs)} answer(s) are already being generated, which is "
                        "the configured limit. Wait for one to finish or cancel it.",
                        code="generation_limit")
-    cancel = asyncio.Event()
+    cancel = Answering(actor.id)
     placeholder = (case.case_uuid, f"preparing-{uuid.uuid4()}")
     state.active_runs[placeholder] = cancel  # holds the slot while the records are retrieved
     try:
+        # Looked at after the slot is held: an account disabled from here on finds it.
+        if reason := state.jobs.refusal(actor.id):
+            raise AppError(reason, code="account_disabled", status_code=403)
         prepared = await run_in_threadpool(rag.prepare, state.store, case, actor, body)
+        key = (case.case_uuid, prepared.run_uuid)
+        state.active_runs[key] = cancel
     finally:
         del state.active_runs[placeholder]
-    key = (case.case_uuid, prepared.run_uuid)
-    state.active_runs[key] = cancel
 
     async def events() -> AsyncIterator[bytes]:
+        answer = rag.stream(state.store, prepared, cancel, lambda: state.active_runs.pop(key, None))
         try:
-            async for event in rag.stream(state.store, prepared, cancel):
+            async for event in answer:
                 yield _sse(event)
         finally:
-            state.active_runs.pop(key, None)
+            await answer.aclose()
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"X-Accel-Buffering": "no"})
@@ -186,11 +190,6 @@ def audit_export(case: CaseRef = Depends(get_case),
     and with which head, is the next entry of the log and so not in the file."""
     with state.store.open_db(case) as conn:
         verification = integrity.verify_case(conn, case.case_uuid)
-        with tx(conn):
-            audit.append(conn, case.case_uuid, actor_or_system(examiner), "audit.exported",
-                         object_type="case", object_id=case.case_uuid,
-                         payload={"head_seq": verification["head_seq"],
-                                  "head_hash": verification["head_hash"]})
 
     def lines() -> Iterator[bytes]:
         with state.store.open_db(case) as conn:
@@ -206,7 +205,14 @@ def audit_export(case: CaseRef = Depends(get_case),
             yield (json.dumps({"type": "trailer", "verification": verification},
                               ensure_ascii=False) + "\n").encode()
 
-    name = f"audit_{case.case_number}_{utc_now()[:19].replace(':', '')}.jsonl"
-    name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)
-    return StreamingResponse(lines(), media_type="application/x-ndjson",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    # The name is ASCII, as a header has to be, whatever the case number is. The answer is
+    # complete but for its content before the entry is written that says it was given.
+    name = f"audit_{export_label(case.case_number, case.case_uuid)}_{utc_now()[:19].replace(':', '')}.jsonl"
+    answer = StreamingResponse(lines(), media_type="application/x-ndjson",
+                               headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    with state.store.open_db(case) as conn, tx(conn):
+        audit.append(conn, case.case_uuid, actor_or_system(examiner), "audit.exported",
+                     object_type="case", object_id=case.case_uuid,
+                     payload={"head_seq": verification["head_seq"],
+                              "head_hash": verification["head_hash"]})
+    return answer

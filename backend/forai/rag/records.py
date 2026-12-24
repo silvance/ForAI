@@ -158,10 +158,11 @@ def add_review(conn: sqlite3.Connection, case_uuid: str, actor: Actor, run_id: i
         if reason:
             raise Invalid("only completed runs can be confirmed")
     with tx(conn):
+        now = utc_now()
         conn.execute(
             "INSERT INTO ai_run_reviews (run_id, status, note, reviewer_name, reviewer_id,"
             " reviewed_at) VALUES (?,?,?,?,?,?)",
-            (run_id, status, note, actor.name, actor.id, utc_now()))
+            (run_id, status, note, actor.name, actor.id, now))
         audit.append(conn, case_uuid, actor, "ai.run.reviewed", object_type="ai_run",
-                     object_id=row["run_uuid"], payload={"status": status, "note": note})
+                     object_id=row["run_uuid"], payload={"status": status, "note": note, "reviewed_at": now})
     return _review(conn, run_id)

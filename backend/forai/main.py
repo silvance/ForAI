@@ -44,7 +44,7 @@ from forai.entities.service import run_extraction
 from forai.errors import AppError
 from forai.inference.base import InferenceError
 from forai.ingest import registry
-from forai.ingest.pipeline import run_ingest
+from forai.ingest.pipeline import before_resume, run_ingest
 from forai.instance import InstanceLock
 from forai.jobs import JobManager
 from forai.pictures.describe import run_descriptions
@@ -64,7 +64,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     store = CaseStore(config)
     registry.load_builtin(config.extra_importer_modules)
     jobs = JobManager(store, max_workers=config.max_concurrent_jobs)
-    jobs.register("ingest", run_ingest)
+    jobs.register("ingest", run_ingest, before_resume)
     jobs.register("embed", run_embedding)
     jobs.register("entities", run_extraction)
     jobs.register("entity_names", run_name_suggestion)

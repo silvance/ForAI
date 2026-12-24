@@ -110,11 +110,27 @@ def latest_version(kind: str) -> int:
     return len(_migrations(kind))
 
 
+# The parts of a statement as SQLite's own tokenizer divides it, as far as white space is
+# concerned: comments (one that begins with "--" ends with its line, so the line break
+# belongs to it), quoted text and names, and runs of what SQLite takes for white space -
+# space, tab, line feed, form feed, carriage return, and nothing else. (Python's
+# ``str.split`` also takes U+00A0 and others, which to SQLite are letters: with one of
+# them "INTEGER NOT NULL" is a column of another type that may be NULL.)
+_SQL_PART = re.compile(r"""--[^\n]*(?:\n|\Z)|/\*.*?(?:\*/|\Z)|'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]"""
+                       r"|(?P<space>[ \t\n\f\r]+)", re.S)
+
+
+def _collapsed(sql: str) -> str:
+    """A statement with each run of white space between its parts as one space, and
+    everything else as written. Two statements that come out equal are the same to SQLite."""
+    return _SQL_PART.sub(lambda m: " " if m.group("space") else m.group(0), sql).strip(" ")
+
+
 def schema_fingerprint(conn: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
     """Every schema object (tables, indexes, triggers, views) with its SQL, normalised."""
     rows = conn.execute("SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master"
                         " ORDER BY type, name").fetchall()
-    return [(r[0], r[1], r[2], " ".join(r[3].split())) for r in rows]
+    return [(r[0], r[1], r[2], _collapsed(r[3])) for r in rows]
 
 
 def reference_fingerprint(kind: str, version: int) -> list[tuple[str, str, str, str]]:

@@ -22,8 +22,8 @@ from forai import audit
 from forai.db import tx
 from forai.errors import Invalid, NotFound
 from forai.jobs import JobContext
-from forai.rag import guard, structured
 from forai.rag import service as rag
+from forai.rag import structured
 from forai.search.filters import Scope, where
 from forai.translation import provider as providers
 from forai.translation import records
@@ -123,10 +123,11 @@ def selection(conn: sqlite3.Connection, request: TranslateRequest) -> tuple[str,
                         (request.artifact_id, request.dataset_id)).fetchone() is None:
             raise NotFound("no such record in this dataset")
         records.field_text(conn, request.artifact_id, request.field)
+        if not request.scope.include_withdrawn:
+            structured.refuse_withdrawn(conn, request.dataset_id)
         return "a.id = ?", [request.artifact_id]
-    cond, params = where(request.scope)
-    cond = f"({cond}) AND a.dataset_id = ?"
-    params = [*params, request.dataset_id]
+    # The dataset is a part of the scope, so that of equal records the earliest in it counts.
+    cond, params = where(request.scope, dataset_id=request.dataset_id)
     if request.scripts:
         newest = conn.execute(f"SELECT COALESCE(MAX(a.id), 0) FROM artifacts a WHERE {cond}",
                               params).fetchone()[0]
@@ -156,7 +157,7 @@ def run_translation(ctx: JobContext) -> None:
              "target_language": target, "scripts": request.scripts}
     last = int(ctx.checkpoint.get("last_artifact_id", 0))
     totals = {key: int(ctx.checkpoint.get(key, 0))
-              for key in ("asked", "translated", "empty", "kept_existing", "dropped", "runs")}
+              for key in ("asked", "translated", "empty", "kept_existing", "dropped", "runs", "withdrawn")}
     with ctx.store.open_db(ctx.case) as conn:
         cond, params = selection(conn, request)
         if not single:
@@ -213,6 +214,12 @@ def run_translation(ctx: JobContext) -> None:
                 elif exhausted:
                     break
                 continue
+            gone = set() if request.scope.include_withdrawn else structured.withdrawn_among(
+                conn, [item if isinstance(item, int) else item.artifact["id"] for item in ready])
+            if gone:
+                # Withdrawn since the job began: one dataset, so nothing is left to give.
+                totals["withdrawn"] += waiting - (totals["asked"] + totals["empty"] - done)
+                break
             batch: list[structured.Record] = []
             segments: dict[str, providers.Segment] = {}
             room = 1 if one_by_one else min(providers.MAX_BATCH, request.max_records - totals["asked"])
@@ -220,11 +227,10 @@ def run_translation(ctx: JobContext) -> None:
                 if isinstance(item, int) or len(batch) >= room:
                     break
                 label = f"S{len(batch) + 1}"
-                header, _ = rag.record_header(conn, label, item.artifact)
-                record = structured.Record(label, item.artifact["id"], header,
-                                           item.source[:shorter.get(item.artifact["id"],
-                                                                    providers.MAX_TEXT_CHARS)],
-                                           len(item.source))
+                record = structured.given(
+                    label, item.artifact, rag.record_header(conn, label, item.artifact),
+                    item.source[:shorter.get(item.artifact["id"], providers.MAX_TEXT_CHARS)],
+                    len(item.source))
                 if not batch and not provider.fits([record]):
                     # The longest beginning that fits, not less (at least 200 characters).
                     whole, low, high = record.text, min(_LEAST_CHARS // 2, len(record.text)), \
@@ -234,14 +240,9 @@ def run_translation(ctx: JobContext) -> None:
                         record.text = whole[:middle]
                         low, high = (middle, high) if provider.fits([record]) else (low, middle - 1)
                     record.text = whole[:low]
-                # The flag stored with a record was made from its searchable text, which
-                # can leave this field out; the text that is about to be given is looked
-                # at itself.
-                alone_before, alone_after = structured.takes_alone(
-                    batch, item.artifact, bool(guard.scan(record.text)))
+                alone_before, alone_after = structured.takes_alone(batch, record)
                 if alone_before or (batch and not provider.fits([*batch, record])):
                     break
-                record.flagged = alone_after
                 batch.append(record)
                 segments[label] = providers.Segment(item.artifact["id"], request.field, item.source)
                 if alone_after:
@@ -258,6 +259,7 @@ def run_translation(ctx: JobContext) -> None:
                 statement += f" {len(cut)} of them were given in part only."
             retrieval = {"mode": "batch", "dataset_id": request.dataset_id, "field": request.field,
                          "target_language": target, "records": len(batch), "records_in_part": len(cut),
+                         **structured.flagged_in(batch),
                          "coverage_statement": statement}
             stood = {r.artifact_id: _latest(conn, r.artifact_id, request.field, target) for r in batch}
             outcome = provider.translate(batch)
@@ -271,8 +273,7 @@ def run_translation(ctx: JobContext) -> None:
                 and not again else {"translations": [], "dropped": {},
                                     "not_translated": [r.label for r in batch]}
             warnings = list(provider.warnings)
-            if batch[0].flagged:
-                warnings.append(structured.FLAGGED_ALONE)
+            warnings += structured.alone_warning(batch)
             if less:
                 warnings.append("The translation did not fit the maximum output length; the text was "
                                 "given again, half as much of it.")
@@ -357,4 +358,5 @@ def run_translation(ctx: JobContext) -> None:
                         "in the meantime")
         if totals["dropped"]:
             message += f"; {totals['dropped']} entr(ies) of the replies dropped because they failed a check"
+        message += structured.left_out_note(totals["withdrawn"])
         ctx.set_progress(min(total, totals["asked"] + totals["empty"]), total, message)

@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import sqlite3
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Literal
 
 import numpy as np
@@ -27,7 +29,7 @@ from forai.db import tx
 from forai.errors import Invalid, NotFound
 from forai.inference.base import ChatOptions, InferenceError, InferenceProvider, ModelInfo
 from forai.inference.factory import build_provider, chat_options
-from forai.rag import citations, guard, prompts, records
+from forai.rag import citations, guard, prompts, records, structured
 from forai.rag.prompts import Passage
 from forai.search import embedding
 from forai.search import service as search
@@ -35,6 +37,7 @@ from forai.search.filters import Scope, where
 from forai.settings import InferenceSettings, load_inference
 from forai.util import canonical_json, replace_surrogates, sha256_hex, utc_now
 
+log = logging.getLogger("forai.rag")
 PING_SECONDS = 10.0
 _ESTIMATE_NONCE = "0a" * 6
 # Below this much room for records the question is refused rather than asked without them.
@@ -112,22 +115,69 @@ def _header(conn: sqlite3.Connection, label: str, artifact: sqlite3.Row) -> tupl
     dataset = conn.execute(
         "SELECT d.name, e.evidence_number FROM datasets d LEFT JOIN evidence_items e"
         " ON e.id = d.evidence_item_id WHERE d.id = ?", (artifact["dataset_id"],)).fetchone()
+    return guard.header_line([("Reference", label, guard.HEADER_CHARS),
+                              ("Artifact", f"ART-{artifact['id']}", guard.HEADER_CHARS),
+                              *header_values(artifact, dataset["name"] if dataset else None,
+                                             dataset["evidence_number"] if dataset else None)])
+
+
+def header_values(artifact: Any, dataset: Any, evidence_number: Any) -> list[tuple[str, Any, int]]:
+    """What a header line says of a record. ``artifact`` gives the columns by name."""
     if artifact["ts_utc"]:
         when = f"{artifact['ts_utc']} (status: {artifact['ts_status']})"
     elif artifact["ts_original"]:
         when = f"not normalised (status: {artifact['ts_status']})"
     else:
         when = "none recorded"
-    derived = [("Type", artifact["artifact_type"])]
+    values = [("Timestamp UTC", when), ("Type", artifact["artifact_type"])]
     if artifact["ts_original"]:
-        derived.append(("Timestamp as recorded", artifact["ts_original"]))
-    if dataset:
-        derived.append(("Dataset", dataset["name"]))
-        if dataset["evidence_number"]:
-            derived.append(("Evidence item", dataset["evidence_number"]))
-    parts = [f"Reference: {label}", f"Artifact: ART-{artifact['id']}", f"Timestamp UTC: {when}"]
-    parts += [f"{name}: {guard.header_value(value)}" for name, value in derived]
-    return " | ".join(parts), guard.scan(" \n ".join(str(value) for _, value in derived))
+        values.append(("Timestamp as recorded", artifact["ts_original"]))
+    if dataset is not None:
+        values.append(("Dataset", dataset))
+        if evidence_number:
+            values.append(("Evidence item", evidence_number))
+    return [(name, value, guard.HEADER_CHARS) for name, value in values]
+
+
+# Digits are all one digit to the heuristics, so that the headers of a case come down to a
+# few hundred different ones, and a list of all its records can look at each of them.
+_ONE_DIGIT = str.maketrans("123456789", "000000000")
+
+
+@lru_cache(maxsize=20_000)
+def _header_reads(text: str) -> tuple[str, ...]:
+    return tuple(guard.scan(text))
+
+
+def header_flags(artifact: Any, dataset: Any, evidence_number: Any) -> list[str]:
+    """The heuristics that match the header line of a record, for a list that says which
+    records hold such text without building a prompt of each."""
+    text = " \n ".join(str(value) for _, value, _ in header_values(artifact, dataset, evidence_number))
+    return list(_header_reads(text.translate(_ONE_DIGIT)))
+
+
+_HEADER_COLUMNS = ("artifact_type", "ts_utc", "ts_status", "ts_original")
+HEADER_FLAGGED = ("forai_header_flagged(a.artifact_type, a.ts_utc, a.ts_status, a.ts_original, ds.name,"
+                  " (SELECT he.evidence_number FROM evidence_items he WHERE he.id = ds.evidence_item_id))")
+
+
+def with_header_flags(conn: sqlite3.Connection) -> None:
+    """Make ``HEADER_FLAGGED`` known to a connection: in a query over ``artifacts a`` and its
+    ``datasets ds``, whether the header line of the record holds instruction-like text."""
+    # Asked for every record of a scope, twice: what was seen before is looked up first.
+    seen: dict[str, int] = {}
+
+    def flagged(kind: Any, utc: Any, status: Any, original: Any, dataset: Any, number: Any) -> int:
+        key = f"{kind}\n{utc}\n{status}\n{original}\n{dataset}\n{number}".translate(_ONE_DIGIT)
+        found = seen.get(key)
+        if found is None:
+            row = dict(zip(_HEADER_COLUMNS, (kind, utc, status, original), strict=True))
+            found = int(bool(header_flags(row, dataset, number)))
+            if len(seen) < 100_000:
+                seen[key] = found
+        return found
+
+    conn.create_function("forai_header_flagged", 6, flagged, deterministic=True)
 
 
 record_header = _header
@@ -152,19 +202,80 @@ def _pick_span(conn: sqlite3.Connection, artifact: sqlite3.Row,
     return chunks[0]["id"], chunks[0]["char_start"], chunks[0]["char_end"]
 
 
-def _history(conn: sqlite3.Connection, conversation_id: int, turns: int) -> list[tuple[str, str]]:
+def _rests_on_withdrawn(conn: sqlite3.Connection, conversation_id: int) -> set[int]:
+    """The runs of a conversation whose answer rests on a record of a dataset that is
+    withdrawn now: one the run was given, or one that stands behind an earlier answer the
+    run was given. Text of a record can have come down that way, and it cannot be told."""
+    direct = {row[0] for row in conn.execute(
+        "SELECT DISTINCT r.id FROM ai_runs r JOIN ai_run_sources s ON s.run_id = r.id"
+        " JOIN artifacts a ON a.id = s.artifact_id JOIN datasets d ON d.id = a.dataset_id"
+        " WHERE r.conversation_id = ? AND d.withdrawn = 1", (conversation_id,))}
+    out: set[int] = set()
+    completed: list[int] = []
+    for row in conn.execute("SELECT id, status, retrieval_json FROM ai_runs WHERE conversation_id = ?"
+                            " ORDER BY id", (conversation_id,)):
+        try:
+            retrieval = json.loads(row["retrieval_json"])
+        except (ValueError, RecursionError):
+            retrieval = {}
+        retrieval = retrieval if isinstance(retrieval, dict) else {}
+        given = retrieval.get("earlier_run_ids")
+        if not isinstance(given, list):
+            # A run of an earlier version says how many: they were the most recent ones.
+            count = retrieval.get("earlier_turns_supplied")
+            given = completed[-count:] if type(count) is int and count > 0 else []
+        if row["id"] in direct or any(type(run) is int and run in out for run in given):
+            out.add(row["id"])
+        if row["status"] == "completed":
+            completed.append(row["id"])
+    return out
+
+
+@dataclass
+class _Earlier:
+    """The turns of a conversation as a new question gives them to the model."""
+
+    turns: list[tuple[int, str, str]] = field(default_factory=list)      # run, question, answer
+    withdrawn: int = 0             # left out: they rest on records of a withdrawn dataset
+    rejected: int = 0              # left out: the examiner rejected the answer
+
+    def statement(self) -> str:
+        if not self.withdrawn and not self.rejected:
+            return ""
+        why = [text for count, text in (
+            (self.withdrawn, f"{self.withdrawn} because their answer rests on records of a dataset that is "
+                             "withdrawn now"),
+            (self.rejected, f"{self.rejected} because the examiner rejected the answer")) if count]
+        return (f"{self.withdrawn + self.rejected} earlier question(s) and answer(s) of this conversation "
+                f"were not given to the model: {', '.join(why)}.")
+
+
+def _history(conn: sqlite3.Connection, conversation_id: int, turns: int,
+             include_withdrawn: bool) -> _Earlier:
     """Earlier questions and draft answers of this conversation, oldest first.
 
     They are given to the model as fenced context, never as its own earlier turns: an
     earlier answer may have been shaped by text in the records, and replaying it with the
-    assistant's authority would let that text carry over into later answers."""
+    assistant's authority would let that text carry over into later answers.
+
+    Of the most recent ones, those are left out and counted whose answer rests on a dataset
+    that has been withdrawn, and those the examiner rejected."""
+    out = _Earlier()
     if turns <= 0:
-        return []
-    rows = conn.execute(
-        "SELECT question, response_text FROM ai_runs WHERE conversation_id = ?"
-        " AND status = 'completed' ORDER BY id DESC LIMIT ?", (conversation_id, turns)).fetchall()
-    return [(row["question"][:2000], citations.strip_citations(row["response_text"])[:2000])
-            for row in reversed(rows)]
+        return out
+    withdrawn = set() if include_withdrawn else _rests_on_withdrawn(conn, conversation_id)
+    for row in conn.execute(
+            "SELECT id, question, response_text FROM ai_runs WHERE conversation_id = ?"
+            " AND status = 'completed' ORDER BY id DESC LIMIT ?", (conversation_id, turns)).fetchall():
+        if row["id"] in withdrawn:
+            out.withdrawn += 1
+        elif records.current_review(conn, row["id"])["status"] == "rejected":
+            out.rejected += 1
+        else:
+            # (Cut before the labels are taken out: an answer can be very long.)
+            answer = citations.strip_citations(row["response_text"][:8000])[:2000]
+            out.turns.insert(0, (row["id"], row["question"][:2000], answer))
+    return out
 
 
 def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest) -> PreparedRun:
@@ -250,8 +361,9 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                 ordered.append(cand)
 
         nonce = guard.new_nonce()
-        history = _history(conn, request.conversation_id, settings.history_turns) \
-            if request.conversation_id else []
+        earlier = _history(conn, request.conversation_id, settings.history_turns,
+                           request.scope.include_withdrawn) if request.conversation_id else _Earlier()
+        history = list(earlier.turns)
         # Estimates use a fixed stand-in for the nonce (the costliest shape one can have), so
         # the same question over the same records always gets the same budget.
         base_tokens = (prompts.estimate_tokens(prompts.system_prompt(_ESTIMATE_NONCE, 99), english=True)
@@ -266,7 +378,7 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
         # Earlier turns are a convenience; the records are the point. When both do not fit,
         # the oldest turns go first, and the examiner is told.
         history_cost = [prompts.estimate_tokens(guard.fence_earlier(i, _ESTIMATE_NONCE, q, a)) + 4
-                        for i, (q, a) in enumerate(history, start=1)]
+                        for i, (_, q, a) in enumerate(history, start=1)]
         turns_before = len(history)
         while history and available - sum(history_cost) < max(_MIN_EVIDENCE_TOKENS, available // 2):
             history.pop(0)
@@ -351,16 +463,20 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
             coverage += (f" Semantic search covered {semantic_info['embedded_chunks_in_scope']} of "
                          f"{semantic_info['total_chunks_in_scope']} passages in scope. "
                          + search.shortening_note(semantic_info)).rstrip()
+        if earlier.statement():
+            coverage += " " + earlier.statement()
         if report["notes"]:
             coverage += " " + " ".join(report["notes"])
         messages = [{"role": "system", "content": prompts.system_prompt(nonce, len(passages))},
                     {"role": "user",
                      "content": prompts.user_prompt(request.question, passages, nonce, coverage,
-                                                    history)}]
+                                                    [(q, a) for _, q, a in history])}]
         retrieval = {"mode": request.retrieval, "top_k": top_k, "scope_artifacts": scope_total,
                      "passages_supplied": len(passages), "passages_dropped_for_context": dropped,
                      "pinned_artifact_ids": request.pinned_artifact_ids, "details": details,
-                     "earlier_turns_supplied": len(history),
+                     "earlier_turns_supplied": len(history), "earlier_run_ids": [run for run, *_ in history],
+                     "earlier_turns_withdrawn": earlier.withdrawn,
+                     "earlier_turns_rejected": earlier.rejected,
                      "earlier_turns_left_out": turns_before - len(history),
                      "estimated_prompt_tokens": base_tokens + sum(history_cost) + used_tokens,
                      "coverage_statement": coverage, "nonce": nonce}
@@ -426,19 +542,38 @@ def _record(store: CaseStore, prepared: PreparedRun, *, status: str, response: s
         return records.record_run(conn, prepared.case.case_uuid, prepared.actor, run, sources)
 
 
-async def stream(store: CaseStore, prepared: PreparedRun,
-                 cancel: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
-    """Yield UI events for one run and always leave a run record behind: whether the
-    answer completes, the endpoint fails, anything else goes wrong, the examiner cancels,
-    or the browser goes away at any point."""
+NOT_RECORDED = "run_not_recorded"        # the stable code of an answer that was shown and not stored
+_WITHDRAWN_MEANWHILE = ("Records found for this question belong to a dataset that was withdrawn before they "
+                        f"were sent: {structured.WITHDRAWN}. Nothing was sent; ask again.")
+
+
+def _withdrawn_meanwhile(store: CaseStore, prepared: PreparedRun) -> bool:
+    if prepared.request.scope.include_withdrawn or not prepared.passages:
+        return False
+    with store.open_db(prepared.case) as conn:
+        return bool(structured.withdrawn_among(conn, [p.artifact_id for p in prepared.passages]))
+
+
+async def stream(store: CaseStore, prepared: PreparedRun, cancel: asyncio.Event,
+                 finished: Callable[[], None] = lambda: None) -> AsyncIterator[dict[str, Any]]:
+    """Yield UI events for one run and leave a run record behind: whether the answer
+    completes, the endpoint fails, anything else goes wrong, the examiner cancels, or the
+    browser goes away at any point. When the record cannot be stored (the case's database
+    is held by somebody else for longer than a request waits, twice), the last event says
+    so under a code of its own: an answer that was shown is not lost without a word.
+
+    Nothing that takes a while is done on the event loop, which serves every request of
+    the server: reading the sources, checking the answer and storing it happen in a
+    thread. ``cancel`` may carry a ``reason`` (the workbench ended the answer).
+    ``finished`` is called once, when nothing of this run is left to do."""
     parts: list[str] = []
     thinking: list[str] = []
     stats: dict[str, Any] = {}
     status, error = "completed", ""
-    recorded = False
+    stopped = ""                    # why the workbench ended the answer, if it did
+    storing: asyncio.Future[dict[str, Any]] | None = None
 
     def finish() -> dict[str, Any]:
-        nonlocal recorded
         text = "".join(parts)
         validation = citations.validate(text, {p.label: p.text for p in prepared.passages})
         warnings = list(prepared.warnings)
@@ -450,19 +585,40 @@ async def stream(store: CaseStore, prepared: PreparedRun,
                             "not fit its context window, and may shorten one without saying so.")
         if stats.get("done_reason") == "length":
             warnings.append("The answer was cut off at the maximum output length.")
+        if stopped:
+            warnings.append(f"The workbench ended this answer: {stopped}.")
         if status == "completed" and validation["summary"]["unsupported"]:
             warnings.append(f"{validation['summary']['unsupported']} statement(s) have no valid "
                             "source reference.")
         # Stored with the run so that a reloaded conversation shows the same cautions.
         validation["run_warnings"] = warnings
-        run_id, seq = _record(store, prepared, status=status, response=text,
-                              thinking="".join(thinking), stats=stats, error=error,
-                              validation=validation)
-        recorded = True
+        data = {"run_uuid": prepared.run_uuid, "status": status, "error": error,
+                "response_text": text, "validation": validation, "stats": stats, "warnings": warnings,
+                "conversation_id": prepared.conversation_id, "code": "account_disabled" if stopped else ""}
+        failed: Exception | None = None
+        for _ in range(2):          # each waits as long as any request does for the database
+            try:
+                run_id, seq = _record(store, prepared, status=status, response=text,
+                                      thinking="".join(thinking), stats=stats, error=error,
+                                      validation=validation)
+            except Exception as exc:  # noqa: BLE001 - whatever the reason, it is said
+                failed = exc
+                log.exception("the record of AI run %s could not be stored", prepared.run_uuid)
+            else:
+                return {"event": "final", "data": {**data, "run_id": run_id, "audit_seq": seq}}
         return {"event": "final", "data": {
-            "run_id": run_id, "run_uuid": prepared.run_uuid, "status": status, "error": error,
-            "response_text": text, "validation": validation, "stats": stats, "warnings": warnings,
-            "audit_seq": seq, "conversation_id": prepared.conversation_id}}
+            **data, "run_id": None, "audit_seq": None, "code": NOT_RECORDED,
+            "error": "This answer could NOT be recorded in the case and cannot be reviewed or cited "
+                     f"({type(failed).__name__}: {failed}). The audit log holds that the question was asked. "
+                     "Ask again, or copy what you need of it now."}}
+
+    async def finishing() -> AsyncIterator[dict[str, Any]]:
+        """Check and store the run in a thread; meanwhile the connection is kept alive."""
+        nonlocal storing
+        storing = asyncio.get_running_loop().run_in_executor(None, finish)
+        while not (await asyncio.wait({storing}, timeout=PING_SECONDS))[0]:
+            yield {"event": "ping", "data": {}}
+        yield storing.result()
 
     generator = prepared.provider.chat_stream(prepared.model.name, prepared.messages,
                                               prepared.options)
@@ -471,20 +627,26 @@ async def stream(store: CaseStore, prepared: PreparedRun,
     pending: asyncio.Future[Any] | None = None
     failure: dict[str, Any] | None = None
     try:
+        sources = await asyncio.to_thread(source_payload, store, prepared)
         yield {"event": "run", "data": {
             "run_uuid": prepared.run_uuid, "conversation_id": prepared.conversation_id,
             "model": prepared.model.name, "model_digest": prepared.model.digest,
-            "sources": source_payload(store, prepared),
+            "sources": sources,
             "coverage_statement": prepared.retrieval["coverage_statement"],
             "warnings": prepared.warnings}}
         try:
+            if await asyncio.to_thread(_withdrawn_meanwhile, store, prepared):
+                raise InferenceError("withdrawn", _WITHDRAWN_MEANWHILE)
             while True:
+                if cancel.is_set():
+                    status, stopped = "cancelled", getattr(cancel, "reason", "")
+                    break
                 if pending is None:
                     pending = asyncio.ensure_future(iterator.__anext__())
                 done, _ = await asyncio.wait({pending, cancel_task}, timeout=PING_SECONDS,
                                              return_when=asyncio.FIRST_COMPLETED)
                 if cancel_task in done:
-                    status = "cancelled"
+                    status, stopped = "cancelled", getattr(cancel, "reason", "")
                     break
                 if pending not in done:
                     yield {"event": "ping", "data": {}}
@@ -528,10 +690,12 @@ async def stream(store: CaseStore, prepared: PreparedRun,
             failure = {"kind": "internal", "message": error}
         if failure is not None:
             yield {"event": "error", "data": failure}
-        yield finish()
+        async for event in finishing():
+            yield event
     finally:
-        # Reached with nothing recorded only when the consumer went away (or recording
-        # itself failed). Record what was produced; the cancellation then continues.
+        # Reached with nothing being recorded only when the consumer went away. Record what
+        # was produced; the cancellation then continues, and the thread with it: the case
+        # counts as busy until it is done.
         cancel_task.cancel()
         if pending is not None:
             pending.cancel()
@@ -539,8 +703,10 @@ async def stream(store: CaseStore, prepared: PreparedRun,
                 await pending
         with contextlib.suppress(BaseException):
             await generator.aclose()
-        if not recorded:
+        if storing is None:
             if status == "completed":
                 status = "cancelled"
-            with contextlib.suppress(Exception):
-                finish()
+            storing = asyncio.get_running_loop().run_in_executor(None, finish)
+        storing.add_done_callback(lambda _: finished())
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(storing)

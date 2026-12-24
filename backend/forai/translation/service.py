@@ -24,6 +24,8 @@ from forai.audit import Actor
 from forai.cases import export_label
 from forai.db import tx
 from forai.errors import Invalid, NotFound, Unavailable
+from forai.rag import guard
+from forai.rag import service as rag
 from forai.search.filters import Scope, where
 from forai.translation import records
 from forai.translation.detect import DETECTOR_VERSION, detect
@@ -153,9 +155,21 @@ def coverage(counts: dict[str, int], field: str, target: str) -> str:
 def _selected(conn: sqlite3.Connection, query: Selection) -> tuple[str, dict[str, Any], str]:
     target = records.target_language(query.target_language)
     _dataset(conn, query.dataset_id)
-    cond, params = _named(*where(query.scope))
-    params.update(field=query.field, target=target, dataset=query.dataset_id)
-    return f"({cond}) AND a.dataset_id = :dataset", params, target
+    cond, params = _named(*where(query.scope, dataset_id=query.dataset_id))
+    params.update(field=query.field, target=target)
+    return f"({cond})", params, target
+
+
+def _flags(row: sqlite3.Row, source: str) -> list[str]:
+    """The heuristics that match what a job gives of a record: the flags of the import (of
+    its searchable text, which can leave this field out), the field, and the header line."""
+    stored = json.loads(row["injection_flags"]) if row["injection_flags"] else []
+    return sorted({*stored, *guard.scan(source),
+                   *rag.header_flags(row, row["dataset"], row["evidence_number"])})
+
+
+_WHOSE = (" ds.name AS dataset, (SELECT he.evidence_number FROM evidence_items he"
+          " WHERE he.id = ds.evidence_item_id) AS evidence_number")
 
 
 def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
@@ -179,8 +193,8 @@ def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
     total = conn.execute(f"SELECT COUNT(*) FROM artifacts a{_JOIN} WHERE {cond}{extra}",
                          params).fetchone()[0]
     rows = conn.execute(
-        "SELECT a.id, a.artifact_type, a.title, a.ts_utc, a.ts_status, a.original_json,"
-        f" a.injection_flags, ds.name AS dataset, ds.withdrawn, {_STATE} AS state, t.text, t.version,"
+        "SELECT a.id, a.artifact_type, a.title, a.ts_utc, a.ts_status, a.ts_original, a.original_json,"
+        f" a.injection_flags,{_WHOSE}, ds.withdrawn, {_STATE} AS state, t.text, t.version,"
         " t.checks_json, t.source_language, t.created_by_name, t.created_at, t.ai_run_id"
         f" FROM artifacts a JOIN datasets ds ON ds.id = a.dataset_id{_JOIN}"
         f" WHERE {cond}{extra} ORDER BY a.id LIMIT :limit OFFSET :offset",
@@ -201,7 +215,7 @@ def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
             "artifact_id": row["id"], "artifact_type": row["artifact_type"], "title": row["title"],
             "ts_utc": row["ts_utc"], "ts_status": row["ts_status"], "dataset": row["dataset"],
             "withdrawn": bool(row["withdrawn"]),
-            "injection_flags": json.loads(row["injection_flags"]) if row["injection_flags"] else [],
+            "injection_flags": _flags(row, source),
             "has_field": query.field in fields, "source": source[:_SNIPPET],
             "source_chars": len(source), "scripts": scripts.get(row["id"], []),
             "state": row["state"], "translation": (row["text"] or "")[:_SNIPPET],
@@ -229,14 +243,15 @@ def record(conn: sqlite3.Connection, artifact_id: int, field: str | None,
            target_language: str | None) -> dict[str, Any]:
     """One record for translation: its fields that hold text, what exists for it, and -
     with a field and a language - the original beside every version."""
-    row = conn.execute("SELECT id, dataset_id, original_json, injection_flags FROM artifacts"
-                       " WHERE id = ?", (artifact_id,)).fetchone()
+    row = conn.execute("SELECT a.id, a.dataset_id, a.original_json, a.injection_flags, a.artifact_type,"
+                       f" a.ts_utc, a.ts_status, a.ts_original,{_WHOSE} FROM artifacts a JOIN datasets ds"
+                       " ON ds.id = a.dataset_id WHERE a.id = ?", (artifact_id,)).fetchone()
     if row is None:
         raise NotFound("artifact not found")
     fields = records.stored_fields(row["original_json"])
     out: dict[str, Any] = {
         "artifact_id": artifact_id, "dataset_id": row["dataset_id"],
-        "injection_flags": json.loads(row["injection_flags"]) if row["injection_flags"] else [],
+        "injection_flags": _flags(row, fields.get(field or "", "")),
         "fields": [{"name": name, "chars": len(value)} for name, value in fields.items() if value.strip()],
         "existing": [dict(found) for found in conn.execute(
             f"SELECT t.field, t.target_language, {_STATE} AS state, t.version FROM translations_current t"
@@ -287,7 +302,7 @@ def _row(row: sqlite3.Row, field: str) -> str:
         notes.append("digits differ from the original")
     if checks.get("unchanged"):
         notes.append("identical to the original")
-    if row["injection_flags"]:
+    if _flags(row, source):
         notes.append("the record contains text that looks like instructions to an AI system")
     if row["origin"] == "model":
         who = (f"a model ({_e(row['model'])}), not reviewed<br><span class=\"n\">run "
@@ -320,11 +335,13 @@ def export(conn: sqlite3.Connection, exports_dir: Path, case: Any, actor: Actor,
     dataset = _dataset(conn, query.dataset_id)
     counts = _counts(conn, cond, params)
     cursor = conn.execute(
-        "SELECT a.id, a.ts_utc, a.ts_original, a.ts_status, a.ts_tz, a.original_json, a.injection_flags,"
+        "SELECT a.id, a.artifact_type, a.ts_utc, a.ts_original, a.ts_status, a.ts_tz, a.original_json,"
+        f" a.injection_flags,{_WHOSE},"
         " t.text, t.origin,"
         " t.version, t.checks_json, t.source_language, t.created_by_name, t.created_at, t.source_sha256,"
         " r.run_uuid, r.model"
-        f" FROM artifacts a{_JOIN} LEFT JOIN ai_runs r ON r.id = t.ai_run_id"
+        f" FROM artifacts a JOIN datasets ds ON ds.id = a.dataset_id{_JOIN}"
+        " LEFT JOIN ai_runs r ON r.id = t.ai_run_id"
         f" WHERE {cond} AND t.status = 'active' ORDER BY a.id", params)
     row = cursor.fetchone()
     if row is None:
@@ -332,7 +349,8 @@ def export(conn: sqlite3.Connection, exports_dir: Path, case: Any, actor: Actor,
     head_seq, head_hash = audit.head(conn, case.case_uuid)
     now = utc_now()
     stamp = now.replace(":", "").replace("-", "")[:15]
-    path = exports_dir / f"{export_label(case.case_number)}_{stamp}_{uuid.uuid4().hex[:6]}{EXPORT_SUFFIX}"
+    path = exports_dir / (f"{export_label(case.case_number, case.case_uuid)}_{stamp}_"
+                          f"{uuid.uuid4().hex[:6]}{EXPORT_SUFFIX}")
     part = path.with_name(path.name + ".part")
     # The table is written to a file row by row - a field can be very long, and many of
     # them do not belong in memory at once. What stands above the table says how many

@@ -117,19 +117,33 @@ def check(batch: list[structured.Record], reply: Reply) -> dict[str, Any]:
                        "supports the statement.")}
 
 
-def _header(label: str, position: int, total: int, row: sqlite3.Row, people: dict[str, Any]) -> str:
-    when = (f"{row['ts_utc']} (status: {row['ts_status']})")
-    parts = [f"Reference: {label}", f"Message {position} of {total}", f"Artifact: ART-{row['id']}",
-             f"Timestamp UTC: {when}",
-             f"From: {guard.header_value(people['sender'] or 'not given')}",
-             f"To: {guard.header_value('; '.join(people['recipients']) or 'not given', 300)}"]
-    return " | ".join(parts)
+def _header(label: str, position: int, total: int, row: sqlite3.Row,
+            people: dict[str, Any]) -> tuple[str, list[str]]:
+    short = guard.HEADER_CHARS
+    return guard.header_line([
+        ("Reference", label, short), ("", f"Message {position} of {total}", short),
+        ("Artifact", f"ART-{row['id']}", short),
+        ("Timestamp UTC", f"{row['ts_utc']} (status: {row['ts_status']})", short),
+        ("From", people["sender"] or "not given", short),
+        ("To", "; ".join(people["recipients"]) or "not given", 300)])
+
+
+_WHERE = {"text": "in their text", "header": "in their header line (a sender or a recipient)"}
+
+
+def flagged_warning(batch: list[structured.Record]) -> str:
+    """The warning on a summary that rests on messages with instruction-like text."""
+    return structured.flagged_warning(
+        {record.label: list(record.where) for record in batch if record.flagged}, _WHERE,
+        "of the messages given", "They are part of the conversation and were given with the others: anything "
+        "in this summary may have been written under their influence. Read those messages.")
 
 
 def build(conn: sqlite3.Connection, thread_id: int, request: SummariseRequest,
           budget: int) -> tuple[dict[str, Any], list[structured.Record]]:
     """The thread and the stretch of its dated messages that fits, as records for the model."""
     thread = service.thread(conn, thread_id)
+    structured.refuse_withdrawn(conn, thread["dataset_id"])     # one conversation is of one dataset
     if thread["stale"]:
         # A conversation that is being rebuilt holds some of its messages, or those of an
         # earlier profile. A summary of it would say "messages 1 to 2 of 2" for good.
@@ -150,7 +164,7 @@ def build(conn: sqlite3.Connection, thread_id: int, request: SummariseRequest,
         if attachment:
             text = f"{text}\n[attachment noted in the source: {attachment[:300]}]"
         header = _header(label, request.from_position + offset, thread["dated"], row, people[row["id"]])
-        record = structured.Record(label, row["id"], header, text[:MAX_MESSAGE_CHARS], len(text))
+        record = structured.given(label, row, header, text[:MAX_MESSAGE_CHARS], len(text))
         while record.tokens() > budget and len(record.text) > 200:
             record.text = record.text[:len(record.text) // 2]
         cost = record.tokens()
@@ -213,11 +227,14 @@ def run_summary(ctx: JobContext) -> None:
         if cut:
             warnings.append(f"{len(cut)} message(s) were given to the model in part only "
                             f"({', '.join(cut)}).")
+        flagged = flagged_warning(batch)
+        if flagged and outcome.status == "completed":
+            warnings.append(flagged)
         retrieval = {"mode": "conversation", "task": TASK.id, "dataset_id": thread["dataset_id"],
                      "basis": thread["basis"], "thread_key": thread["thread_key"],
                      "thread_label": thread["label"], "first_position": first, "last_position": last,
                      "total_dated": thread["dated"], "undated": thread["undated"],
-                     "records": len(batch), "records_in_part": len(cut),
+                     "records": len(batch), "records_in_part": len(cut), **structured.flagged_in(batch),
                      "positions": {r.label: first + index for index, r in enumerate(batch)},
                      "context_window": model.options.num_ctx, "coverage_statement": statement}
         with tx(conn):
@@ -232,6 +249,11 @@ def run_summary(ctx: JobContext) -> None:
                 note = ("The conversations of this dataset were rebuilt or went out of date while the "
                         "model was asked. This summary rests on the messages named in it, as the "
                         "conversation stood before.")
+                warnings.append(note)
+                retrieval["coverage_statement"] = statement = statement + " " + note
+            if structured.withdrawn_among(conn, [batch[0].artifact_id]):
+                note = ("The dataset was withdrawn while the model was asked. This summary rests on its "
+                        "messages as they were given.")
                 warnings.append(note)
                 retrieval["coverage_statement"] = statement + " " + note
             run_id, _ = structured.record(

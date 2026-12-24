@@ -47,7 +47,10 @@ the tests pass.
    `triage_assessments`, `triage_decisions`, `translations` and `reports` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
-   list it under `covers` / `does_not_cover` there.
+   list it under `covers` / `does_not_cover` there. The first entry for a thing counts, a
+   later one never replaces it, and what the log names and the case lacks is a problem.
+   A new action that may be logged while a case is archived goes into
+   `audit._WHEN_ARCHIVED`; everything else is refused there.
 10. **Strict case isolation.** Every query runs on one case's database. No cross-case
     joins, caches or global indexes.
 11. **No unproven claims.** Do not describe anything as forensically sound, validated, or
@@ -175,6 +178,18 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   recorded AI run per request, records under server-issued labels, and a server-side check
   of the reply against the record text before anything is stored. Derived results say
   how many records they rest on; anything the model produced is marked as such in the UI.
+* A record becomes part of a prompt through `structured.given` (or `rag.service`) with the
+  header line that `guard.header_line` made: no other code writes one, and what the
+  heuristics find in it is never thrown away. Nothing read from a case database, whatever
+  the column, enters a prompt except through `guard`. A new kind of prompt goes into
+  `tests/test_what_a_model_is_given.py`, which tries every column of text on each.
+* No request to a model holds text of a dataset that is withdrawn when it is sent, unless
+  the scope asks for it (`structured.refuse_withdrawn`, `without_withdrawn`,
+  `withdrawn_among`): looked up before every request, not once per job. A new path to a
+  model goes into the test there that walks them all.
+* A request that holds records goes out through `structured.ask`, which asks before each
+  one whether the endpoint serves the model itself; an embedding job asks at most two
+  seconds before.
 * A batch job that asks a model about records takes them through
   `structured.order_of_asking` (least-asked first, read from the recorded runs, so that
   records a model will not answer for cannot hold later jobs in place) and ends a request
@@ -193,6 +208,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   writing system for the same text would change.
 * What a field of a source *means* (sender, thread identifier) is never guessed and
   applied: it is the examiner's saved statement, and a suggestion is shown as one.
+* A list that is of one dataset gives it to `filters.where(scope, dataset_id=...)`, and a
+  list whose dates are not the records' own gives them as `copies`: "exclude duplicates"
+  keeps the earliest copy that *every* condition of the scope admits, and a condition
+  added behind it hides records altogether.
 * A model's rating only orders a list. No query may leave a record out because of a
   rating or because it has none; "not assessed" is never shown or counted as a rating;
   records with instruction-like text are listed first whatever a model said
@@ -239,8 +258,9 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   nothing from the machine or the clock (fixed member records, stored uncompressed).
 * The DOCX writer spells out the Office Open XML namespace names. They are identifiers;
   `tests/test_offline_guarantees.py` allows exactly those and no other address.
-* Every file written to the exports folder is named from `forai.cases.export_label`;
-  `exports_of` finds a case's files by that.
+* Every file written to the exports folder is named from `forai.cases.export_label`, which
+  holds a part of the case's identifier; `exports_of` finds a case's files by that. A file
+  name in a header is made with it too (a case number can be in any script).
 * `forai.integrity` must not import, directly or through another module, anything that
   imports `forai.jobs` (`tests/test_foundations.py` imports every module on its own).
 * Importer output must be deterministic; bump the importer's `version` when output for
@@ -268,6 +288,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   value (change the constant in a copy and see a test fail).
   Where a library does the reading and its versions differ (`sqlite3`, `html.parser`,
   `pypdf`), the importer's `version` names the library's.
+* A resumed import goes on behind the records the dataset holds, compared one by one with
+  what the importer gives; `jobs` rows decide nothing about what is stored (an imported
+  case brings its own). One version of an importer writes a dataset. An import ends
+  *complete* only if every record given is stored.
 * An import is stopped where its importer gives a record or reports progress: the
   progress function raises when the examiner cancelled. An importer therefore reports
   progress during any work that gives no record (a long part, hashing, waiting for
@@ -353,7 +377,9 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   through `frontend/src/shown`, which writes out unseen characters (`lib/unseen.ts`, the
   same set as `reports/render.py`: change both together). Do not call `createElement`
   or set text or markup on a DOM node in a page (`tests/test_hardening.py` refuses it);
-  take a selection with `selectedText`, which puts the stored characters back.
+  take a selection with `selectedText`, which puts the stored characters back. The layer
+  covers children of anything that is no component, and what a function component returns;
+  so no `memo`, `forwardRef`, `lazy`, `Suspense`, portal, `.Consumer` or class component.
 * A browser test imports `test` from `e2e/support/test.ts`, never from Playwright: its
   guard fails the test for any request elsewhere, console error, policy violation or
   dialog. One that is meant to happen is announced with `guard.expect` (a refused request
@@ -361,6 +387,14 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   and never for a time, and give a test that changes something its own case
   (`workbench.newCase`). `e2e/server.py` stays out of `scripts/`, which is copied into
   the offline bundle; Playwright stays a development dependency at one exact version.
+* Nothing that takes a while runs on the event loop: an answer is checked and stored in a
+  thread. What reads text from a model or a record with a regular expression is linear in
+  its length (tested with n and 4n); `re` holds the interpreter for a whole call. A
+  regular expression from an examiner is limited before it is compiled
+  (`search/service.py::_pattern`).
+* A runtime dependency, a module that can open a connection, a directive of the content
+  policy: each is in a list written out in `tests/test_offline_guarantees.py`, and adding
+  one is a decision, not a fix of the test.
 * Tests accompany behaviour. Use the fake inference server for anything involving a
   model; never make tests depend on a real model or on the network. An assertion that
   cannot fail is not a test. The full backend suite takes a few minutes
@@ -436,8 +470,9 @@ No GPU and no Windows workstation were available while this was built, and no mo
 the size intended for casework. A real Ollama server (0.40.25, Linux, CPU) was run with
 toy random-weight models and with one small real chat model and one small real embedding
 model: a first look at real behaviour, not an evaluation. On Windows, everything above
-runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, no
-browser on Windows. Do not describe any of that as working until someone has run it;
+runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, and
+a browser on Windows only as the headless Chromium of the browser tests there (no Edge,
+no screen). Do not describe any of that as working until someone has run it;
 record the result in `docs/KNOWN_LIMITATIONS.md` when they do.
 
 ## Before finishing a change

@@ -1,6 +1,8 @@
 // Records whose text tries to be something else than text: markup, characters that change
 // the direction of what is read, sentences addressed to a model. Every page shows them as
 // what they are. (Synthetic; the addresses are from a range kept for documentation.)
+import { crc32 } from "node:zlib";
+
 import type { Page } from "@playwright/test";
 
 import { allText, DEMONSTRATION, foreignElements, goTo, openCase, references, row, UNSEEN } from "./support/pages.ts";
@@ -140,4 +142,42 @@ test("every flagged record of the demonstration case opens with a warning and do
     await expect(viewer.getByRole("alert").first()).toContainText("looks like instructions aimed at an AI system");
     await onlyText(page, guard, reference);
   }
+});
+
+/** A ZIP archive with one member, stored as it is: the name in UTF-8, as it was given. */
+function archiveOf(name: string, content: Buffer): Buffer {
+  const named = Buffer.from(name, "utf-8");
+  const fields = Buffer.alloc(26);
+  fields.writeUInt16LE(20, 0); // the version needed
+  fields.writeUInt16LE(0x0800, 2); // the name is UTF-8
+  fields.writeUInt32LE(0x5a6e0000, 6); // a day in 2025, no time
+  fields.writeUInt32LE(crc32(content), 10);
+  fields.writeUInt32LE(content.length, 14);
+  fields.writeUInt32LE(content.length, 18);
+  fields.writeUInt16LE(named.length, 22);
+  const local = Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), fields, named, content]);
+  const entry = Buffer.concat([Buffer.from("PK\x01\x02\x14\x03", "latin1"), fields, Buffer.alloc(14), named]);
+  const end = Buffer.alloc(22);
+  end.write("PK\x05\x06", 0, "latin1");
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(entry.length, 12);
+  end.writeUInt32LE(local.length, 16);
+  return Buffer.concat([local, entry, end]);
+}
+
+test("the name of a picture, from inside an archive, cannot be read in another order", async ({ page, guard, workbench }) => {
+  // One black pixel. The name ends in ".png" and would be shown as "holiday_gnp.exe.jpg".
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const mine = await workbench.newCase("Pictures with names");
+  await workbench.importFile(mine, "pictures.zip", archiveOf(`holiday_${RLO}gpj.exe${TAG}.png`, pixel));
+  const listed = await workbench.post<{ items: { file_name: string }[] }>(`/api/cases/${mine.uuid}/pictures/list`, {});
+  expect(listed.items.map((item) => item.file_name)).toEqual([`holiday_${RLO}gpj.exe${TAG}.png`]); // as stored
+  await openCase(page, mine.label, "Pictures");
+  await expect(page.getByRole("grid")).toContainText("holiday_[U+202E]gpj.exe[U+E0041].png");
+  await page.getByRole("grid").getByText("holiday_").click();
+  await onlyText(page, guard, "Pictures");
 });

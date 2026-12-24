@@ -138,14 +138,19 @@ register source  ->  sniff format  ->  preview + suggested mapping  ->  examiner
   Tool-specific profiles will be added only from representative sanitised samples.
 * **Streaming and resumable.** Records are read one at a time and inserted in batches;
   each batch commits together with its checkpoint. An interrupted job can be resumed by
-  the examiner; it continues from the last committed record after the source file's hash
-  is re-verified. The source file is hashed before the first record is read and again
+  the examiner; it continues behind the records the dataset holds after the source file's
+  hash is re-verified. Those records, not the checkpoint, decide where: the importer gives
+  the file from its beginning, and each record is compared (by the hash of its original)
+  with the one stored in its place. Only the version of the importer that began a dataset
+  finishes it (409 `importer_version_changed`). The entry that ends an import holds how
+  many records the importer gave and how many are stored; *complete* means both are equal. The source file is hashed before the first record is read and again
   after the last, and the dataset fails if either hash differs from the registered one.
 * **Sources registered by path** must lie inside a directory listed in `import_roots`.
   The path is resolved and checked at registration and again at every later use, network
   (UNC) and device paths are refused, and the file's size is compared on every use.
 * **Duplicates are flagged, not dropped.** A source file whose hash is already registered
-  in the case is not registered a second time; the existing registration is returned.
+  in the case is not registered a second time; the existing registration is returned. The
+  look-up is in the transaction that would register the file.
   Ingesting a source that already has a dataset (one that is neither withdrawn nor
   failed) needs explicit confirmation (409 `duplicate_source` otherwise) and creates a
   further dataset. A record whose stored original has the same hash as an earlier
@@ -182,7 +187,8 @@ replaces FAISS for now; the justification is in `DECISIONS.md` (D-03). There is 
 abstract vector-store interface and no approximate index; one would be added only when
 measurements justify it.
 
-The embedding job is resumable. A passage the embedding model refuses is skipped and
+Passages of a withdrawn dataset are not given to the embedding model; the job and the
+index status count them. The embedding job is resumable. A passage the embedding model refuses is skipped and
 counted (in the job message and the `index.embedded` audit entry) rather than failing the
 whole run; skipped passages are not covered by semantic search and the coverage
 statement's "embedded of total" figures show the gap. Passages are sent with shortening
@@ -210,7 +216,7 @@ question + scope (+ records pinned by the examiner)
    -> examiner reviews: confirmed / rejected / needs follow-up
 ```
 
-* The prompt is two messages, system and user (template `evidence_qa`, version 4). Each
+* The prompt is two messages, system and user (template `evidence_qa`, version 5). Each
   record is fenced with `<<EVIDENCE nonce Sn>>` lines; earlier turns of the conversation
   are placed inside the user message, fenced with `<<EARLIER nonce n>>`, and described
   to the model as unverified context that must not be cited (the oldest are left out,
@@ -220,15 +226,24 @@ question + scope (+ records pinned by the examiner)
   Look-alike fence markers and anything shaped like a chat template's control token
   (`<|name|>`, `<name>`, `[NAME]`, `<<NAME>>`) are broken with an invisible character in
   evidence text, header values, earlier turns and the question before they reach the
-  prompt; header values (which can come from evidence) are also stripped of line breaks
-  and separators. The stored record is never altered; the run record keeps the prompt
+  prompt; header values (which can come from evidence, or in an imported case be anybody's
+  text whatever the column) are also stripped of line breaks and separators, by the one
+  function that writes a header line for every kind of prompt (`guard.header_line`), which
+  also says what the injection heuristics find in it. The stored record is never altered; the run record keeps the prompt
   exactly as sent.
 * A pinned record may lie outside the search scope (this is stated in a warning), but a
   record from a withdrawn dataset is refused (422 `pinned_withdrawn`) unless the scope
   includes withdrawn datasets.
 * An `ai.run.started` audit entry is written before the model is contacted. A run record
-  is written however the run ends: completed, failed, cancelled by the examiner, or
-  abandoned because the browser went away.
+  is written however the run ends: completed, failed, cancelled by the examiner or by the
+  workbench (the account was disabled), or abandoned because the browser went away.
+  Checking the answer and storing it happen in a thread, not on the event loop, and the
+  case counts as busy until they are done. If the record cannot be stored, the last event
+  carries the code `run_not_recorded`.
+* Earlier turns are chosen by `rag/service.py::_history`: the most recent ones, without
+  those whose answer rests on a withdrawn dataset (directly, or through an earlier turn it
+  was given) and those the examiner rejected. The run records which it was given
+  (`earlier_run_ids`), and its coverage statement counts what was left out.
 * Cancellation is addressed by case and run. The number of answers generated at once is
   limited by the setting `max_concurrent_generations` (default 2); a further request is
   refused with 409 `generation_limit`.
@@ -285,7 +300,13 @@ that choosing it for an Ollama server is not a way around the refusal.
 Long operations (ingestion, embedding) run on a bounded thread pool. Job state, progress
 and checkpoints live in the case database. At start-up, jobs left queued or running by a
 previous process are marked `interrupted`; the examiner resumes them from the UI and they
-continue from their checkpoint. A job checks its cancellation flag between batches.
+continue from their checkpoint (an import from its records, §3.2). A job checks its
+cancellation flag between batches. The tasks that ask a model about records look, before
+every request, whether the datasets of those records are still in the case's view
+(`structured.without_withdrawn`) and whether the endpoint still serves the model itself
+(`structured.still_local`). When an account is disabled, its jobs are cancelled by the
+workbench and none begins (`JobManager.stop_for`); while a case is archived or deleted,
+none begins for it (`JobManager.closing`).
 
 ### 3.7 Audit
 
@@ -678,7 +699,7 @@ D-34; how to set it up is in `DEPLOYMENT.md`, what it does not protect against i
   line), and any sent when nobody touched the page in the last five seconds, which covers
   what a page loads again because a job went on.
 * **A report** lists the names and identifiers of the case's log with their number of
-  entries (`reports/build.py::_history`, content format 3). When all names are listed and
+  entries (`reports/build.py::_history`, since content format 3). When all names are listed and
   have fewer entries than the number of the log's last entry, entries are missing from the
   log, and the report says how many.
 

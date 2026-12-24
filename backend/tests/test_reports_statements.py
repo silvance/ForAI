@@ -31,6 +31,7 @@ from forai.util import format_utc
 
 OLD = Path(__file__).parent / "data" / "report_format_1.json"
 OLD_2 = Path(__file__).parent / "data" / "report_format_2.json"
+OLD_3 = Path(__file__).parent / "data" / "report_format_3.json"
 MAPPING = {"artifact_type": "message", "timestamp_field": "when", "original_id_field": "id",
            "title_field": "text"}
 
@@ -273,8 +274,13 @@ def test_the_answer_of_a_run_that_is_not_confirmed_is_not_added(env, times: str,
     env.use_models(fake, embedding_model="")
     said = "The sender admitted a theft [S1]. Two others helped [S1]."
     # Confirmed once, and then thought better of: the latest review counts.
-    run = answered(env, times, fake, said, ("confirmed", ""), (review, ""))
+    run = answered(env, times, fake, said, ("confirmed", ""))
+
+    def reviewed(status: str) -> None:
+        env.ok(env.client.post(f"/api/cases/{times}/ai-runs/{run}/review", json={"status": status}))
+
     silent = confirmed(env, times, "Without a quotation", artifact=1, links=[{"type": "ai_run", "id": run}])
+    reviewed(review)
     made = make(env, times)
     nowhere(env, times, made["report"], "admitted", "helped")
     everywhere(env, times, made["report"], "not repeated here: the run is " + render._REVIEW[review])
@@ -284,8 +290,10 @@ def test_the_answer_of_a_run_that_is_not_confirmed_is_not_added(env, times: str,
 
     # What the examiner quotes from it is there, marked, and the report does not deny it -
     # not even where the quotation is the whole answer.
+    reviewed("confirmed")
     confirmed(env, times, "With a quotation", artifact=1,
               links=[{"type": "ai_run", "id": run, "quote": said}])
+    reviewed(review)
     both = make(env, times, finding_uuids=[silent["item_uuid"]])
     assert "quote" not in both["outline"]["remarks"][-1]
     made = make(env, times)
@@ -376,14 +384,15 @@ def test_a_confirmed_list_of_contradictions_comes_with_what_its_checks_found(env
                "1 pair(s) of this list name one record for both sides.",
                "1 quotation(s) of this list were too short to check.",
                "1 side(s) of a pair in this list came without a quotation.",
-               'What it was given: The model was given, in the order of each file: records 1 to ')
+               "What the model was and was not given", "The model was given, in the order of each file: "
+               "records 1 to ")
     nowhere(env, times, made["report"], "holds no such check", "in a form this report does not repeat",
             "no check is recorded")
     assert any("a label was never issued or a quotation was not found" in remark
                for remark in made["outline"]["remarks"])
     checked = run_in(env, times, made["report"])["checks"]
     assert (checked["quotations_not_found_count"], checked["unknown_labels_count"]) == (3, 1)
-    assert content_of(env, times, made["report"])["format"] == 3
+    assert content_of(env, times, made["report"])["format"] == 4
     assert sum("It can miss what contradicts" in caution for caution in checked["cautions"]) == 1
 
 
@@ -397,7 +406,7 @@ def test_an_empty_list_of_contradictions_is_no_finding_in_a_report_either(env, t
     everywhere(env, times, made, "It can miss what contradicts and list what does not",
                "Records it was not given were not compared.")
     checked = run_in(env, times, made)["checks"]
-    assert checked["cautions_count"] == 2 and len(checked["cautions"]) == 2
+    assert checked["cautions_count"] == 1 and len(checked["cautions"]) == 1
 
 
 def test_a_confirmed_document_summary_comes_with_what_its_checks_found(env, times: str, fake) -> None:
@@ -414,7 +423,7 @@ def test_a_confirmed_document_summary_comes_with_what_its_checks_found(env, time
                '"S9 (a.csv)"',
                '1 quotation(s) in this answer were NOT FOUND in the records they cite: "sixteen were stolen"',
                "1 quotation(s) or single quotation mark(s) in this summary were not checked.",
-               "What it was given: The model was given")
+               "What the model was and was not given", "The model was given")
     nowhere(env, times, made, "It can miss what contradicts")
 
 
@@ -485,19 +494,18 @@ def test_what_is_recorded_with_a_run_is_never_said_to_be_nothing() -> None:
         {"items": [], "dropped": {"over_limit": 2, "too_long": 1, "empty": 5}}), kind)["cautions"])
 
 
-def test_the_sentence_about_what_was_given_is_whole_however_long() -> None:
+def test_the_sentence_about_what_was_given_is_whole_or_says_that_it_is_not() -> None:
     names = [f"file {n} " + "x" * 90 for n in range(8)]
     said = "The model was given: " + "; ".join(f'records 1 to 9 of "{name}"' for name in names) + "."
-    checked = build._checks('{"statements": []}', "document_summary",
-                            json.dumps({"coverage_statement": said}))
-    pieces = [re.sub(r"^What it was given \(\d of \d\): ", "", text) for text in checked["cautions"]]
-    assert len(pieces) == checked["cautions_count"] == 3 and " ".join(pieces) == said
-    checked = build._checks('{"statements": []}', "document_summary",
-                            json.dumps({"coverage_statement": "word " * 5000}))
-    assert len(checked["cautions"]) == 8 and max(map(len, checked["cautions"])) <= 500
-    assert checked["cautions"][-1].endswith("(the run's record holds the rest)")
+    for kind_of_run in ({"mode": "documents"}, {"mode": "batch"}, {}):
+        got = build._given(json.dumps({**kind_of_run, "coverage_statement": said}))
+        assert got == {"given": said, "given_chars": len(said)}
+    long = build._given(json.dumps({"coverage_statement": "word " * 5000}))
+    assert len(long["given"]) == shape.MAX_GIVEN == 4000 and long["given_chars"] == 24999
+    assert render.given_text({**long, "checks": None}).endswith("(the run's record holds the rest)")
     for odd in (None, "[]", '{"coverage_statement": 7}'):
-        assert build._checks('{"statements": []}', "document_summary", odd)["cautions"] == []
+        assert build._given(odd) == {"given": "", "given_chars": 0}
+        assert render.given_text({**build._given(odd), "checks": None}) == "the run does not record it"
 
 
 # --- the case as a report states it --------------------------------------------------------------
@@ -607,8 +615,17 @@ def test_a_report_repeats_what_verification_did_not_check(env, times: str) -> No
                    if row[1] not in ("id", "duplicate_of")]
         conn.execute(f"INSERT INTO {table} ({','.join(columns)}) SELECT"
                      f" {','.join(fixed.get(name, name) for name in columns)} FROM {table} WHERE id = 1")
-    conn.execute("UPDATE datasets SET record_count = 1 WHERE id = 2")
+    conn.execute("UPDATE datasets SET record_count = 1, completed_at = NULL WHERE id = 2")
+    created = json.loads(conn.execute("SELECT payload_json FROM audit_log WHERE action = 'dataset.created'")
+                         .fetchone()[0])
     conn.close()
+    actor = Actor("Test Examiner", "EX-001")
+    with env.state.store.open_db(env.state.store.get(times)) as conn, tx(conn):
+        audit.append(conn, times, actor, "dataset.created", object_type="dataset", object_id=2,
+                     payload={**created, "name": "half.csv"})
+        audit.append(conn, times, actor, "job.submitted", object_type="job", object_id=99,
+                     payload={"kind": "ingest", "params": {"dataset_id": 2}})
+        audit.append(conn, times, Actor.system(), "job.recovered", payload={"interrupted_jobs": 1})
     checked = verify(env, times)
     assert checked["ok"] and len(checked["not_checked"]) == 1
     made = make(env, times)
@@ -714,6 +731,49 @@ def test_a_report_of_the_second_format_says_that_it_does_not_list_who_the_log_na
     # Given the newer number, it is not a report of the newer format.
     renumbered = {**json.loads(stored), "format": 3}
     refused(env, times, plant(env, times, renumbered), 422, "report_unreadable")
+
+
+# --- what a model was given, for every kind of run -----------------------------------------------
+
+
+def test_a_report_of_the_third_format_says_that_it_does_not_hold_what_was_given(env, times: str) -> None:
+    """The file was written by the version before (2026-12-24, from synthetic data)."""
+    stored = OLD_3.read_text(encoding="utf-8")
+    assert json.loads(stored)["format"] == 3 and '"given"' not in stored
+    old = plant(env, times, stored)
+    everywhere(env, times, old, "Before the review", "Two pallets were at Pier 9 [S1].",
+               "What the model was and was not given",
+               "not held by this report, which was stored by an earlier version",
+               # For runs about documents that format said it in another place.
+               "said below, among the cautions about this run", "What it was given: The model was given")
+    assert file_of(env, times, old, "json")[1] == stored.encode("utf-8")
+    remarks = env.ok(env.client.get(f"/api/cases/{times}/reports/{old['report_uuid']}"))["outline"]["remarks"]
+    assert remarks[0].startswith("This report was stored by an earlier version.")
+    refused(env, times, plant(env, times, {**json.loads(stored), "format": 4}), 422, "report_unreadable")
+
+
+def test_a_report_says_beside_every_run_what_the_model_was_and_was_not_given(env) -> None:
+    """The case holds findings that rest on an answer, a conversation summary, both kinds of
+    result about documents and an answer that nobody reviewed."""
+    from test_what_the_log_vouches_for import OLD_CASE
+
+    case = env.ok(env.client.post("/api/cases/import", content=OLD_CASE.read_bytes()),
+                  201)["case"]["case_uuid"]
+    made = make(env, case)["report"]
+    runs = [ref for item in content_of(env, case, made)["findings"] for ref in item["references"]
+            if ref["type"] == "ai_run"]
+    assert {ref["kind"] for ref in runs} == {"evidence_qa", "conversation_summary", "document_summary",
+                                             "document_contradictions"}
+    assert {ref["review_status"] for ref in runs} == {"confirmed", "unreviewed"}
+    for ref in runs:
+        own = env.ok(env.client.get(f"/api/cases/{case}/ai-runs/{ref['label'][4:]}"))
+        said = own["retrieval"]["coverage_statement"]
+        assert ref["given"] and " ".join(said.split()).startswith(ref["given"][:200])
+        everywhere(env, case, made, ref["given"])
+    everywhere(env, case, made, "Messages 2 to 3 were not given to it and are not reflected.",
+               "The other artifacts were not shown to the model.")
+    rows = [row for row in rows_of(env, case, made) if row["model"]]
+    assert len(rows) == len(runs) and all(row["given_to_model"] for row in rows)
 
 
 def test_a_report_lists_who_the_entries_of_the_log_name(env, times: str) -> None:
@@ -838,10 +898,11 @@ def full(env, times: str, fake) -> tuple[str, dict[str, Any]]:
     """A report with something in every part."""
     env.use_models(fake, embedding_model="")
     good = answered(env, times, fake, "The code was sent [S1].", ("confirmed", ""))
-    bad = answered(env, times, fake, "It was stolen [S1].", ("rejected", ""))
-    # In order of kind: run, run, record.
+    bad = answered(env, times, fake, "It was stolen [S1].", ("confirmed", ""))
+    # In order of kind: run, run, record. The second run is rejected after the finding.
     confirmed(env, times, "Gate code", artifact=2, tags=["a"],
               links=[{"type": "ai_run", "id": good}, {"type": "ai_run", "id": bad}])
+    env.ok(env.client.post(f"/api/cases/{times}/ai-runs/{bad}/review", json={"status": "rejected"}))
     create(env, times, kind="finding", title="A thought", body="b")
     create(env, times, kind="note", body="n")
     env.ok(env.client.post(f"/api/cases/{times}/evidence", json={"evidence_number": "E-1"}), 201)
@@ -850,7 +911,8 @@ def full(env, times: str, fake) -> tuple[str, dict[str, Any]]:
 
 
 ODD: list[tuple[str, Any]] = [
-    ("format", True), ("format", 1), ("format", 2), ("format", 4), ("format", "3"), ("format", 3.0),
+    ("format", True), ("format", 1), ("format", 2), ("format", 3), ("format", 5), ("format", "4"),
+    ("format", 4.0),
     ("format", ...),
     ("title", {"a": [1, 2]}), ("title", "x" * 201), ("title", ""), ("extra", "unknown part"),
     ("case/name", ["x"]), ("case", ...), ("software/version", 1),
@@ -870,6 +932,9 @@ ODD: list[tuple[str, Any]] = [
     ("findings/0/references/0/review_status", "rejected"), ("findings/0/references/0/checks", None),
     ("findings/0/references/0/checks/unknown_labels", ["S9"] * 21),
     ("findings/0/references/0/labels", [{"label": "S1"}]), ("findings/0/references/0/model_text", "x" * 6001),
+    ("findings/0/references/0/given", ...), ("findings/0/references/0/given", None),
+    ("findings/0/references/1/given", "The model was given everything."),
+    ("findings/0/references/0/given_chars", 5), ("findings/0/references/0/given", "x" * 4001),
     ("drafts/0/status", "confirmed"), ("notes/0/status", "removed"), ("notes/0/kind", "finding"),
     ("limitations/facts", "abc"), ("limitations/facts", ["x"] * 51),
     ("history/verification/ok", "no"), ("history/verification/problems", 7),

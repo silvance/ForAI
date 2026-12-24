@@ -32,7 +32,7 @@ something that belongs here and is missing, that is a defect in this document.
 | Performance at case scale | tested with synthetic files of up to about 120 000 records, not with millions of artifacts or multi-gigabyte exports. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **Beyond 120,000 records nothing has been measured on Windows**; each move of a full log took 1 to 3 s there, and how that grows with a case of millions of records is not known. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. Compare with the figures here before planning an import of millions of records |
 | GPU memory behaviour | out-of-memory handling is tested only by simulating the server's error message | observe with the real model and context size |
 | A vision model of useful size, pictures from a camera or a phone | one model of 1.4 billion parameters was run on a CPU with generated pictures; the importer has read pictures written by this project and by one imaging library | describe pictures of known content with the model that will be used and compare; import sanitised pictures from the devices of interest and compare the record with what an Exif tool reports |
-| Real browsers | the UI was exercised in headless Chromium only: by hand-written passes on Linux, and by the browser tests (`frontend/e2e`), which use the built interface against the real server with generated data and a scripted model. That model is a script: the tests show how answers are displayed and recorded, not what a model writes | check current Edge/Chrome/Firefox on the workstation |
+| Real browsers | the UI was exercised in headless Chromium only: by hand-written passes on Linux, and by the browser tests (`frontend/e2e`), which use the built interface against the real server with generated data and a scripted model, on hosted Linux and Windows Server machines on every push. That model is a script: the tests show how answers are displayed and recorded, not what a model writes | check current Edge/Chrome/Firefox on the workstation |
 
 ## What was run against a real server
 
@@ -358,7 +358,8 @@ Not shown by any of this: anything listed in the table above.
     quotation stands in its record. Read a doubtful value in the record view.
   * Arabic or Hebrew text that uses direction marks for ordinary punctuation is shown
     with those marks written out, which is harder to read; nothing switches it off.
-  * Seen in Chromium on Linux. Not in a browser on Windows, and not with a screen
+  * Seen in Chromium on Linux, and by the browser tests in Chromium without a window on
+    a hosted Windows Server machine. Not in Edge, not on a screen, and not with a screen
     reader.
 * **A failed job's message** is the error as the program raised it and can name a path
   on the workstation. It is shown in the job list and written to the audit log.
@@ -375,10 +376,12 @@ unless configured.
 
 * **Tried on one machine only.** The automated tests (several signed-in browsers against
   one application; a real server process with HTTPS and a certificate made for the
-  tests, on Linux and on the hosted Windows machine) and one pass with Chromium on the
-  same Linux machine, over HTTP and HTTPS, before the changes made after the review of
-  this package. **Never tried:** a second machine, a real network, IPv6 (`host = "::"`;
-  the address printed at the start follows from Python's documentation), a Windows workstation or a browser on Windows, a certificate from a real
+  tests, on Linux and on the hosted Windows machine) and passes with Chromium on the
+  same Linux machine, over HTTP and HTTPS, before and after the changes made after the
+  review of this package; three browser tests of accounts over HTTPS also run in Chromium
+  without a window on the hosted Windows machine. **Never tried:** a second machine, a
+  real network, IPv6 (`host = "::"`; the address printed at the start follows from
+  Python's documentation), a Windows workstation, Edge, a certificate from a real
   certificate authority, more than a handful of sessions at once, a slow or lossy
   network. Nobody has attacked it but its author and the reviews recorded in the
   changelog.
@@ -739,10 +742,16 @@ unless configured.
   registration and import, or during the read, fails the import; a file registered in
   place that changes *later* is only noticed the next time it is used.
 * An interrupted import resumes from the last committed batch (1 000 records) by re-reading
-  the source from the start and skipping what was stored; on very large files the skip
-  takes time.
+  the source from the start and comparing what the importer gives with what was stored; on
+  very large files that takes time. If the two differ, the import fails: withdraw the
+  dataset and import the file again.
+* An import that was interrupted before the workbench - or a library or Python version
+  that an importer names in its version - was updated cannot be resumed if the importer's
+  version changed: withdraw the dataset and import the file again.
 * A dataset can be withdrawn (hidden from review and search) but its records are not
-  removed, by design.
+  removed, by design. While it is withdrawn, nothing of it is given to a model - also not
+  to an embedding model, so after restoring a dataset that was withdrawn before its
+  passages were embedded, build the embeddings again.
 * The copy of an uploaded file is stored under a sanitised name of at most 96 characters
   (the name as given is recorded beside it). On Windows the full path of that copy is
   about 220 characters plus the length of the data directory path, so keep `data_dir`
@@ -756,6 +765,17 @@ unless configured.
 * Exact keyword and regular-expression search scan records directly, in bounded windows
   with a time budget; when a scan stops early the result says so and offers to continue.
   They are slow on very large cases.
+* **A regular expression has at most 500 characters**, and at most 100,000 parts when its
+  repetitions are written out (`(?:x{400}){300}` has 120,000); more is refused. Longer
+  ones could hold up everybody: preparing 4,000 letters `s` ignoring case took 28 s during
+  which nothing else was answered, and the time grows with the cube of the length. Measured
+  on the development machine (Linux, `regex` as locked) with 58 kinds of expression of 500
+  characters over five texts of up to 1,000,000 characters, the largest a record has: other
+  requests waited at most 0.19 s (letters with three case forms); one record took at most
+  2.0 s where the time limit of a quarter of a second for each was not kept to (`(?f)` with
+  "ß"; a set with a hundred operations: 0.9 s). At 1,000 characters it was 1.2 s and 5.0 s.
+  An expression that calls itself took up to 190 MB for a moment. These are the worst that
+  were constructed, not a proof that there is none worse, and Windows was not measured.
 * Semantic search is exact (every vector is compared). It is accurate but its cost grows
   linearly with the number of passages; an approximate index will be needed for very large
   cases.
@@ -774,8 +794,11 @@ unless configured.
   by semantic search (they still are by the other modes). The next embedding run tries
   them again. Eight refusals in a row are taken to mean the endpoint is not working, and
   the job fails.
-* "Exclude duplicates" keeps the earliest copy of each identical record *among those the
-  current scope can see*. Duplicates are exact matches of the original record only.
+* "Exclude duplicates" keeps, of every set of identical records in the scope, the earliest
+  one that all the other conditions of the scope admit; on the timeline, where the dates
+  apply to the events, the earliest one that has such an event. Duplicates are exact
+  matches of the original record only: the copy that is kept can have another type, time
+  zone or bookmark than one that is not shown.
 * The coverage notes describe the scope as it is when the search runs. They do not say
   whether the export you imported was itself complete.
 * Changing the embedding model (or its digest, or the prefixes) requires re-indexing; old
@@ -833,10 +856,16 @@ unless configured.
   are counted as not checked. Text the model paraphrases, or quotes without quotation
   marks, is not checked at all.
 * Earlier turns of a conversation are sent to the model as fenced context. A wrong
-  statement in an earlier answer can still influence a later one.
-* An answer is recorded even when generation fails or the browser is closed; if the
-  workbench process itself is killed during an answer, the run has an "ai.run.started"
-  audit entry but no run record.
+  statement in an earlier answer can still influence a later one - reject the answer, and
+  it is not sent again. What a rejected answer already did to the answers after it is not
+  followed; what rests on a withdrawn dataset is (an answer that was given such an answer
+  is left out as well).
+* An answer is recorded even when generation fails or the browser is closed, with two
+  exceptions, in both of which the log holds the "ai.run.started" entry and there is no run
+  record: the workbench process itself is killed during the answer; or the case's
+  database is held by another writer for more than a minute when the answer ends. The
+  page then says that the answer could not be recorded and keeps it until you put it away;
+  if the browser was closed as well, only the log and the application's own log say it.
 * At most a configured number of answers (default 2) are generated at once; a case cannot
   be archived, exported or deleted while one is being generated in it.
 * With OpenAI-compatible servers the model digest is not available, so runs record the
@@ -860,6 +889,10 @@ unless configured.
   context is still accepted.
 * A link says that an item *refers to* a record. Nothing checks that the record supports
   the statement; that judgement is the examiner's.
+* A finding that links an AI run is confirmed only while that run is confirmed. If you
+  change the review of the run later, the finding stays confirmed; a report prints the
+  state of the run beside it. That a finding without a link was not copied from a model's
+  answer cannot be checked.
 * A finding may link to a record from a dataset that is later withdrawn. The link and the
   finding stay as they are; the finding is not flagged.
 * Record tables do not show which rows are bookmarked; use the *Bookmarked only* filter or
@@ -1042,6 +1075,9 @@ unless configured.
 
 ## Triage
 
+* The queue looks at the header line of every record in scope to put those with
+  instruction-like text first: on the development machine about a second for 100,000
+  records, each time the queue is loaded (before, a fifth of that).
 * **A rating is a model's suggestion for the order of reading and can be wrong in both
   directions.** A record that matters can be rated low; a record that does not can be
   rated high. "Low" means the model found nothing, not that the record is irrelevant,
@@ -1344,11 +1380,14 @@ unless configured.
   words. They reorder nothing, but two values that look the same can differ by one.
 * **A time whose source gave no zone is given as written only**, never as a UTC time,
   and does not count as the earliest or latest time of the case. A report stored before
-  this change (content format 1) is shown and written the same way - except its JSON
+  that changed (content format 1) is shown and written the same way - except its JSON
   file, which is byte for byte what was stored and still holds such a time as if UTC.
 * A report of content format 1 says what it does not hold: the records behind a model
   answer's labels, what the checks of that answer found, what verification left
   unchecked, and how many notes the case had.
+* A report stored before December 2026 (content formats 1 to 3) does not say what a model
+  was and was not given for a text it repeats, and says that it does not; format 3 says it
+  for runs about documents, among the cautions.
 * **A stored report that was changed, or that is not of the structure this software
   writes, is neither shown nor written** - in any format, JSON included (an imported
   case can hold one). The list of stored reports still shows the title and author
@@ -1377,11 +1416,18 @@ unless configured.
   machines on a network share; do not share a data directory.
 * Case archives and side-by-side translation files stay in the exports directory when a
   case is deleted, and can still be downloaded through the application by their names;
-  both hold the case's data. The deletion lists them (found by the case number in their
-  names); remove them yourself if they should go too.
+  both hold the case's data. The deletion lists them, found by a part of the case's
+  identifier in their names; remove them yourself if they should go too. Files written by
+  earlier versions carry the case number only, in a form that two numbers can share ("A/1"
+  and "A 1"): such a file is listed as the case's when no other case that is or was in this
+  workbench has a number of that form, and otherwise as one that may be of either.
 * A case database written by a newer version of the workbench is refused. One written by
   an older version is migrated in place the first time it is opened (take a copy first if
   you need the old file).
+* **What was begun under an account that is then disabled** is stopped, not undone: a job
+  ends at its next step, an answer at its next piece. A request that is with a model at
+  that moment is finished and recorded, so entries under the account's name can follow the
+  disabling by as long as one request takes.
 * While an import runs, the case database's write-ahead log (`case.db-wal`, beside the
   database) grows to `import_wal_mb` (default 256 MiB) and a little beyond before it is
   moved into the database; that much disk space is needed beside the case. Each move

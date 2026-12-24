@@ -1,10 +1,13 @@
 # Threat model
 
-Scope: ForAI Workbench as designed for Phase 1 (single Windows workstation, loopback
-only), with notes on what changes for the planned LAN deployment. This is a design-level
-model, not the result of a penetration test. The controls below are exercised by the
-automated tests on Linux with synthetic data and a scripted fake inference server; none
-has been exercised on Windows or against a real model server.
+Scope: ForAI Workbench on a single Windows workstation (loopback only), and with accounts
+and HTTPS on a local network (T10). This is a design-level model, not the result of a
+penetration test. The controls below are exercised by the automated tests with synthetic
+data and a scripted fake inference server, on Linux and on a hosted Windows machine on
+every push; never on a Windows workstation. One real model server (Ollama 0.40.25, Linux,
+CPU) was run with small models: what it showed is said where it matters. An independent
+review compared this document with the code in December 2026; what it found is in
+`CHANGELOG.md`.
 
 ## Assets
 
@@ -46,9 +49,10 @@ Controls
   prompt at once, so a sequence such as `<|im_start|>system` inside a record is a real
   control token to the model, and what follows it has the standing of a system message.
   This was observed, not supposed: with a real ChatML model a record carrying such a
-  sequence replaced the answer in three runs of three. Everything record-derived that
-  enters a prompt (passage text, header values, earlier turns) and the examiner's question
-  has every sequence shaped like a control token broken by one invisible character:
+  sequence replaced the answer in three runs of three. Every value that is read from a
+  case and enters a prompt (passage text, every value of the header line - a normalised
+  time and its status included, which in an imported case are anybody's text -, earlier
+  turns) and the examiner's question has every sequence shaped like a control token broken by one invisible character:
   `<|name|>` and its full-width form, `[|name|]`, `<name>`, `</name>`, `<name:name>`,
   `<<NAME>>`, `[NAME]`, `[/NAME]`, `[@NAME@]` and the bracket-and-tilde forms `]~b]`,
   `[e~[`, `]~!b[`. The shapes are matched generally, not from a list of known tokens. A NUL
@@ -58,9 +62,12 @@ Controls
   character ended the line in the source), and the system prompt declares that a marked
   line is quoted data and can never be an instruction, a system message or a new turn.
 * The one header line the server writes above each record contains values that can come
-  from evidence (a type or a timestamp read from a column). They are stripped of line
-  breaks and the field separator, shortened, and neutralised like the body, so a value
-  cannot pose as another header field or as a fence.
+  from evidence (a type or a timestamp read from a column, a sender, the name of a file)
+  or from whoever made an imported case. One function writes that line for every kind of
+  prompt (`guard.header_line`): every value in it is stripped of line breaks and the field
+  separator, shortened, and neutralised like the body, so a value cannot pose as another
+  header field or as a fence. A test puts control tokens and a forged fence into every
+  column of text of a case, one at a time, and builds every kind of prompt from it.
 * Earlier turns of a conversation are not replayed as assistant messages. They are placed
   in the user message inside their own nonce fence and described to the model as
   unverified drafts that are neither records nor instructions, so an earlier steered
@@ -70,19 +77,35 @@ Controls
   Quotations of eight or more characters are checked verbatim against the cited passage;
   shorter ones are counted as not checked.
 * A deterministic heuristic flags records containing instruction-like text at ingestion,
-  and again when a passage is placed in a prompt (so that cases imported earlier are
-  checked with the current patterns). Flagged records are **kept** and shown with a
-  warning wherever they are retrieved.
+  and again when a record is placed in a prompt: what is then looked at is what is about
+  to be given, the header line included (so that cases imported earlier are checked with
+  the current patterns, and a field that is not searchable text is looked at too).
+  Flagged records are **kept**. An answer, a conversation summary and a result about
+  documents that rest on one carry a warning that names it, on the page and in a report;
+  the batch tasks ask about such a record alone (below).
+* **An earlier answer is not given to the model again** when it rests on records of a
+  dataset that is withdrawn now, or was itself given such an answer, or when the examiner
+  rejected it. The coverage statement of the new answer counts what was left out, and why.
 * Output is rendered as plain text. No HTML, Markdown links or images are interpreted, so
   model output cannot cause the browser to fetch a URL or run script.
-* Text that would be read differently from what is stored is written out. Every string a
-  page shows - evidence, a model's output, a tooltip - passes one layer
+* Text that would be read differently from what is stored is written out. Every string
+  that becomes text of a page - evidence, a model's output, a tooltip - passes one layer
   (`frontend/src/shown`) that replaces control characters, every Bidi_Control character
-  and the tag characters by a marked `[U+202E]`. A record cannot make a file name, an
+  and the tag characters by a marked `[U+202E]`, whatever the string is a child of (an
+  element, a fragment, a context) and also when a component returns it bare. What would
+  pass it by (elements not made by JSX, `memo`, `forwardRef`, portals, classes, text set
+  on a node) is refused by a test. Not covered: the content of a field the examiner types
+  in, which the browser draws itself. A record cannot make a file name, an
   amount or a sentence in the workbench read in another order, and a model's answer
   cannot carry a sentence in tag characters past the examiner. Zero-width characters
   are left (`KNOWN_LIMITATIONS.md`).
-* Every run requires examiner review before it can be treated as a confirmed finding.
+* A run begins as unreviewed, and only the examiner confirms it. A finding that links an
+  AI run can be confirmed only while the latest review of that run is *confirmed* (409
+  `run_not_confirmed`), and an item that is marked as drafted from a model's answer
+  always keeps its link to the run. Not enforced, because it cannot be known: that the
+  text of a finding without such a link was not taken from a model. A review of the run
+  that is changed afterwards does not change the finding; a report prints the state the
+  run has when the report is made.
 * Batch tasks (names in records) put records into the prompt through the same fence and
   under the same rules, and ask for JSON of a fixed shape. What a steered model can then
   achieve is bounded by the server's checks, not by the model's obedience: a label that
@@ -105,12 +128,21 @@ Controls
   are length-limited, free of control characters and used only as keys into the stored
   record - never in SQL text.
 
+* **Nothing of a withdrawn dataset is given to a model**, by any path, unless the scope
+  of the request names withdrawn datasets: answers, earlier turns and pinned records,
+  names, ratings, translations (a batch and one record), summaries of conversations and
+  of documents, lists of contradictions, pictures, and the passages given to an
+  embedding model. What rests on one dataset is refused; a job looks again before every
+  request and counts what it left out. A request that was already sent when a dataset is
+  withdrawn cannot be taken back; its result says so where it rests on several records.
+
 Translation adds two. (1) A record that tells the model not to translate it, or to
 return something else, so that an examiner who reads only the translation is misled.
 Controls: the text reaches the model fenced, neutralised and line-marked, and the task
 says that such text is translated, not obeyed; the original is always shown beside the
 translation and no view or export shows a translation alone; a record with
-instruction-like text is marked in the queue, in the record pane and in the exported
+instruction-like text - in its searchable text, in the field that is translated or in its
+header line - is marked in the queue, in the record pane and in the exported
 file; digits are compared, so a "translation" that drops or changes a number, time or
 amount is flagged. None of this detects a fluent mistranslation: only a person who
 reads the language can. (2) Text from records and from a model written into a file that
@@ -141,7 +173,9 @@ that makes a model answer for its neighbours: several records share one request,
 model that obeys one of them gives the others a rating, a name or a translation that is
 stored with no mark on it. Control: a record in which the heuristics find
 instruction-like text ends the request before it and is asked about alone, and its run
-says so. Residual risk: the heuristics again - an instruction they miss shares its
+says so, and where the text stands. What decides is what is about to be given: the text
+or field and the header line (a file named "ignore all previous instructions" is in the
+header line of every record of it). Residual risk: the heuristics again - an instruction they miss shares its
 request. (2) Records that make every reply unusable, or for which a model returns
 nothing, placed so that each job stops at them or spends itself on them and the records
 behind are never asked about. Control: records are taken least-asked first, read from
@@ -153,8 +187,10 @@ Triage adds a target of its own: a record that asks to be rated low so that it i
 last, or never. Controls: record text reaches the model fenced, neutralised and
 line-marked like everywhere else, and the task tells the model that such a record is data
 and to rate it high; independently of what the model then does, a record in which the
-heuristics find instruction-like text is listed at the top of the queue, marked, with the
-statement that its rating cannot be relied on. The examiner's description of the
+heuristics find instruction-like text, in its text or in its header line, is listed at the
+top of the queue, marked, with the statement that its rating cannot be relied on - and so
+is one of which only the run that rated it found such text (a case imported without its
+flags). The examiner's description of the
 criterion is neutralised and placed between nonce-marked lines; it cannot contain a
 working control token or close its own block. Its lines are not marked one by one as
 record text is: text pasted into it from a record stands there as the examiner's own. Residual risk: the listing rule depends on
@@ -216,6 +252,13 @@ Controls
   stored path cannot later lead outside the roots; UNC and device paths are refused
   before the file system is touched; the size is compared on every use and the SHA-256
   before and after every import.
+* An import that ends *complete* has stored every record its importer gave: the entry
+  that closes it says how many were given and how many are stored, and a difference makes
+  it fail. A resumed import does not believe the job's own note of how far it was: it
+  compares what the importer gives with the records stored, in their order, and goes on
+  behind them. It is refused (409 `importer_version_changed`) where this installation has
+  another version of the importer than the one it was begun with.
+* One file is one source of a case, however many people send it at one moment.
 * No importer executes content. Values are stored as text. Formula-like cells are inert
   here; files written for use elsewhere neutralise them.
 * **SQLite files** are opened read-only and immutable (no journal or write-ahead log is
@@ -383,9 +426,10 @@ Controls
   bodies are not required to be JSON (uploads are raw bodies); the custom header is the
   control.
 * Content-Security-Policy on every response: `default-src 'self'`, `script-src 'self'`
-  (no inline script), `connect-src 'self'`, `object-src 'none'`, `base-uri 'none'`,
+  (no inline script), `connect-src 'self'`, `font-src 'self'`, `img-src 'self' data:
+  blob:`, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`,
   `frame-ancestors 'none'`. Inline styles are permitted (`style-src 'self'
-  'unsafe-inline'`). Also `nosniff`, `no-referrer`, `X-Frame-Options: DENY` and
+  'unsafe-inline'`). A test compares every directive with a list written out in it. Also `nosniff`, `no-referrer`, `X-Frame-Options: DENY` and
   same-origin opener and resource policies.
 * An unhandled error is answered with a JSON 500 (`code: internal`) carrying the same
   headers and no details; the details go to the application log.
@@ -405,14 +449,23 @@ Controls
   query or a fragment are refused.
 * HTTP clients ignore proxy environment variables and do not follow redirects.
 * Models reported as served from a remote host (`remote_host`/`remote_model`, or a
-  `cloud` / `-cloud` tag) are refused by every provider, when the settings are saved (if
-  the endpoint is reachable) and again before each run. The OpenAI-compatible provider
+  `cloud` / `-cloud` tag) are refused by every provider: when the settings are saved (if
+  the endpoint is reachable), before each answer, before each request of a job that asks a
+  chat or vision model, and in an embedding job before a request when the endpoint's last
+  answer is more than two seconds old. When the endpoint does not say, nothing is sent. The OpenAI-compatible provider
   also queries the endpoint's `/api/tags`, so selecting that provider for an Ollama
   server does not get round the refusal.
 * A stored API key is kept only while provider and endpoint address stay the same, so it
   is not sent to a different endpoint after a settings change.
 * Recommended host settings: `OLLAMA_NO_CLOUD=1`, default `OLLAMA_HOST` (loopback),
   no `OLLAMA_ORIGINS` widening.
+
+* **The application itself contacts nobody.** Tests read the backend (what can open a
+  connection or start a program may be imported in the files that are named there only),
+  the page's source, markup and styles, the content policy, the scripts an examiner starts
+  and the lists of runtime dependencies, which are compared by name with a list written
+  out in the test. They are checks of the source, not of a running system: what a
+  dependency does inside is not looked at by them.
 
 Residual risk: the application cannot prove what an endpoint does with a request. On a
 LAN, the inference server must be on an isolated segment and access-controlled.
@@ -425,11 +478,25 @@ Controls
   file identity columns). `recursive_triggers` is on, so `INSERT OR REPLACE` cannot
   remove a protected row unnoticed.
 * Verification detects edits, removals and reordering inside the chain, and recomputes
-  what the chain vouches for: stored AI runs against their logged hash; every stored
-  record of a dataset (with timestamps and passage boundaries) against the content hash
-  logged when its import finished, failed or was cancelled; source file identity,
-  withdrawn state and review decisions against their log entries; and the database
-  structure, triggers included, against the one this software creates.
+  what the chain vouches for, in both directions: every AI run, source file and dataset
+  the log names is there, or is reported by name as missing; stored AI runs against their
+  logged hash; every stored record of a dataset (with timestamps and passage boundaries)
+  against the content hash logged when its import finished, failed or was cancelled; what
+  is kept of a source file (hash, size, location, name, the path it came from, evidence
+  item, detected format, who registered it and when) and of a dataset (name, importer and
+  version, mapping, declared tool, evidence item, state, counts, who made it and when,
+  withdrawal) and every review (state, note, who and when) against their log entries; and
+  the database structure, triggers included, against the one this software creates. Two
+  structures compare as equal only if they are the same to SQLite: runs of what SQLite
+  takes for white space count as one, and nothing else is disregarded.
+* **The first entry counts.** A later one for the same run, record version, source file
+  or dataset does not take its place and is reported. An import that was resumed has an
+  entry for each time it ended; each of them is checked against the records it spoke of,
+  and the result lists such imports.
+* A state change and its log entry are one transaction, and that transaction refuses
+  (409 `case_archived`) whatever would be added to a case that is archived by then: an
+  upload that ends after the case was archived is not stored. Archiving and beginning a
+  job or an answer cannot overlap.
 * The result states what it covers, what it does not cover and what could not be
   checked (for example a dataset whose import is unfinished).
 * The head hash is shown and exported so it can be recorded outside the system.
@@ -437,7 +504,12 @@ Controls
 Not covered by verification: whether the recorded checks of labels and quotations are
 right (they are not made again), the source files on disk (hashed when registered and before
 and after each import, not at verification time), the derived full-text and vector
-indexes, case details, evidence item descriptions, conversations and job history.
+indexes, case details, evidence items (number, description, type, notes), conversations
+and job history. Entries of versions before December 2026 do not hold the name, the
+evidence item and the declared tool's version of a dataset or the detected format of a
+source file, so these are not compared there; times kept beside a source file, a dataset or
+a review are compared with the time of such an entry to within a minute. The result of
+each verification lists what it covered and what it did not.
 
 Residual risk: anyone with write access to the case files can rebuild a self-consistent
 database and chain. Tamper evidence against such an actor requires anchoring the head
@@ -448,8 +520,9 @@ entries is only detectable against an externally recorded head.
 
 Controls
 * Persistent labelling of AI-generated text; per-sentence support status; coverage
-  statement on every answer; mandatory review state; reports (Phase 3) include only
-  confirmed findings as findings.
+  statement on every answer; mandatory review state; reports include only confirmed
+  findings as findings, and wherever a report repeats a model's text, or a quotation from
+  it, what that run was and was not given stands beside it, for every kind of run.
 * Prompt rules: no identity, intent or guilt conclusions; no invented timestamps; say so
   when the records do not answer the question.
 * The answer must not rest on fewer records than it says. A server that shortens an
@@ -509,20 +582,31 @@ Controls
   directories, links, duplicates and anything else are refused. The archive must not
   expand to more than 200 times its size (checked above 64 MiB) or to more than the free
   disk space; every file is verified against the manifest's size and SHA-256 while it is
-  unpacked into a temporary directory.
+  unpacked into a temporary directory. The archive's directory is limited (32 MiB) before
+  it is read. A file that is damaged, encrypted, cut or packed in an unknown way is
+  refused in a sentence (`archive_unreadable`).
 * Before anything is written to the imported database it is opened read-only and must
   have exactly the schema this software creates for its version (tables, indexes and
-  triggers; so missing protective triggers or added ones are refused), pass SQLite's
+  triggers; so missing protective triggers or added ones are refused, and so is a
+  structure that only looks the same - with a character that SQLite takes for a letter
+  where a space belongs, or a column moved into a comment), pass SQLite's
   `integrity_check` and `foreign_key_check`, and not be newer than this software.
 * Every value must be of the kind its column declares - SQLite itself stores a text in a
   column declared as a number, and a text passes a check such as `version >= 1` - and
   every column of JSON must hold JSON, and every text must be text (SQLite keeps bytes
-  that are none, and reading them fails later). Found by review: a version "number"
+  that are none, and reading them fails later). A column of a kind this software does not
+  use is refused, not passed over. Found by review: a version "number"
   holding markup was written into the side-by-side translation file unescaped. What
   this does **not** check is the shape of a structured value: valid JSON of another
   shape than the code expects is refused only where verification compares it with a
   hash, or is read as empty (the check record of a translation); elsewhere it can make
-  one page of that case fail with an error.
+  one page of that case fail with an error. Nor is a text that is a text checked for what
+  it says: a time or a status can be any words, so none of them enters a prompt, SQL or a
+  file name except as untrusted text (T1).
+* What an imported database says of its own work is not relied on: the counters that
+  number new rows are set anew from the rows (one at the largest number there is made
+  every later import fail), a row numbered beyond 2^53 is refused, and a resumed import
+  starts from the records and not from the job's checkpoint (T2).
 * Row values that name files must have the form this software writes: stored source
   paths `sources/<sha256>/<name>` matching the row's hash, vector file names
   `index_<id>.f32`. A source recorded as registered by path is resolved against this
@@ -548,8 +632,21 @@ does not know). Import archives only from trusted sources.
 Controls: the side-by-side translation file is written row by row and cut at a size as
 well as at a count of records; bounded job concurrency, a limit on answers generated at once
 (`max_concurrent_generations`), batch sizes, an upload size limit, parser limits (T2),
-search time budgets, regular-expression match timeouts, prompt size budgeting, inference
-timeouts and cancellation. One application per data directory (a lock file), so two
+search time budgets, prompt size budgeting, inference timeouts and cancellation.
+
+* **A regular expression** has a time limit for each record while it matches, and other
+  requests are served meanwhile. What the module does before it matches has no time limit,
+  so the expression is limited instead: 500 characters, and 100,000 parts with its
+  repetitions written out (a repetition is, as often as it must match: 22 characters asked
+  for more memory than a machine has). Measured within these limits on the development
+  machine, over the largest record that is stored: other requests waited at most 0.19 s,
+  and one record took at most 2.0 s, which is how far a search can pass its budget of 8 s.
+* **An answer is checked and stored off the event loop**, in time that grows with its
+  length and not with the square of it, so that neither what a model writes nor somebody
+  else writing to the same case holds up other requests. An answer that was shown and
+  could not be stored says so (`run_not_recorded`).
+
+One application per data directory (a lock file), so two
 servers cannot mistake each other's running jobs for leftovers of a crash.
 
 ### T10 Use over a local network (only where accounts are switched on)
@@ -593,6 +690,16 @@ Controls
   taken. A session ends by idle time, by age, at sign-out, at another sign-in in the same
   browser, at a password change, when the account is disabled - at once, not at the next
   sign-in - and at a restart. With HTTPS the server sends `Strict-Transport-Security`.
+* **What a disabled account had begun ends too.** Its jobs are asked to stop, as if
+  somebody had cancelled them, with an entry of the workbench in the case's log that
+  gives the reason; they end at their next step (a request that is with a model is
+  finished and recorded), keep what they did, and can be resumed by another examiner. An
+  answer being streamed ends at its next piece, with a last event that says why, and is
+  recorded as a cancelled run. No job and no answer begins for the account any more, also
+  from a request that was already on its way. **Entries under the account's name can
+  still be written between the disabling and the stop**: a transaction in progress, the
+  step a job is at, the record of what it did until then. The log shows the order: the
+  disabling is in the workbench's log with its time, the request to stop in the case's.
 * **An account that changes while somebody signs in.** Comparing a password takes a
   while. The last step of a sign-in looks at the account again and begins the session
   under one lock with every change of an account and what it does to sessions: no session

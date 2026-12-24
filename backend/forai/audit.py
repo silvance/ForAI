@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from forai import __version__
+from forai.errors import Conflict
 from forai.util import canonical_json, sha256_hex, utc_now
 
 
@@ -50,6 +51,26 @@ def _entry_hash(row: dict[str, Any]) -> str:
     )
 
 
+# What may be written to the log of a case that is archived: that it was opened, exported
+# or reopened, and the end of a job. Everything else is a change of the case, and is refused
+# here, in the transaction that would make it: a request can have begun before the case
+# was archived (a long upload), and only this transaction knows what the case is now.
+_WHEN_ARCHIVED = frozenset((
+    "case.archived", "case.reopened", "case.accessed", "case.exported", "case.imported",
+    "audit.exported", "report.exported", "translation.exported",
+    "job.recovered", "job.cancel_requested", "job.finished"))
+
+
+def _archived(conn: sqlite3.Connection) -> bool:
+    try:
+        row = conn.execute("SELECT status FROM case_info WHERE id = 1").fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):       # the registry's log
+            return False
+        raise
+    return row is not None and row[0] == "archived"
+
+
 def append(
     conn: sqlite3.Connection,
     scope_id: str,
@@ -63,6 +84,9 @@ def append(
     """Append an entry. Must be called inside a write transaction (see ``db.tx``)."""
     if not conn.in_transaction:
         raise RuntimeError("audit.append must run inside a write transaction")
+    if action not in _WHEN_ARCHIVED and _archived(conn):
+        raise Conflict("this case is archived and read-only; reopen it to make changes",
+                       code="case_archived")
     last = conn.execute("SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1").fetchone()
     row = {
         "seq": (last["seq"] + 1) if last else 1,
@@ -112,7 +136,14 @@ def verify(conn: sqlite3.Connection, scope_id: str, *, check_ai_runs: bool = Fal
         if check_ai_runs and entry["action"] == "ai.run.recorded":
             try:
                 payload = json.loads(entry["payload_json"])
-                run_hashes[payload["run_uuid"]] = payload["record_sha256"]
+                run_uuid, digest = str(payload["run_uuid"]), payload["record_sha256"]
+                if run_uuid in run_hashes:
+                    # The application records a run once. The first entry stands: a later one
+                    # would vouch for whatever the run was changed into.
+                    problems.append({"seq": entry["seq"], "run_uuid": run_uuid,
+                                     "problem": "the audit log holds a second entry for the same AI run"})
+                else:
+                    run_hashes[run_uuid] = digest
             except (ValueError, KeyError, TypeError):
                 problems.append({"seq": entry["seq"], "problem": "unreadable ai.run payload"})
         expected_prev = entry["entry_hash"]

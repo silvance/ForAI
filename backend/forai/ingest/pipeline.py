@@ -7,10 +7,11 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -262,29 +263,46 @@ def _check_evidence(conn: sqlite3.Connection, evidence_item_id: int | None) -> N
         raise Invalid("evidence item not found")
 
 
-def _register(conn: sqlite3.Connection, case: CaseRef, actor: Actor, *, filename: str,
+def _registered(conn: sqlite3.Connection, sha256: str) -> int | None:
+    row = conn.execute("SELECT id FROM source_files WHERE sha256 = ? ORDER BY id LIMIT 1",
+                       (sha256,)).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def _register(conn: sqlite3.Connection, case: CaseRef, actor: Actor, *, path: Path, filename: str,
               original_path: str | None, stored_path: str | None, size: int, sha256: str,
-              evidence_item_id: int | None, how: str) -> dict[str, Any]:
-    path = (case.directory / stored_path) if stored_path else Path(original_path or "")
+              evidence_item_id: int | None, how: str,
+              store: Callable[[], None] = lambda: None) -> dict[str, Any]:
+    """Register the file at ``path``, once: whether the case has it already is looked up in
+    the transaction that would add it, so that two people sending it at one moment end up
+    with one source. ``store`` puts the copy in its place, in the same transaction: a file
+    refused there (the case was archived meanwhile) leaves none behind."""
     with open(path, "rb") as fh:
         head = fh.read(256 * 1024)
     detected = registry.detect(path, head)
     fmt = detected[0][1].format if detected else ""
     encoding = detected[0][1].encoding if detected else ""
     with tx(conn):
+        existing = _registered(conn, sha256)
+        if existing is not None:
+            return describe_source(conn, existing, already=True)
+        now = utc_now()
         cur = conn.execute(
             "INSERT INTO source_files (evidence_item_id, original_filename, original_path,"
             " stored_path, size_bytes, sha256, detected_format, detected_encoding, registered_at,"
             " registered_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (evidence_item_id, filename, original_path, stored_path, size, sha256, fmt, encoding,
-             utc_now(), actor.id),
+             now, actor.id),
         )
         source_id = int(cur.lastrowid)
         audit.append(conn, case.case_uuid, actor, "source.registered", object_type="source_file",
                      object_id=source_id,
                      payload={"filename": filename, "original_path": original_path,
                               "stored_path": stored_path, "size": size, "sha256": sha256,
-                              "method": how, "evidence_item_id": evidence_item_id})
+                              "method": how, "evidence_item_id": evidence_item_id,
+                              "detected_format": fmt, "detected_encoding": encoding,
+                              "registered_at": now})
+        store()
     return describe_source(conn, source_id)
 
 
@@ -297,6 +315,23 @@ def describe_source(conn: sqlite3.Connection, source_id: int, already: bool = Fa
     return row
 
 
+def list_sources(conn: sqlite3.Connection, limit: int, before_id: int | None) -> dict[str, Any]:
+    """A page of the source files as ``describe_source`` gives them, in two queries."""
+    rows = conn.execute("SELECT * FROM source_files WHERE id < ? ORDER BY id DESC LIMIT ?",
+                        (2**63 - 1 if before_id is None else before_id, limit + 1)).fetchall()
+    more = len(rows) > limit
+    found = {row["id"]: {**dict(row), "already_registered": False, "datasets": []} for row in rows[:limit]}
+    if found:
+        for row in conn.execute("SELECT source_file_id, id, name, status, withdrawn, record_count FROM"
+                                " datasets WHERE source_file_id BETWEEN ? AND ? ORDER BY id",
+                                (min(found), max(found))):
+            dataset = dict(row)
+            found[dataset.pop("source_file_id")]["datasets"].append(dataset)
+    return {"sources": list(found.values()),
+            "total": conn.execute("SELECT COUNT(*) FROM source_files").fetchone()[0],
+            "next_before_id": min(found) if more else None}
+
+
 def new_incoming_path(case: CaseRef) -> Path:
     sources = case.directory / "sources"
     sources.mkdir(exist_ok=True)
@@ -307,31 +342,38 @@ def finalize_upload(conn: sqlite3.Connection, case: CaseRef, actor: Actor, incom
                     sha256: str, size: int, filename: str, evidence_item_id: int | None,
                     original_path: str | None = None) -> dict[str, Any]:
     """Move a fully received file into the case under its SHA-256 and register it."""
+    waiting = incoming.with_name(incoming.name + ".d")
     try:
         _check_evidence(conn, evidence_item_id)
         if size == 0:
             raise Invalid("the uploaded file is empty")
-        existing = conn.execute("SELECT id FROM source_files WHERE sha256 = ? ORDER BY id LIMIT 1",
-                                (sha256,)).fetchone()
-        if existing:
-            return describe_source(conn, existing["id"], already=True)
+        existing = _registered(conn, sha256)
+        if existing is not None:
+            return describe_source(conn, existing, already=True)
         name = safe_filename(filename)
-        target_dir = case.directory / "sources" / sha256
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / name
-        if target.exists():
-            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
-        os.replace(incoming, target)
-        os.chmod(target, stat.S_IREAD)
+        # Under its name (the formats are recognised by it) in a folder of its own until
+        # the case has it.
+        waiting.mkdir()
+        os.replace(incoming, waiting / name)
+
+        def store() -> None:
+            target = case.directory / "sources" / sha256 / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():          # left by a registration that a crash cut off
+                os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            os.replace(waiting / name, target)
+            os.chmod(target, stat.S_IREAD)
+
+        # The name as it was given is recorded (without any directory part, and without
+        # characters that cannot be stored or shown); only the copy on disk gets the safe name.
+        given = replace_surrogates(re.split(r"[\\/]", filename or "")[-1]).replace("\x00", "")[:1000]
+        return _register(conn, case, actor, path=waiting / name, filename=given or name,
+                         original_path=original_path, stored_path=f"sources/{sha256}/{name}", size=size,
+                         sha256=sha256, evidence_item_id=evidence_item_id,
+                         how="copied from path" if original_path else "upload", store=store)
     finally:
         incoming.unlink(missing_ok=True)
-    # The name as it was given is recorded (without any directory part, and without
-    # characters that cannot be stored or shown); only the copy on disk gets the safe name.
-    given = replace_surrogates(re.split(r"[\\/]", filename or "")[-1]).replace("\x00", "")[:1000]
-    return _register(conn, case, actor, filename=given or name, original_path=original_path,
-                     stored_path=f"sources/{sha256}/{name}", size=size, sha256=sha256,
-                     evidence_item_id=evidence_item_id,
-                     how="copied from path" if original_path else "upload")
+        shutil.rmtree(waiting, ignore_errors=True)
 
 
 def register_upload(conn: sqlite3.Connection, case: CaseRef, actor: Actor, blocks: Iterable[bytes],
@@ -365,10 +407,9 @@ def register_path(conn: sqlite3.Connection, case: CaseRef, actor: Actor, path_te
     _check_evidence(conn, evidence_item_id)
     path = resolve_import_path(path_text, import_roots)
     sha = file_sha256(path)
-    existing = conn.execute("SELECT id FROM source_files WHERE sha256 = ? ORDER BY id LIMIT 1",
-                            (sha,)).fetchone()
-    if existing:
-        return describe_source(conn, existing["id"], already=True)
+    existing = _registered(conn, sha)
+    if existing is not None:
+        return describe_source(conn, existing, already=True)
     size = path.stat().st_size
     if size == 0:
         raise Invalid("the file is empty")
@@ -380,7 +421,7 @@ def register_path(conn: sqlite3.Connection, case: CaseRef, actor: Actor, path_te
             return register_upload(conn, case, actor, blocks(), filename=path.name,
                                    evidence_item_id=evidence_item_id, max_bytes=size + 1,
                                    original_path=str(path))
-    return _register(conn, case, actor, filename=path.name, original_path=str(path),
+    return _register(conn, case, actor, path=path, filename=path.name, original_path=str(path),
                      stored_path=None, size=size, sha256=sha,
                      evidence_item_id=evidence_item_id, how="path")
 
@@ -482,21 +523,26 @@ def create_dataset(conn: sqlite3.Connection, case: CaseRef, actor: Actor, source
                        "confirm to ingest it again", code="duplicate_source")
     config = {"importer_options": effective, "mapping": mapping.model_dump(),
               "chunking": {"chars": CHUNK_CHARS, "overlap": CHUNK_OVERLAP}}
+    name = name.strip() or row["original_filename"]
+    source_tool, source_tool_version = source_tool.strip(), source_tool_version.strip()
     with tx(conn):
+        now = utc_now()
         cur = conn.execute(
             "INSERT INTO datasets (source_file_id, evidence_item_id, name, importer,"
             " importer_version, source_tool, source_tool_version, mapping_json, status,"
             " created_at, created_by) VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)",
-            (source_id, evidence_item_id, name.strip() or row["original_filename"], importer.name,
-             importer.version, source_tool.strip(), source_tool_version.strip(),
-             json.dumps(config, ensure_ascii=False, sort_keys=True), utc_now(), actor.id),
+            (source_id, evidence_item_id, name, importer.name, importer.version, source_tool,
+             source_tool_version, json.dumps(config, ensure_ascii=False, sort_keys=True), now, actor.id),
         )
         dataset_id = int(cur.lastrowid)
         audit.append(conn, case.case_uuid, actor, "dataset.created", object_type="dataset",
                      object_id=dataset_id,
                      payload={"source_file_id": source_id, "source_sha256": row["sha256"],
+                              "name": name, "evidence_item_id": evidence_item_id,
                               "importer": importer.name, "importer_version": importer.version,
-                              "source_tool_declared": source_tool, "config": config,
+                              "source_tool_declared": source_tool,
+                              "source_tool_version_declared": source_tool_version, "config": config,
+                              "created_at": now,
                               "duplicate_source_confirmed": bool(active)})
     return dataset_id
 
@@ -556,8 +602,57 @@ def _insert_batch(conn: sqlite3.Connection, dataset: sqlite3.Row, batch: list[tu
                      " utc, status, tz, precision) VALUES (?,?,?,?,?,?,?,?)", ts_rows)
 
 
+def importer_of(dataset: sqlite3.Row) -> Importer:
+    """The importer a dataset was begun with, in the version it was begun with. The records
+    of one dataset are the work of one version: another one may give others for the same
+    file, and an import that goes on with it would leave some out or store some twice
+    without anybody seeing it."""
+    begun = f"{dataset['importer']} {dataset['importer_version']}"
+    what_to_do = "withdraw the dataset and import the file again"
+    try:
+        importer = registry.get(dataset["importer"])
+    except KeyError as exc:
+        raise Conflict(f"this import was begun with the importer {begun}, which this installation does "
+                       f"not have; {what_to_do}", code="importer_version_changed") from exc
+    if importer.version != dataset["importer_version"]:
+        raise Conflict(f"this import was begun with the importer {begun}; this installation has version "
+                       f"{importer.version}, which may read the file differently: {what_to_do}",
+                       code="importer_version_changed")
+    return importer
+
+
+def before_resume(conn: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any]:
+    """Looked at before an interrupted import goes on (``JobManager.resume``)."""
+    dataset = conn.execute("SELECT * FROM datasets WHERE id = ?",
+                           (int(params.get("dataset_id") or 0),)).fetchone()
+    if dataset is None:
+        raise NotFound("dataset not found")
+    importer = importer_of(dataset)
+    return {"dataset_id": dataset["id"], "importer": importer.name, "importer_version": importer.version}
+
+
+def _stored_records(conn: sqlite3.Connection, dataset_id: int) -> Iterator[tuple[int, str]]:
+    """(place in the source, SHA-256) of the records a dataset holds, in the order of the
+    source. Read in pages: nothing is held open while records are written."""
+    last = -1
+    while rows := conn.execute("SELECT source_seq, record_sha256 FROM artifacts WHERE dataset_id = ?"
+                               " AND source_seq > ? ORDER BY source_seq LIMIT ?",
+                               (dataset_id, last, BATCH_SIZE)).fetchall():
+        yield from ((row[0], row[1]) for row in rows)
+        last = rows[-1][0]
+
+
+_NOT_THE_SAME = ("the records this dataset holds are not the first ones the importer gives for this file, "
+                 "so the import cannot go on from them; withdraw the dataset and import the file again")
+
+
 def run_ingest(ctx: JobContext) -> None:
-    """Job handler: stream a source file into artifacts, committing a checkpoint per batch."""
+    """Job handler: stream a source file into artifacts, committing a checkpoint per batch.
+
+    A resumed import goes on behind the records the dataset holds. What the job's row says
+    was read is not believed: each record the importer gives is compared with the one
+    stored in its place until those are used up. An import that ends "complete" has stored
+    every record its importer gave."""
     from forai.jobs import JobCancelled, JobInterrupted
 
     dataset_id = int(ctx.params["dataset_id"])
@@ -568,28 +663,38 @@ def run_ingest(ctx: JobContext) -> None:
         source = _source_row(conn, dataset["source_file_id"])
         config = json.loads(dataset["mapping_json"])
         mapping = Mapping.model_validate(config["mapping"])
-        importer = registry.get(dataset["importer"])
+        importer = importer_of(dataset)
         path = source_path(ctx.case, source)
-        counters = {"records": dataset["record_count"], "warnings": dataset["warning_count"],
-                    "duplicates": dataset["duplicate_count"]}
-        next_seq = int(ctx.checkpoint.get("next_seq", 0))
+        # Counted from the records, not taken from the dataset's own columns.
+        counters = dict(conn.execute(
+            "SELECT COUNT(*) AS records, COUNT(parse_warnings) AS warnings, COUNT(duplicate_of) AS duplicates"
+            " FROM artifacts WHERE dataset_id = ?", (dataset_id,)).fetchone())
+        held = counters["records"]
+        given = 0                # records the importer has given in this run, the stored ones included
 
         def finish(status: str, action: str, extra: dict[str, Any]) -> None:
             if status != "interrupted":
                 # A hash of everything this dataset now holds, read back from the database,
                 # goes into the audit chain; verification recomputes it (forai/integrity.py).
                 # Skipped when shutting down: the next run of the job records it.
-                content, stored, _ = dataset_digest(conn, dataset_id)
-                extra = {**extra, "content_sha256": content, "records_stored": stored}
+                content, counted, _ = dataset_digest(conn, dataset_id)
+                extra = {**extra, "content_sha256": content, "records_stored": counted["records"]}
+            # An import that was resumed has an entry for each time it stopped. This says that
+            # the entry is one of those, and which records an earlier one spoke of.
+            extra = {**extra, "job_id": ctx.job_id, "resumed": ctx.resumed, "records_before": held,
+                     "records_given": given, "importer": importer.name,
+                     "importer_version": importer.version}
+            if ctx.stop_reason:
+                extra["reason"] = ctx.stop_reason
+            now = utc_now() if status == "complete" else None
             with tx(conn):
                 conn.execute(
                     "UPDATE datasets SET status = ?, record_count = ?, warning_count = ?,"
                     " duplicate_count = ?, completed_at = ? WHERE id = ?",
                     (status, counters["records"], counters["warnings"], counters["duplicates"],
-                     utc_now() if status == "complete" else None, dataset_id))
+                     now, dataset_id))
                 audit.append(conn, ctx.case.case_uuid, ctx.actor, action, object_type="dataset",
-                             object_id=dataset_id, payload={**counters, **extra})
-
+                             object_id=dataset_id, payload={**counters, **extra, "completed_at": now})
 
         try:
             with tx(conn):
@@ -600,7 +705,7 @@ def run_ingest(ctx: JobContext) -> None:
             if file_sha256(path) != source["sha256"]:
                 raise ImportError_("source file hash no longer matches the registered SHA-256")
             ctx.set_progress(0, source["size_bytes"],
-                             "ingesting" if not next_seq else f"resuming after record {next_seq}")
+                             "ingesting" if not held else f"resuming after record {held}")
 
             def flush(batch: list[tuple[int, dict[str, Any]]]) -> None:
                 # Counted on a copy: a batch that fails and rolls back must not be counted.
@@ -616,7 +721,8 @@ def run_ingest(ctx: JobContext) -> None:
                 counters.update(updated)
 
             batch: list[tuple[int, dict[str, Any]]] = []
-            held = 0
+            size = 0
+
             def progress(position: int) -> None:
                 # Also where a cancellation reaches an importer that is at work without
                 # giving records (a long part with no text, a reader it waits for): the
@@ -626,6 +732,8 @@ def run_ingest(ctx: JobContext) -> None:
 
             records = importer.iter_records(path, config["importer_options"], progress)
             numbered = enumerate(records)
+            stored_before = _stored_records(conn, dataset_id) if held else iter(())
+            in_place = next(stored_before, None)
             try:
                 while True:
                     try:
@@ -645,13 +753,17 @@ def run_ingest(ctx: JobContext) -> None:
                         if isinstance(exc, (ImportError_, JobCancelled, JobInterrupted)):
                             raise
                         raise _unforeseen(exc) from exc
-                    if seq < next_seq:
-                        continue  # committed before the interruption
+                    given = seq + 1
+                    if in_place is not None:       # stored before the interruption
+                        if in_place != (seq, sha256_hex(dumps_preserving(record.original))):
+                            raise ImportError_(_NOT_THE_SAME)
+                        in_place = next(stored_before, None) if given < held else None
+                        continue
                     batch.append((seq, normalise(storable(record), mapping)))
-                    held += len(batch[-1][1]["original_json"]) + len(batch[-1][1]["search_text"])
-                    if len(batch) >= BATCH_SIZE or held >= BATCH_CHARS:
+                    size += len(batch[-1][1]["original_json"]) + len(batch[-1][1]["search_text"])
+                    if len(batch) >= BATCH_SIZE or size >= BATCH_CHARS:
                         flush(batch)
-                        batch, held = [], 0
+                        batch, size = [], 0
             finally:
                 # An importer that was left in the middle ends what it started (a file it
                 # holds open, a process it reads from) now, not when memory is tidied.
@@ -660,6 +772,11 @@ def run_ingest(ctx: JobContext) -> None:
                     close()
             if batch:
                 flush(batch)
+            stored = conn.execute("SELECT COUNT(*) FROM artifacts WHERE dataset_id = ?",
+                                  (dataset_id,)).fetchone()[0]
+            if stored != given:
+                raise ImportError_(f"the importer gave {given} record(s) and the dataset holds {stored}; "
+                                   "the import is not complete")
             ctx.set_progress(source["size_bytes"], source["size_bytes"], "verifying source file hash")
             if file_sha256(path) != source["sha256"]:
                 raise ImportError_("the source file changed while it was being read; the records "

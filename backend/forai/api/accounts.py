@@ -22,6 +22,7 @@ from forai.cases import REGISTRY_SCOPE
 from forai.config import is_loopback
 from forai.db import tx
 from forai.errors import AppError, Invalid, NotFound
+from forai.jobs import ACCOUNT_DISABLED, JobContext
 from forai.security import SESSION_SCOPE, cookie_name
 
 router = APIRouter(prefix="/api")
@@ -234,12 +235,17 @@ def create_account(body: accounts.NewAccount, state: AppState = Depends(_on),
 def change_account(account_id: int, body: accounts.AccountChange, state: AppState = Depends(_on),
                    actor: Actor = Depends(get_actor)) -> dict[str, Any]:
     assert state.sessions is not None
+    stopped: list[JobContext] = []
     with state.account_lock, state.store.registry() as reg:
         account = accounts.change(reg, account_id, body, actor)
         if account["disabled"]:
             state.sessions.end_account(account_id)
+            # Before the lock is given up: nothing of the account begins after this.
+            stopped = state.stop_work_of(account["examiner_id"], ACCOUNT_DISABLED)
         else:
+            state.jobs.allow(account["examiner_id"])
             state.sessions.update_account(account)
+    state.jobs.log_stopped(stopped)     # not under the lock: a case's database can make it wait
     return account
 
 

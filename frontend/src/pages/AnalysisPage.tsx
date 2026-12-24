@@ -36,6 +36,13 @@ interface LiveRun {
   stopping: boolean;
 }
 
+/** An answer that was shown and could not be stored: it stays here until it is put away. */
+interface UnrecordedAnswer {
+  question: string;
+  text: string;
+  error: string;
+}
+
 /** A source as shown in the right pane, from either a stored run or the live stream. */
 interface SourceView {
   label: string;
@@ -187,7 +194,10 @@ function RunCard({
           </span>
         )}
         {run.status === "cancelled" && run.response_text ? (
-          <Note kind="warn">This answer is incomplete: generation was stopped by the examiner.</Note>
+          <Note kind="warn">
+            This answer is incomplete: generation was stopped{" "}
+            {warnings.some((warning) => warning.startsWith("The workbench ended this answer")) ? "by the workbench." : "by the examiner."}
+          </Note>
         ) : null}
         {run.validation?.method ? <div className="faint">{run.validation.method}</div> : null}
         <div className="provenance">
@@ -233,6 +243,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
   const [topK, setTopK] = useState("");
   const [live, setLive] = useState<LiveRun | null>(null);
   const [sendError, setSendError] = useState<unknown>(null);
+  const [unrecorded, setUnrecorded] = useState<UnrecordedAnswer | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<number | "live" | null>(null);
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
   const [streamWarnings, setStreamWarnings] = useState<Record<number, string[]>>({});
@@ -301,6 +312,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
     finalRef.current = false;
     let conversation = conversationId;
     let finalRunId: number | null = null;
+    setUnrecorded(null);
     setLive({ question: text, run: null, text: "", thinking: "", error: null, stopping: false });
     setSelectedRunId("live");
     setSelectedLabel(null);
@@ -322,7 +334,9 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
             finalRef.current = true;
             finalRunId = event.run_id;
             conversation = event.conversation_id;
-            setStreamWarnings((current) => ({ ...current, [event.run_id]: event.warnings ?? [] }));
+            const id = event.run_id;
+            if (id === null) setUnrecorded({ question: text, text: event.response_text, error: event.error });
+            else setStreamWarnings((current) => ({ ...current, [id]: event.warnings ?? [] }));
           },
         },
         controller.signal,
@@ -574,6 +588,21 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
                 <div className="faint">
                   Streaming, not yet validated. References are checked when the answer is complete.
                 </div>
+              </div>
+            </article>
+          ) : null}
+          {unrecorded ? (
+            <article className="run" aria-label="Answer that was not recorded">
+              <div className="run-q">
+                <Icon name="user" title="Examiner question" />
+                <div>{unrecorded.question}</div>
+              </div>
+              <div className="run-body">
+                <Note kind="error">{unrecorded.error}</Note>
+                <div className="answer">{unrecorded.text}</div>
+                <button className="btn small" onClick={() => setUnrecorded(null)}>
+                  Put away
+                </button>
               </div>
             </article>
           ) : null}

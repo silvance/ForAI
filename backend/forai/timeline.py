@@ -92,19 +92,40 @@ def _shift(text: str, delta: timedelta) -> str:
         return "0001-01-01T00:00:00.000000Z" if delta < timedelta(0) else "9999-12-31T23:59:59.999999Z"
 
 
-def _base(query: TimelineQuery) -> tuple[str, list[Any]]:
-    """Scope and field filters, without the period."""
-    cond, params = where(query.scope, ignore_dates=True)
-    parts = [cond]
+def _values(query: TimelineQuery, t: str, *, placed: bool, possible: bool = False) -> tuple[str, list[Any]]:
+    """Which timestamp values are asked for, in the table named ``t``: those with a position
+    under every filter of the request, or those without one."""
+    parts, params = [f"{t}.utc IS NOT NULL" if placed else f"{t}.utc IS NULL"], []
     if query.primary_only:
-        parts.append("t.role = 'primary'")
+        parts.append(f"{t}.role = 'primary'")
     if query.source_fields:
-        parts.append(f"t.source_field IN ({','.join('?' * len(query.source_fields))})")
+        parts.append(f"{t}.source_field IN ({','.join('?' * len(query.source_fields))})")
         params.extend(query.source_fields)
+    if placed:
+        period, period_params = _period(query, t, possible=possible)
+        parts.append(period)
+        params.extend(period_params)
+        if query.statuses:
+            parts.append(f"{t}.status IN ({','.join('?' * len(query.statuses))})")
+            params.extend(query.statuses)
     return " AND ".join(parts), params
 
 
-def _period(query: TimelineQuery, *, possible: bool) -> tuple[str, list[Any]]:
+def _values_where(query: TimelineQuery, *, placed: bool, possible: bool = False) -> tuple[str, list[Any]]:
+    """The values asked for (``t``) of the records in scope (``a``). The scope's dates are
+    applied to the values, so an earlier copy of a record stands for it only if it has such
+    a value itself."""
+    def copies(d: str) -> tuple[str, list[Any]]:
+        values, params = _values(query, "dt", placed=placed, possible=possible)
+        return (f"EXISTS (SELECT 1 FROM artifact_timestamps dt WHERE dt.artifact_id = {d}.id"
+                f" AND {values})"), params
+
+    cond, params = where(query.scope, ignore_dates=True, copies=copies)
+    values, value_params = _values(query, "t", placed=placed, possible=possible)
+    return f"{cond} AND {values}", [*params, *value_params]
+
+
+def _period(query: TimelineQuery, t: str, *, possible: bool) -> tuple[str, list[Any]]:
     """Condition on the placed time. With ``possible`` the bounds are widened per event by
     what its uncertainty allows."""
     start, end = query.scope.date_from, query.scope.date_to
@@ -112,33 +133,26 @@ def _period(query: TimelineQuery, *, possible: bool) -> tuple[str, list[Any]]:
     if start:
         if possible:
             parts.append(
-                "t.utc >= CASE WHEN t.status = 'unknown_tz' AND t.precision = 'date' THEN ?"
-                " WHEN t.status = 'unknown_tz' THEN ? WHEN t.precision = 'date' THEN ? ELSE ? END")
+                f"{t}.utc >= CASE WHEN {t}.status = 'unknown_tz' AND {t}.precision = 'date' THEN ?"
+                f" WHEN {t}.status = 'unknown_tz' THEN ? WHEN {t}.precision = 'date' THEN ? ELSE ? END")
             params += [_shift(start, -_TZ_LATER - _DAY + _TICK), _shift(start, -_TZ_LATER),
                        _shift(start, -_DAY + _TICK), start]
         else:
-            parts.append("t.utc >= ?")
+            parts.append(f"{t}.utc >= ?")
             params.append(start)
     if end:
         if possible:
-            parts.append("t.utc <= CASE WHEN t.status = 'unknown_tz' THEN ? ELSE ? END")
+            parts.append(f"{t}.utc <= CASE WHEN {t}.status = 'unknown_tz' THEN ? ELSE ? END")
             params += [_shift(end, _TZ_EARLIER), end]
         else:
-            parts.append("t.utc <= ?")
+            parts.append(f"{t}.utc <= ?")
             params.append(end)
     return (" AND ".join(parts) if parts else "1=1"), params
 
 
 def _events_where(query: TimelineQuery, *, possible: bool | None = None) -> tuple[str, list[Any]]:
-    base, params = _base(query)
-    period, period_params = _period(
-        query, possible=query.include_possible if possible is None else possible)
-    parts = ["t.utc IS NOT NULL", base, period]
-    params = [*params, *period_params]
-    if query.statuses:
-        parts.append(f"t.status IN ({','.join('?' * len(query.statuses))})")
-        params.extend(query.statuses)
-    return " AND ".join(parts), params
+    return _values_where(query, placed=True,
+                         possible=query.include_possible if possible is None else possible)
 
 
 def _encode(values: list[Any]) -> str:
@@ -283,7 +297,7 @@ def _plural(count: int, one: str, many: str) -> str:
 def summary(conn: sqlite3.Connection, query: TimelineQuery) -> dict[str, Any]:
     """Counts, range, histogram and the statement of what the timeline does and does not show."""
     scope_cond, scope_params = where(query.scope, ignore_dates=True)
-    base, base_params = _base(query)
+    base, base_params = _values_where(query, placed=False)
     cond, params = _events_where(query, possible=False)
     joined = "FROM artifact_timestamps t JOIN artifacts a ON a.id = t.artifact_id"
 
@@ -301,7 +315,7 @@ def summary(conn: sqlite3.Connection, query: TimelineQuery) -> dict[str, Any]:
         f" WHERE t.utc IS NOT NULL AND {scope_cond} GROUP BY t.source_field"
         " ORDER BY COUNT(*) DESC, t.source_field LIMIT 200", scope_params)]
     unplaced_values = {row[0]: row[1] for row in conn.execute(
-        f"SELECT t.status, COUNT(*) {joined} WHERE t.utc IS NULL AND {base} GROUP BY t.status",
+        f"SELECT t.status, COUNT(*) {joined} WHERE {base} GROUP BY t.status",
         base_params)}
     without_any = conn.execute(
         f"SELECT COUNT(*) FROM artifacts a WHERE {scope_cond} AND NOT EXISTS"
@@ -309,8 +323,8 @@ def summary(conn: sqlite3.Connection, query: TimelineQuery) -> dict[str, Any]:
     possible = 0
     if query.scope.has_date_range:
         wide, wide_params = _events_where(query, possible=True)
-        possible = conn.execute(f"SELECT COUNT(*) {joined} WHERE {wide}",
-                                wide_params).fetchone()[0] - placed[0]
+        possible = max(0, conn.execute(f"SELECT COUNT(*) {joined} WHERE {wide}",
+                                       wide_params).fetchone()[0] - placed[0])
 
     histogram = None
     if placed[0]:
@@ -374,13 +388,13 @@ def unplaced(conn: sqlite3.Connection, query: UnplacedQuery) -> dict[str, Any]:
     Ordered by record number; the period of the scope is ignored, because a value without
     a position cannot be said to lie outside it."""
     scope_cond, scope_params = where(query.scope, ignore_dates=True)
-    base, base_params = _base(TimelineQuery(scope=query.scope, source_fields=query.source_fields,
-                                            primary_only=query.primary_only))
+    base, base_params = _values_where(TimelineQuery(
+        scope=query.scope, source_fields=query.source_fields, primary_only=query.primary_only), placed=False)
     parts, params = [], []
     if query.kind in ("all", "values"):
         parts.append("SELECT t.artifact_id AS artifact_id, t.source_field AS source_field, t.role AS role,"
                      " t.original AS original, t.status AS status FROM artifact_timestamps t"
-                     f" JOIN artifacts a ON a.id = t.artifact_id WHERE t.utc IS NULL AND {base}")
+                     f" JOIN artifacts a ON a.id = t.artifact_id WHERE {base}")
         params += base_params
     if query.kind in ("all", "records"):
         parts.append("SELECT a.id AS artifact_id, '' AS source_field, '' AS role, NULL AS original,"

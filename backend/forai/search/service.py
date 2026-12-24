@@ -26,6 +26,14 @@ MARK_START, MARK_END = "\x02", "\x03"
 SCAN_WINDOW = 20_000
 SCAN_BUDGET_S = 8.0
 REGEX_MATCH_TIMEOUT_S = 0.25
+# A regular expression is limited before it is prepared, because the time limit above holds
+# only while it matches. Two things grow without one, both measured with the ``regex`` module
+# (figures in docs/KNOWN_LIMITATIONS.md): letters that have a third case form ("s", "k",
+# "i"), ignoring case, take the cube of their number to prepare, and nothing else in the
+# server runs meanwhile; and a repetition is written out as often as it must match, so that
+# 22 characters - (?:s{60000}){60000} - asked for more memory than a machine has.
+MAX_REGEX_CHARS = 500
+MAX_REGEX_PARTS = 100_000
 RRF_K = 60
 
 SUMMARY_COLUMNS = ("id, dataset_id, evidence_item_id, source_file_id, source_locator, artifact_type,"
@@ -217,6 +225,102 @@ def _fulltext(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, An
 # ---- keyword and regex scans ------------------------------------------------------------
 
 
+_COUNT = re.compile(r"\{\s*(\d+)[^}]*\}")
+
+
+def _written_out(expression: str) -> int:
+    """How many parts an expression has with its repetitions written out, or more; never
+    fewer. It is counted along the brackets. Where that cannot be relied on (a mode in
+    which brackets mean something else, comments), as if every repetition stood in every
+    other one."""
+    numbers = [min(int(m.group(1)[:7]), 10**6) for m in _COUNT.finditer(expression)]
+    if not any(number > 1 for number in numbers):
+        return len(expression)
+    if re.search(r"\(\?[^)=!<>:]*[xV#]", expression):
+        total = len(expression)
+        for number in numbers:
+            total *= max(1, number)
+        return total
+    open_groups: list[int] = [0]       # parts so far in each group that is open
+    item = position = 0                # parts of what stands before, which a repetition repeats
+    while position < len(expression):
+        char = expression[position]
+        if char == "{" and (count := _COUNT.match(expression, position)):
+            open_groups[-1] += item * (max(1, min(int(count.group(1)[:7]), 10**6)) - 1)
+            item *= max(1, min(int(count.group(1)[:7]), 10**6))
+            position = count.end()
+            continue
+        step = 1
+        if char == "(":
+            open_groups.append(1)
+            position += 1
+            continue
+        if char == ")" and len(open_groups) > 1:
+            item = open_groups.pop()
+        else:
+            item = 1
+            if char == "\\":
+                step = 2
+            elif char == "[":
+                # A set is one part, however many characters it names.
+                end = position + 1 + (expression[position + 1:position + 2] == "^")
+                end = end + 1 if expression[end:end + 1] == "]" else end
+                while end < len(expression) and expression[end] != "]":
+                    if expression.startswith("[:", end) and (close := expression.find(":]", end + 2)) > 0:
+                        end = close + 2
+                    else:
+                        end += 2 if expression[end] == "\\" else 1
+                step = end + 1 - position
+        open_groups[-1] += item
+        position += step
+    return sum(open_groups)
+
+
+def _pattern(expression: str, case_sensitive: bool) -> Any:
+    """The compiled expression, or a refusal in a sentence."""
+    if len(expression) > MAX_REGEX_CHARS:
+        raise Invalid(f"a regular expression can have at most {MAX_REGEX_CHARS} characters "
+                      f"(this one has {len(expression)}): longer ones can keep the workbench busy for "
+                      "minutes. Search for parts of it one after another, or for exact text.",
+                      code="expression_too_long")
+    if _written_out(expression) > MAX_REGEX_PARTS:
+        raise Invalid("this regular expression repeats something too many times: a repetition is written "
+                      f"out as often as it must match, and together that is more than {MAX_REGEX_PARTS} "
+                      "parts. Ask for fewer repetitions.", code="expression_too_large")
+    try:
+        return regex.compile(expression, 0 if case_sensitive else regex.IGNORECASE)
+    except regex.error as exc:
+        raise Invalid(f"invalid regular expression: {exc}") from exc
+    except (RecursionError, MemoryError, OverflowError, ValueError, TypeError, IndexError, KeyError,
+            AttributeError) as exc:
+        # What the module does with an expression it was not written for is not a defect of
+        # the request alone, but it is this request that cannot be done.
+        raise Invalid("this regular expression cannot be prepared (it is nested too deeply, or holds a "
+                      f"combination that is not supported: {type(exc).__name__})") from exc
+
+
+def _folded_span(text: str, folded: str) -> tuple[int, int] | None:
+    """Where ``folded`` (already case-folded) stands in ``text``, ignoring case, as places in
+    the text itself: a folded text can be longer than the one it is of ("ß" is "ss")."""
+    whole = text.casefold()
+    at = whole.find(folded)
+    if at < 0:
+        return None
+    stop = at + len(folded)
+    if len(whole) == len(text) and text.isascii():
+        return at, stop
+    start = end = None
+    reached = 0
+    for place, char in enumerate(text):
+        reached += len(char.casefold())
+        if start is None and reached > at:
+            start = place
+        if reached >= stop:
+            end = place + 1
+            break
+    return start or 0, end if end is not None else len(text)
+
+
 def _scan(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, Any]) -> None:
     cond, params = where(req.scope)
     max_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM artifacts").fetchone()[0]
@@ -224,16 +328,14 @@ def _scan(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, Any]) 
     matcher: Callable[[str], tuple[int, int] | None]
     sql_filter, sql_params = "", []
     if req.mode == "regex":
-        try:
-            pattern = regex.compile(req.query, 0 if req.case_sensitive else regex.IGNORECASE)
-        except regex.error as exc:
-            raise Invalid(f"invalid regular expression: {exc}") from exc
+        pattern = _pattern(req.query, req.case_sensitive)
 
         def matcher(text: str) -> tuple[int, int] | None:
             nonlocal timeouts
             try:
-                m = pattern.search(text, timeout=REGEX_MATCH_TIMEOUT_S)
-            except TimeoutError:
+                # "concurrent": other requests are served while it searches (as by default).
+                m = pattern.search(text, timeout=REGEX_MATCH_TIMEOUT_S, concurrent=True)
+            except (TimeoutError, MemoryError):
                 timeouts += 1
                 return None
             return (m.start(), m.end()) if m else None
@@ -246,13 +348,9 @@ def _scan(conn: sqlite3.Connection, req: SearchRequest, result: dict[str, Any]) 
             return (pos, pos + len(needle)) if pos >= 0 else None
     else:
         folded = req.query.casefold()
-        simple = regex.compile(regex.escape(req.query), regex.IGNORECASE)
 
         def matcher(text: str) -> tuple[int, int] | None:
-            if folded not in text.casefold():
-                return None
-            m = simple.search(text)
-            return (m.start(), m.end()) if m else (0, 0)
+            return _folded_span(text, folded)
 
     hits: list[tuple[int, str]] = []
     position = req.after_id

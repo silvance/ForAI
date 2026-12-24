@@ -1,6 +1,6 @@
 import type { JSX as ReactJSX } from "react/jsx-runtime";
 import * as runtime from "react/jsx-runtime";
-import { shownProps } from "./shown";
+import { shownProps, shownType } from "./shown";
 
 type Make = (type: unknown, props: unknown, key?: unknown) => ReactJSX.Element;
 const base = runtime as unknown as { jsx: Make; jsxs: Make; Fragment: unknown };
@@ -8,11 +8,11 @@ const base = runtime as unknown as { jsx: Make; jsxs: Make; Fragment: unknown };
 export const Fragment = base.Fragment;
 
 export function jsx(type: unknown, props: unknown, key?: unknown): ReactJSX.Element {
-  return base.jsx(type, shownProps(type, props), key);
+  return base.jsx(shownType(type), shownProps(type, props), key);
 }
 
 export function jsxs(type: unknown, props: unknown, key?: unknown): ReactJSX.Element {
-  return base.jsxs(type, shownProps(type, props), key);
+  return base.jsxs(shownType(type), shownProps(type, props), key);
 }
 
 // eslint-disable-next-line @typescript-eslint/no-namespace

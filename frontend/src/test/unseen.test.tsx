@@ -1,4 +1,5 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
+import { createContext, Fragment, type ReactNode, StrictMode, Suspense, useContext, useState } from "react";
 import { codeOf, holdsUnseen, pieces, selectedText, writtenOut } from "../lib/unseen";
 
 const RLO = "\u202e";
@@ -69,6 +70,66 @@ describe("characters that cannot be seen", () => {
     expect(button.getAttribute("aria-label")).toBe("label[U+202E]");
     expect(container.querySelector("img")!.getAttribute("alt")).toBe("alt[U+202E]");
     expect(container.querySelector("input")!.getAttribute("placeholder")).toBe("ph[U+202E]");
+  });
+
+  it("are written out whatever the text is a child of, and in what a component returns", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const text = `gnp${RLO}exe\u{e0041}`;
+    const written = "gnp[U+202E]exe[U+E0041]";
+    const Theme = createContext("");
+    const Returns = () => text;
+    const ReturnsList = () => [text, <b key="b">{text}</b>, [text]];
+    const ReturnsFragment = () => <>{text}</>;
+    const ReturnsChildren = ({ children }: { children: ReactNode }) => children;
+    const Hooked = () => {
+      const [state] = useState(text);
+      const theme = useContext(Theme);
+      return `${state}${theme}`;
+    };
+    // Every way in which JSX gives React a string that becomes text of the page. (Data as
+    // the pages have it: a value alone, one of several children, one of a list.)
+    const ways: Record<string, ReactNode> = {
+      "a fragment": <>{text}</>,
+      "a fragment with others": <>before {text} <i>and</i> {text}</>,
+      "a fragment with a key": <Fragment key="k">{text}</Fragment>,
+      "a fragment in a fragment": <><>{text}</></>,
+      "a list in a fragment": <>{[text, text]}</>,
+      "strict mode": <StrictMode>{text}</StrictMode>,
+      "a boundary": <Suspense>{text}</Suspense>,
+      "a context": <Theme.Provider value="">{text}</Theme.Provider>,
+      "a component's text": <Returns />,
+      "a component's list": <ReturnsList />,
+      "a component's fragment": <ReturnsFragment />,
+      "what a component was given": <ReturnsChildren>{text}</ReturnsChildren>,
+      "a list a component was given": <ReturnsChildren>{[text, " "]}{text}</ReturnsChildren>,
+      "a component with state": <Hooked />,
+      "a set": <p>{new Set([text])}</p>,
+      "chosen by a condition": <>{text ? text : null}</>,
+      "a component in a component": <ReturnsChildren><Returns /></ReturnsChildren>,
+    };
+    for (const [way, node] of Object.entries(ways)) {
+      const { container, unmount } = render(<div>{node}</div>);
+      expect([way, container.textContent]).toEqual([way, expect.stringContaining(written)]);
+      expect([way, /[\u202e\u{e0000}-\u{e007f}]/u.test(container.innerHTML.replace(/data-char="[^"]*"/g, ""))])
+        .toEqual([way, false]);
+      unmount();
+    }
+    // At the root too, where nothing is around it.
+    const { container } = render(<Returns />);
+    expect(container.textContent).toBe(written);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it("does not make another component of one when it is shown again", () => {
+    const Counts = ({ label }: { label: string }) => {
+      const [count, add] = useState(0);
+      return <button onClick={() => add(count + 1)}>{`${label} ${count}`}</button>;
+    };
+    const { container, rerender } = render(<Counts label="a" />);
+    fireEvent.click(container.querySelector("button")!);
+    rerender(<Counts label={`b${RLO}`} />);
+    expect(container.textContent).toBe("b[U+202E] 1"); // its state is kept
   });
 
   it("are left as they are in what the examiner types and in what a component is handed", () => {

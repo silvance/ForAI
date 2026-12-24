@@ -243,11 +243,16 @@ export function AuditPage({ caseUuid }: { caseUuid: string }) {
                 <strong>Not checked:</strong> {verification.not_checked.join("; ")}.
               </div>
             ) : null}
+            {verification.resumed_imports && verification.resumed_imports.length > 0 ? (
+              <div style={{ marginTop: 4 }}>
+                <strong>Resumed imports:</strong> {verification.resumed_imports.join("; ")}
+              </div>
+            ) : null}
             <div style={{ marginTop: 4 }}>{verification.note}</div>
             {verification.covers ? (
               <details style={{ marginTop: 4 }}>
                 <summary>What this check covers</summary>
-                <div className="kv" style={{ marginTop: 4 }}>
+                <div className="kv" style={{ marginTop: 4, maxHeight: "30vh", overflow: "auto" }}>
                   <div className="k">Covered</div>
                   <div className="v">
                     <ul style={{ margin: 0, paddingLeft: 18 }}>

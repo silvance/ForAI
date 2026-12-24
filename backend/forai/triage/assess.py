@@ -87,16 +87,15 @@ def _batch(conn: sqlite3.Connection, ids: list[int], budget: int) -> list[struct
     for artifact_id in ids[:MAX_BATCH_RECORDS]:
         artifact = conn.execute("SELECT * FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()
         label = f"S{len(batch) + 1}"
-        header, _ = rag.record_header(conn, label, artifact)
         full = artifact["search_text"] or ""
-        record = structured.Record(label, artifact_id, header, full[:MAX_RECORD_CHARS], len(full))
+        record = structured.given(label, artifact, rag.record_header(conn, label, artifact),
+                                  full[:MAX_RECORD_CHARS], len(full))
         while record.tokens() > budget and len(record.text) > 200:
             record.text = record.text[:len(record.text) // 2]
         cost = record.tokens()
-        before, after = structured.takes_alone(batch, artifact)
+        before, after = structured.takes_alone(batch, record)
         if before or (batch and used + cost > budget):
             break
-        record.flagged = after
         batch.append(record)
         used += cost
         if after:
@@ -123,7 +122,7 @@ def run_assessment(ctx: JobContext) -> None:
     cond, params = where(request.scope)
     last = int(ctx.checkpoint.get("last_artifact_id", 0))
     asked = int(ctx.checkpoint.get("asked", 0))
-    totals = {key: int(ctx.checkpoint.get(key, 0)) for key in ("rated", "dropped", "runs")}
+    totals = {key: int(ctx.checkpoint.get(key, 0)) for key in ("rated", "dropped", "runs", "withdrawn")}
     with ctx.store.open_db(ctx.case) as conn:
         criterion = criteria.current(conn, item_uuid)
         wording = criterion["wording_sha256"]
@@ -157,6 +156,7 @@ def run_assessment(ctx: JobContext) -> None:
             return {"mode": "batch", "task": TASK.id, "criteria_uuid": item_uuid,
                     "criteria_version": criterion["version"], "criteria_name": criterion["name"],
                     "wording_sha256": wording, "records": len(batch), "records_in_part": cut,
+                    **structured.flagged_in(batch),
                     "context_window": model.options.num_ctx, "coverage_statement": statement}
 
         def checkpoint() -> dict[str, Any]:
@@ -169,6 +169,12 @@ def run_assessment(ctx: JobContext) -> None:
                 raise RuntimeError("the criterion was reworded while records were being rated; the "
                                    f"{totals['rated']} rating(s) made so far belong to the earlier "
                                    "wording. Start again for the new one.")
+            pending, gone = structured.without_withdrawn(conn, pending, MAX_BATCH_RECORDS,
+                                                         request.scope.include_withdrawn)
+            totals["withdrawn"] += gone
+            total -= gone
+            if not pending:
+                break
             # One request holds records of one round: those asked for the first time are
             # not put beside records that already came back without a result.
             same_round = [n for n in pending[:MAX_BATCH_RECORDS] if phases[n] == phases[pending[0]]]
@@ -194,8 +200,7 @@ def run_assessment(ctx: JobContext) -> None:
             checked = check(batch, outcome.data) if outcome.data is not None else {
                 "assessments": [], "dropped": {}, "not_assessed": [r.label for r in batch]}
             warnings = list(model.warnings)
-            if batch[0].flagged:
-                warnings.append(structured.FLAGGED_ALONE)
+            warnings += structured.alone_warning(batch)
             if outcome.unusable:
                 warnings.append(f"The reply could not be used: {outcome.unusable}.")
             if checked["not_assessed"] and outcome.status == "completed":
@@ -242,4 +247,4 @@ def run_assessment(ctx: JobContext) -> None:
             asked, total,
             f"{asked} record(s) given to the model in {totals['runs']} run(s); {totals['rated']} "
             f"rated, {asked - totals['rated']} not assessed; {totals['dropped']} entr(ies) of its "
-            "replies dropped because they failed a check")
+            "replies dropped because they failed a check" + structured.left_out_note(totals["withdrawn"]))

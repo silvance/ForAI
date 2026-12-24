@@ -13,7 +13,7 @@ import sqlite3
 import stat
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +45,11 @@ _ARCHIVE_ENTRY_RE = re.compile(
 _MAX_EXPANSION_RATIO = 200
 _MIN_RATIO_CHECK_BYTES = 64 * 1024 * 1024
 _HASH_CHUNK = 1024 * 1024
+# Bytes of an archive's directory that are read (an entry of a stored source file takes some
+# 220): about 150,000 source files. More than an importer reads of an evidence file, because
+# a case that this software exported has to be readable by it.
+_MAX_DIRECTORY = 32 * 1024 * 1024
+_LARGEST_NUMBER = 2**53       # of a row: far above any case, and exact in a browser
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,9 @@ def _check_imported_database(path: Path) -> None:
 
 
 _STORAGE = {"INTEGER": "'integer'", "TEXT": "'text'", "REAL": "'real', 'integer'"}
+# The tables the full-text index keeps for itself: SQLite declares their columns, not this
+# software, and as BLOB or without a type. The index is derived from ``artifacts``.
+_INDEX_TABLES = frozenset(f"artifacts_fts_{name}" for name in ("data", "idx", "docsize", "config"))
 _JSON_COLUMNS = ("injection_flags", "parse_warnings")     # JSON in columns not named *_json
 
 
@@ -123,7 +131,13 @@ def _check_imported_values(conn: sqlite3.Connection) -> None:
         for column in conn.execute(f'PRAGMA table_info("{table}")'):
             name = '"' + column[1].replace('"', '""') + '"'
             kinds = _STORAGE.get((column[2] or "").upper())
-            if kinds:
+            if kinds is None:
+                if table in _INDEX_TABLES:
+                    continue
+                # Nothing would be known about its values, and this software declares none.
+                raise Invalid("the case database in this archive has a column of a kind this software "
+                              "does not use; it was not imported")
+            else:
                 tests.append(f"typeof({name}) NOT IN ('null', {kinds})")
             if (column[2] or "").upper() == "TEXT":
                 # Bytes that are no text: SQLite keeps them, and reading them fails later.
@@ -150,6 +164,25 @@ def _check_imported_rows(conn: sqlite3.Connection) -> None:
             raise Invalid("the archive's source file entries are not valid")
 
 
+def _renumber(conn: sqlite3.Connection) -> None:
+    """Set the counters of an imported database (``sqlite_sequence``) anew from its rows.
+    They decide the number of the next record: with one at the largest number there is,
+    nothing could ever be added to the case. A row that itself has such a number leaves no
+    room either, and this software never wrote it."""
+    counted = [row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%AUTOINCREMENT%' ORDER BY name")]
+    largest: dict[str, int] = {}
+    for table in [*counted, "audit_log"]:
+        largest[table] = conn.execute(f'SELECT COALESCE(MAX(rowid), 0) FROM "{table}"').fetchone()[0]
+        if largest[table] > _LARGEST_NUMBER:
+            raise Invalid("the case database in this archive numbers its rows in a way this software "
+                          "does not; it was not imported")
+    with tx(conn):
+        conn.execute("DELETE FROM sqlite_sequence")
+        conn.executemany("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)",
+                         [(table, largest[table]) for table in counted if largest[table]])
+
+
 def file_sha256(path: Path) -> str:
     import hashlib
 
@@ -164,10 +197,41 @@ def _safe_label(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("._") or "case"
 
 
-def export_label(case_number: str) -> str:
-    """How a case number stands at the start of every file written to the exports folder.
-    One function for all of them: ``exports_of`` finds a case's files by it."""
-    return _safe_label(case_number)
+def _uuid_label(case_uuid: str) -> str:
+    return case_uuid.replace("-", "")[:12]
+
+
+def export_label(case_number: str, case_uuid: str) -> str:
+    """How every file written to the exports folder begins: the case number, for people, and
+    a part of the case's identifier, because two numbers can come out as the same label
+    ("A/1" and "A 1"). One function for all of them: ``exports_of`` finds a case's files
+    by it."""
+    return f"{_safe_label(case_number)}_{_uuid_label(case_uuid)}"
+
+
+_EXPORT_KINDS = r"(?:forai-case\.zip|translation\.html|report\.(?:html|docx|csv|json))"
+_STAMPED = r"\d{8}T\d{6}(?:_[0-9a-f]{6})?\." + _EXPORT_KINDS
+
+
+def _damaged_archive() -> tuple[type[BaseException], ...]:
+    """What reading an archive raises that is damaged, encrypted or packed in a way this
+    Python does not have."""
+    from forai.ingest.importers._ooxml import UNREADABLE  # local import: avoids a cycle
+
+    return UNREADABLE
+
+
+def _unpacked(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> Iterator[bytes]:
+    """The blocks of one entry; what is wrong with the archive is said in a sentence, and what
+    is wrong with the disk it is written to is not taken for it."""
+    unreadable = _damaged_archive()
+    try:
+        with archive.open(entry) as source:
+            while block := source.read(_HASH_CHUNK):
+                yield block
+    except unreadable as exc:
+        raise Invalid(f"not a valid case archive ({name!r} cannot be unpacked: {exc}); nothing was "
+                      "imported", code="archive_unreadable") from exc
 
 
 class CaseStore:
@@ -312,12 +376,18 @@ class CaseStore:
                                 (changes["name"], now, case.case_uuid))
         return self.describe(self.get(case.case_uuid))
 
-    def set_status(self, case: CaseRef, actor: Actor, status: str) -> dict[str, Any]:
+    def set_status(self, case: CaseRef, actor: Actor, status: str,
+                   busy: Callable[[], str | None] = lambda: None) -> dict[str, Any]:
+        """``busy`` is asked inside the transaction that changes the state: whoever is
+        about to work on the case either shows there or finds the case archived in its own
+        transaction (``audit.append``)."""
         if status not in ("open", "archived"):
             raise Invalid("unknown status")
         now = utc_now()
         action = "case.archived" if status == "archived" else "case.reopened"
         with self.open_db(case) as conn, tx(conn):
+            if reason := busy():
+                raise Conflict(reason, code="case_busy")
             conn.execute("UPDATE case_info SET status = ?, updated_at = ?", (status, now))
             audit.append(conn, case.case_uuid, actor, action, object_type="case",
                          object_id=case.case_uuid)
@@ -334,16 +404,47 @@ class CaseStore:
                         (utc_now(), case.case_uuid))
 
     def exports_of(self, case: CaseRef) -> list[str]:
-        """Files written from this case still in the exports directory: its archives and
-        its side-by-side translation files, which hold evidence text too. They are found
-        by the case number in their names."""
+        """Files written from this case still in the exports directory."""
+        return self.exports_named(case)[0]
+
+    def exports_named(self, case: CaseRef) -> tuple[list[str], list[str]]:
+        """Files written from this case still in the exports directory (its archives, its
+        side-by-side translation files, the files of its reports: all hold evidence text),
+        and files that may be of this case or of another one.
+
+        A file is found by the part of the case's identifier in its name. Earlier versions
+        wrote the case number only. Such a file is this case's when no other case of this
+        workbench, a deleted one included, has a number that comes out as the same label;
+        otherwise it cannot be told whose it is, and it is given in the second list."""
         if not self.config.exports_dir.is_dir():
-            return []
-        pattern = re.compile(re.escape(_safe_label(case.case_number))
-                             + r"_\d{8}T\d{6}(?:_[0-9a-f]{6})?\.(?:forai-case\.zip|translation\.html"
-                               r"|report\.(?:html|docx|csv|json))")
-        return sorted(p.name for p in self.config.exports_dir.iterdir()
-                      if p.is_file() and pattern.fullmatch(p.name))
+            return [], []
+        label = _safe_label(case.case_number)
+        own = re.compile(rf"[A-Za-z0-9._-]+_{_uuid_label(case.case_uuid)}_{_STAMPED}")
+        earlier = re.compile(rf"{re.escape(label)}_{_STAMPED}")
+        names = sorted(p.name for p in self.config.exports_dir.iterdir() if p.is_file())
+        # With the new naming a number that ends like an identifier could look like an
+        # earlier name of a shorter number; it is one of ``own`` for some other case then.
+        named_new = re.compile(rf"[A-Za-z0-9._-]+_[0-9a-f]{{12}}_{_STAMPED}")
+        found = [name for name in names if own.fullmatch(name)]
+        old = [name for name in names if earlier.fullmatch(name) and not named_new.fullmatch(name)]
+        if old and self._others_with_label(case, label):
+            return found, old
+        return sorted([*found, *old]), []
+
+    def _others_with_label(self, case: CaseRef, label: str) -> bool:
+        """Whether another case that is or was here has a number with the same label. The
+        numbers of deleted cases are in the registry's log."""
+        with self.registry() as conn:
+            others = {row[0] for row in conn.execute(
+                "SELECT case_number FROM cases WHERE case_uuid != ?", (case.case_uuid,))}
+            for row in conn.execute(
+                    "SELECT payload_json FROM audit_log WHERE action IN ('case.created', 'case.imported',"
+                    " 'case.deleted') AND object_id != ?", (case.case_uuid,)):
+                try:
+                    others.add(json.loads(row[0]).get("case_number"))
+                except (ValueError, AttributeError):
+                    continue
+        return any(isinstance(number, str) and _safe_label(number) == label for number in others)
 
     def delete(self, case: CaseRef, actor: Actor, *, confirm_case_number: str) -> None:
         if confirm_case_number != case.case_number:
@@ -380,7 +481,8 @@ class CaseStore:
         work.mkdir(parents=True)
         # The random part keeps two exports made in the same second apart.
         archive = self.config.exports_dir / (
-            f"{_safe_label(case.case_number)}_{stamp}_{uuid.uuid4().hex[:6]}.forai-case.zip")
+            f"{export_label(case.case_number, case.case_uuid)}_{stamp}_{uuid.uuid4().hex[:6]}"
+            ".forai-case.zip")
         try:
             with self.open_db(case) as conn:
                 with tx(conn):
@@ -445,6 +547,11 @@ class CaseStore:
                 }
                 zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False),
                             compress_type=zipfile.ZIP_DEFLATED)
+                # Written at the end of the archive when it is closed: a name and 46 bytes each.
+                directory = sum(46 + len(zi.filename.encode("utf-8")) + 32 for zi in zf.infolist())
+            if directory > _MAX_DIRECTORY:
+                warnings.append(f"this archive holds {len(files)} files, more than an import takes; it "
+                                "is a copy of the case, but this workbench cannot read it back")
         except BaseException:
             archive.unlink(missing_ok=True)
             raise
@@ -459,8 +566,7 @@ class CaseStore:
         return result
 
     def export_path(self, file_name: str) -> Path:
-        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:forai-case\.zip|translation\.html"
-                            r"|report\.(?:html|docx|csv|json))", file_name or ""):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\." + _EXPORT_KINDS, file_name or ""):
             raise NotFound("export not found")
         path = self.config.exports_dir / file_name
         if not path.is_file():
@@ -475,24 +581,29 @@ class CaseStore:
 
     def import_archive(self, archive: Path, actor: Actor) -> dict[str, Any]:
         """Restore a case from an archive produced by :meth:`export`."""
+        from forai.ingest.importers import _ooxml  # local import: avoids a cycle
+
+        unusable = "not a valid case archive ({}); nothing was imported"
         work = self.config.tmp_dir / f"import-{uuid.uuid4().hex}"
         work.mkdir(parents=True)
         try:
             try:
-                zf = zipfile.ZipFile(archive)
-            except zipfile.BadZipFile as exc:
-                raise Invalid("not a valid case archive (unreadable zip)") from exc
+                # Opened as importers open one: the directory is bounded before it is read.
+                zf = _ooxml.open_archive(archive, _MAX_DIRECTORY)
+            except _ooxml.UNREADABLE as exc:
+                raise Invalid(unusable.format(f"unreadable zip: {exc}"), code="archive_unreadable") from exc
             with zf:
                 infos = zf.infolist()
+                members = {id(zi): _ooxml.stored_name(zi) for zi in infos}   # not as Windows turns them
                 from forai.ingest.pipeline import safe_filename  # local import: avoids a cycle
 
                 for zi in infos:
                     mode = (zi.external_attr >> 16) & 0o170000
-                    entry = _ARCHIVE_ENTRY_RE.fullmatch(zi.filename)
-                    if zi.is_dir() or mode == 0o120000 or not entry \
+                    entry = _ARCHIVE_ENTRY_RE.fullmatch(members[id(zi)])
+                    if members[id(zi)].endswith("/") or mode == 0o120000 or not entry \
                             or (entry.group(1) and safe_filename(entry.group(1)) != entry.group(1)):
-                        raise Invalid(f"unexpected entry in archive: {zi.filename!r}")
-                names = {zi.filename for zi in infos}
+                        raise Invalid(f"unexpected entry in archive: {members[id(zi)][:200]!r}")
+                names = set(members.values())
                 if len(names) != len(infos) or "manifest.json" not in names or "case.db" not in names:
                     raise Invalid("archive is missing required files or has duplicate entries")
                 total = sum(zi.file_size for zi in infos)
@@ -501,16 +612,18 @@ class CaseStore:
                 if total > max(_MIN_RATIO_CHECK_BYTES, archive.stat().st_size * _MAX_EXPANSION_RATIO):
                     raise Invalid("archive expands to an implausible size; refusing to unpack it")
                 try:
-                    if zf.getinfo("manifest.json").file_size > 64 * 1024 * 1024:
+                    entry = next(zi for zi in infos if members[id(zi)] == "manifest.json")
+                    if entry.file_size > 64 * 1024 * 1024:
                         raise ValueError("manifest too large")
-                    manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                    manifest = json.loads(zf.read(entry).decode("utf-8"))
                     listed = {f["path"]: f for f in manifest["files"]}
                     fmt = int(manifest["format"])
                     if not isinstance(manifest.get("audit_head", {}), dict) \
                             or not all(isinstance(f, dict) for f in listed.values()):
                         raise TypeError("manifest fields have the wrong type")
-                except (ValueError, KeyError, TypeError, AttributeError) as exc:
-                    raise Invalid("archive manifest is unreadable") from exc
+                except (KeyError, TypeError, AttributeError, *_ooxml.UNREADABLE) as exc:
+                    # (RuntimeError is among them: an encrypted entry, and nesting without end.)
+                    raise Invalid("archive manifest is unreadable", code="archive_unreadable") from exc
                 if fmt != ARCHIVE_FORMAT:
                     raise Invalid(f"unsupported archive format {fmt}")
                 if set(listed) != names - {"manifest.json"}:
@@ -518,22 +631,23 @@ class CaseStore:
                 import hashlib
 
                 for zi in infos:
-                    if zi.filename == "manifest.json":
+                    name = members[id(zi)]
+                    if name == "manifest.json":
                         continue
-                    target = work / zi.filename
+                    target = work / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     digest = hashlib.sha256()
                     written = 0
-                    with zf.open(zi) as src, open(target, "wb") as dst:
-                        while block := src.read(_HASH_CHUNK):
+                    with open(target, "wb") as dst:
+                        for block in _unpacked(zf, zi, name):
                             written += len(block)
                             if written > zi.file_size:
-                                raise Invalid(f"archive entry larger than declared: {zi.filename!r}")
+                                raise Invalid(f"archive entry larger than declared: {name!r}")
                             digest.update(block)
                             dst.write(block)
-                    expected = listed[zi.filename]
+                    expected = listed[name]
                     if digest.hexdigest() != expected.get("sha256") or written != expected.get("size"):
-                        raise Invalid(f"hash mismatch for {zi.filename!r}; archive is corrupt or altered")
+                        raise Invalid(f"hash mismatch for {name!r}; archive is corrupt or altered")
 
             _check_imported_database(work / "case.db")
             conn = connect(work / "case.db")
@@ -568,6 +682,7 @@ class CaseStore:
                 verification["matches_manifest_head"] = (
                     exported_head.get("hash") == verification["head_hash"]
                 )
+                _renumber(conn)
                 reading = False
                 # Jobs cannot be running in a freshly imported case.
                 with tx(conn):

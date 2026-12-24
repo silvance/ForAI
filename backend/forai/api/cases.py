@@ -75,9 +75,8 @@ def update_case(body: CaseUpdate, case: CaseRef = Depends(get_case),
 @router.post("/cases/{case_uuid}/archive")
 def archive_case(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state),
                  actor: Actor = Depends(get_actor)) -> dict[str, Any]:
-    if reason := state.busy(case.case_uuid):
-        raise Conflict(reason, code="case_busy")
-    return state.store.set_status(case, actor, "archived")
+    with state.jobs.closing(case.case_uuid):
+        return state.store.set_status(case, actor, "archived", lambda: state.answering(case.case_uuid))
 
 
 @router.post("/cases/{case_uuid}/reopen")
@@ -116,15 +115,19 @@ def download_export(file_name: str, state: AppState = Depends(get_state),
 def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case_entry),
                 state: AppState = Depends(get_state),
                 actor: Actor = Depends(get_actor)) -> dict[str, Any]:
-    if reason := state.busy(case.case_uuid):
-        raise Conflict(reason, code="case_busy")
-    state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
+    with state.jobs.closing(case.case_uuid):
+        if reason := state.answering(case.case_uuid):
+            raise Conflict(reason, code="case_busy")
+        state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
     if state.sessions is not None:
         state.sessions.forget_case(case.case_uuid)
     # Deleting a case does not reach into the exports directory: archives and translation
     # files made earlier are the examiner's copies, and they hold evidence text. Say so,
     # so that nobody assumes they went too.
-    return {"deleted": case.case_uuid, "exports_remaining": state.store.exports_of(case)}
+    # What an earlier version wrote under a case number that another case has or had is named
+    # as that: it cannot be told whose it is.
+    remaining, uncertain = state.store.exports_named(case)
+    return {"deleted": case.case_uuid, "exports_remaining": remaining, "exports_uncertain": uncertain}
 
 
 def _consume(out: Any, digest: Any, block: bytes) -> None:

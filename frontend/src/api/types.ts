@@ -134,6 +134,8 @@ export interface AuditVerification {
   artifacts_checked?: number;
   /** Parts that could not be checked yet, e.g. an import that has not finished. */
   not_checked?: string[];
+  /** Imports that were stopped and resumed: they have an entry for each time they ended. */
+  resumed_imports?: string[];
   covers?: string[];
   does_not_cover?: string[];
   problems: Record<string, unknown>[];
@@ -458,6 +460,8 @@ export interface SearchResult {
 
 export interface IndexStatus {
   total_chunks: number;
+  /** Passages of withdrawn datasets without an embedding: they are not given to the model. */
+  withdrawn_chunks?: number;
   embedded_chunks: number;
   embedding_model: string;
   detail: string;
@@ -532,15 +536,18 @@ export interface RunEvent {
 }
 
 export interface FinalEvent {
-  run_id: number;
+  /** null when the answer could not be stored (code "run_not_recorded"). */
+  run_id: number | null;
   run_uuid: string;
   status: "completed" | "cancelled" | "failed";
   error: string;
+  /** "", or why this is not an ordinary end: "run_not_recorded", "account_disabled". */
+  code: string;
   response_text: string;
   validation: Validation;
   stats: Record<string, unknown>;
   warnings: string[];
-  audit_seq: number;
+  audit_seq: number | null;
   conversation_id: number;
 }
 
@@ -1103,6 +1110,9 @@ export interface TriageItem {
   snippet: string;
   snippet_truncated: boolean;
   injection_flags: string[];
+  /** Instruction-like text in what a model is given of it: its text or its header line. */
+  flagged: boolean;
+  flagged_in_header: boolean;
   priority: TriagePriority;
   listed_first_because_flagged: boolean;
   reason: string;

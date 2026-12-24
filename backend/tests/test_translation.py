@@ -836,7 +836,9 @@ def test_every_file_of_a_case_is_named_the_same_way_whatever_its_number(env) -> 
     made = env.ok(env.client.post(url(case, "export"), json=BASE), 201)
     archive = env.ok(env.client.post(f"/api/cases/{case}/export"))
     starts = [re.sub(r"_\d{8}T\d{6}.*", "", name) for name in (made["file_name"], archive["file_name"])]
-    assert starts == ["No._7_2026", "No._7_2026"]
+    # The number, for people, and a part of the case's identifier: another number can come
+    # out as the same label.
+    assert starts == [f"No._7_2026_{case.replace('-', '')[:12]}"] * 2
     gone = env.ok(env.client.request("DELETE", f"/api/cases/{case}",
                                      json={"confirm_case_number": "No.: 7 / 2026"}))
     assert gone["exports_remaining"] == sorted([archive["file_name"], made["file_name"]])

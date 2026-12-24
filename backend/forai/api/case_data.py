@@ -10,7 +10,7 @@ import sqlite3
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -129,11 +129,13 @@ class IngestBody(BaseModel):
 
 
 @router.get("/sources")
-def list_sources(case: CaseRef = Depends(get_case),
+def list_sources(limit: int = Query(default=500, ge=1, le=2000),
+                 before_id: int | None = Query(default=None, ge=1, le=2**62),
+                 case: CaseRef = Depends(get_case),
                  state: AppState = Depends(get_state)) -> dict[str, Any]:
+    """The newest source files first, a page at a time, each with its datasets."""
     with state.store.open_db(case) as conn:
-        ids = [r["id"] for r in conn.execute("SELECT id FROM source_files ORDER BY id DESC")]
-        return {"sources": [pipeline.describe_source(conn, i) for i in ids]}
+        return pipeline.list_sources(conn, limit, before_id)
 
 
 def _consume(out: Any, digest: Any, block: bytes) -> None:
@@ -495,7 +497,13 @@ def index_status(case: CaseRef = Depends(get_case),
             detail = "no embedding model is selected"
         shortened = 0 if active is None else conn.execute(
             "SELECT COUNT(*) FROM vector_truncations WHERE index_id = ?", (active["id"],)).fetchone()[0]
-    return {"total_chunks": total, "embedding_model": settings.embedding_model,
+        # Not given to the embedding model while their dataset is withdrawn, so not missing.
+        withheld = conn.execute(
+            "SELECT COUNT(*) FROM chunks c JOIN artifacts a ON a.id = c.artifact_id"
+            " WHERE a.dataset_id IN (SELECT id FROM datasets WHERE withdrawn = 1) AND NOT EXISTS"
+            " (SELECT 1 FROM chunk_vectors v WHERE v.index_id = ? AND v.chunk_id = c.id)",
+            (active["id"] if active else 0,)).fetchone()[0]
+    return {"total_chunks": total, "withdrawn_chunks": withheld, "embedding_model": settings.embedding_model,
             "active_index": active, "indexes": indexes, "detail": detail,
             "embedded_chunks": active["row_count"] if active else 0,
             # Passages longer than the embedding model accepts, embedded from their

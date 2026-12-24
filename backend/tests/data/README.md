@@ -30,6 +30,19 @@ Nothing here was written by a camera, a phone, Microsoft Excel or Microsoft Word
 `report_format_2.json` likewise: a stored report as the code wrote it before the content
 format became 3 (2026-12-24, from generated records).
 
+`report_format_3.json` likewise: a stored report as the code wrote it before the content
+format became 4 (2026-12-24), with a confirmed answer, a conversation summary, a document
+summary, a list of contradictions and a run nobody had reviewed.
+
+`case_before_threat_review.forai-case.zip` is a whole case as the code wrote it at commit
+`c856320` (2026-12-24), before the fixes that followed the review of the whole
+application: made through the application from a few generated records, with the scripted
+stand-in for a model. It holds an import that failed twice, one that was cancelled and
+resumed, one that was cut off, one that a crash made run twice, a dataset withdrawn,
+restored and withdrawn again, a run of every kind but a picture's, reviews, findings, a
+note, a bookmark and the report above. It shows that a case from before still opens,
+verifies, goes on and is exported, and what its log does not hold.
+
 ## `tls/`: a certificate and key for the tests only
 
 `tls/test_only_certificate.pem` and `tls/test_only_key.pem` were made for this

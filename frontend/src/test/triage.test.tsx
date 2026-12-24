@@ -62,6 +62,8 @@ function item(id: number, extra: Partial<TriageItem> = {}): TriageItem {
     snippet: `Beginning of record ${id}`,
     snippet_truncated: false,
     injection_flags: [],
+    flagged: false,
+    flagged_in_header: false,
     priority: "not_assessed",
     listed_first_because_flagged: false,
     reason: "",
@@ -80,7 +82,7 @@ function item(id: number, extra: Partial<TriageItem> = {}): TriageItem {
 }
 
 const items: TriageItem[] = [
-  item(5, { injection_flags: ["role_marker"], priority: "low", reason: HOSTILE, listed_first_because_flagged: true, ai_run_id: 3 }),
+  item(5, { injection_flags: ["role_marker"], flagged: true, priority: "low", reason: HOSTILE, listed_first_because_flagged: true, ai_run_id: 3 }),
   item(2, { priority: "high", reason: "Speaks of moving pallets.", quote: "Six pallets moved", quote_status: "found", ai_run_id: 3 }),
   item(4, { priority: "medium", reason: "May be related.", quote_status: "not_found", ai_run_id: 3, decision: "relevant", decision_version: 1, decision_by: "Examiner One", decision_at: "2025-03-21T09:00:00.000000Z", decision_criteria_version: 1, decision_note: "Alibi claim." }),
   item(1),

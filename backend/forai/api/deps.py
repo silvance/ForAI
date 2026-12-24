@@ -15,9 +15,25 @@ from forai.cases import CaseRef, CaseStore
 from forai.config import AppConfig
 from forai.db import tx
 from forai.errors import AppError, Conflict
-from forai.jobs import JobManager
+from forai.jobs import JobContext, JobManager
 from forai.security import SESSION_SCOPE
 from forai.settings import ExaminerProfile, load_examiner
+
+
+class Answering(asyncio.Event):
+    """An answer that is being generated: the signal that ends it, who asked, and - when
+    the workbench ends it - why."""
+
+    def __init__(self, examiner_id: str):
+        super().__init__()
+        self.examiner_id = examiner_id
+        self.reason = ""
+        self._loop = asyncio.get_running_loop()
+
+    def stop(self, reason: str) -> None:
+        """From any thread. Ends the answer at its next piece."""
+        self.reason = reason
+        self._loop.call_soon_threadsafe(self.set)
 
 
 @dataclass
@@ -43,9 +59,21 @@ class AppState:
         """Why the case cannot be archived, exported or deleted right now, if it cannot."""
         if self.jobs.has_active(case_uuid):
             return "jobs are still running for this case; wait for them or cancel them first"
-        if any(key[0] == case_uuid for key in self.active_runs):
+        return self.answering(case_uuid)
+
+    def answering(self, case_uuid: str) -> str | None:
+        if any(key[0] == case_uuid for key in list(self.active_runs)):
             return "an answer is still being generated for this case; wait for it or cancel it first"
         return None
+
+    def stop_work_of(self, examiner_id: str, reason: str) -> list[JobContext]:
+        """An account was disabled: its jobs are asked to stop and its answers end. Gives
+        the jobs, for ``JobManager.log_stopped``."""
+        asked = self.jobs.stop_for(examiner_id, reason)
+        for run in list(self.active_runs.values()):
+            if isinstance(run, Answering) and run.examiner_id == examiner_id:
+                run.stop(reason)
+        return asked
 
     def cached_health(self, key: str) -> dict[str, Any] | None:
         stamp, cached_key, value = self.health_cache

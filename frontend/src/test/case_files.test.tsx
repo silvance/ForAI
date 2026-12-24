@@ -1,0 +1,121 @@
+// What the pages say when something could not be kept, or cannot be told: an answer that was
+// not stored, older files in the exports folder, source files beyond the first page.
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { AnalysisPage } from "../pages/AnalysisPage";
+import { CasesPage } from "../pages/CasesPage";
+import { EvidencePage } from "../pages/EvidencePage";
+import { AppProvider, useApp } from "../state/app";
+
+const CASE = {
+  case_uuid: "u-1", case_number: "A/1", name: "One", status: "open", description: "", created_at: "2025-01-01T00:00:00Z",
+  updated_at: "2025-01-01T00:00:00Z", counts: { evidence_items: 0, datasets: 0, artifacts: 3, ai_runs: 0 },
+  audit_head: { seq: 1, hash: "0" },
+};
+const STATUS = {
+  version: "0", examiner: { name: "T", examiner_id: "T", organization: "" }, examiner_set: true, jobs: [],
+  inference: { provider: "ollama", base_url: "http://127.0.0.1:1", chat_model: "m", embedding_model: "", ok: true,
+    version: "", detail: "", network: "loopback", running: [] },
+  resources: { disk: { total: 1, free: 1 }, memory: null }, data_dir: "/d",
+  policy: { allow_lan_inference: false, allow_public_inference: false, path_import_enabled: false, import_roots: [],
+    bind_host: "127.0.0.1" },
+};
+
+function serve(answers: Record<string, unknown>): string[] {
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${String(input)}`;
+    asked.push(key);
+    const all: Record<string, unknown> = {
+      "GET /api/status": STATUS, "GET /api/cases": { cases: [CASE] }, "GET /api/cases/u-1": CASE,
+      "GET /api/cases/u-1/evidence": { evidence_items: [] }, "GET /api/cases/u-1/datasets": { datasets: [] },
+      "GET /api/cases/u-1/jobs": { jobs: [] }, "GET /api/cases/u-1/conversations": { conversations: [] },
+      "GET /api/cases/u-1/facets": { artifact_types: [], timestamp_statuses: [], datasets: [], evidence_items: [],
+        totals: { artifacts: 3, with_timestamp: 0, flagged: 0, duplicates: 0 }, date_range: { min: null, max: null } },
+      "GET /api/cases/u-1/index": { total_chunks: 5, embedded_chunks: 2, withdrawn_chunks: 3, embedding_model: "e",
+        detail: "", shortened_chunks: 0, shortening_reported: true, active_index: null },
+      ...answers,
+    };
+    const found = all[key];
+    if (found instanceof Response) return found;
+    if (found === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: key } }),
+      { status: 404, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify(found), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  return asked;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem("forai.case", JSON.stringify("u-1"));
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.location.hash = "";
+});
+
+it("keeps an answer on the page that could not be stored, and says so", async () => {
+  const events: [string, unknown][] = [
+    ["run", { run_uuid: "r", conversation_id: 7, model: "m", model_digest: "", sources: [], coverage_statement: "c",
+      warnings: [] }],
+    ["token", { content: "The van was blue." }],
+    ["final", { run_id: null, run_uuid: "r", status: "completed", code: "run_not_recorded",
+      error: "This answer could NOT be recorded in the case", response_text: "The van was blue.", validation: {},
+      stats: {}, warnings: [], audit_seq: null, conversation_id: 7 }],
+  ];
+  serve({
+    "POST /api/cases/u-1/chat": new Response(
+      events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+      { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    "GET /api/cases/u-1/ai-runs?conversation_id=7&limit=100": { runs: [] },
+  });
+  render(<AppProvider><AnalysisPage caseUuid="u-1" params={{}} /></AppProvider>);
+  const ask = await screen.findByRole("textbox", { name: "Question about the evidence" });
+  await waitFor(() => expect(ask).toBeEnabled());
+  await userEvent.type(ask, "What colour?");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+  const kept = await screen.findByRole("article", { name: "Answer that was not recorded" });
+  expect(kept).toHaveTextContent("could NOT be recorded");
+  expect(kept).toHaveTextContent("The van was blue.");
+  await userEvent.click(within(kept).getByRole("button", { name: "Put away" }));
+  expect(screen.queryByRole("article", { name: "Answer that was not recorded" })).toBeNull();
+});
+
+it("names the files that cannot be told apart when a case was deleted", async () => {
+  serve({ "DELETE /api/cases/u-1": { deleted: "u-1", exports_remaining: ["A_1_aa.zip"], exports_uncertain: ["A_1_old.zip"] } });
+  const Said = () => <div role="status">{useApp().toasts.map((toast) => toast.text)}</div>;
+  render(<AppProvider><CasesPage /><Said /></AppProvider>);
+  await userEvent.click((await screen.findAllByRole("button", { name: /Delete/ }))[0]);
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.type(within(dialog).getByRole("textbox"), "A/1");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Delete case permanently" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const said = screen.getByRole("status");
+  expect(said).toHaveTextContent("1 file(s) exported from it");
+  expect(said).toHaveTextContent("1 older file(s) there may be of this case or of another one");
+  expect(said).toHaveTextContent("look at them before removing any: A_1_old.zip");
+});
+
+it("shows the older source files when they are asked for", async () => {
+  const source = (id: number) => ({ id, original_filename: `f${id}.csv`, size_bytes: 1, sha256: "a".repeat(64),
+    detected_format: "csv", registered_at: "2025-01-01T00:00:00Z", datasets: [] });
+  const asked = serve({
+    "GET /api/cases/u-1/sources": { sources: [source(3), source(2)], total: 3, next_before_id: 2 },
+    "GET /api/cases/u-1/sources?before_id=2": { sources: [source(1)], total: 3, next_before_id: null },
+  });
+  render(<AppProvider><EvidencePage caseUuid="u-1" /></AppProvider>);
+  const table = await screen.findByRole("table", { name: "Source files" });
+  await within(table).findByText("f3.csv");
+  expect(within(table).queryByText("f1.csv")).toBeNull();
+  expect(screen.getByText("The newest 2 of 3 source files.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show older ones" }));
+  await within(table).findByText("f1.csv");
+  expect(within(table).getAllByText(/^f\d\.csv$/)).toHaveLength(3);
+  expect(screen.queryByRole("button", { name: "Show older ones" })).toBeNull();
+  expect(asked).toContain("GET /api/cases/u-1/sources?before_id=2");
+  // Nothing is left to embed but what is withdrawn.
+  expect(await screen.findByText(/3 passage\(s\) belong to withdrawn datasets/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Build embeddings" })).toBeDisabled();
+});

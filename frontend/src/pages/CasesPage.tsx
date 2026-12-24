@@ -92,17 +92,26 @@ function DeleteCaseDialog({ item, onClose }: { item: CaseListItem; onClose: () =
   const submit = async () => {
     setBusy(true);
     try {
-      const result = await del<{ exports_remaining?: string[] }>(`/api/cases/${item.case_uuid}`, {
+      const result = await del<{ exports_remaining?: string[]; exports_uncertain?: string[] }>(`/api/cases/${item.case_uuid}`, {
         confirm_case_number: typed,
       });
       if (app.caseUuid === item.case_uuid) app.openCase(null);
       await app.refreshCases();
       const kept = result?.exports_remaining?.length ?? 0;
+      const uncertain = result?.exports_uncertain ?? [];
       app.notify(
-        kept > 0
-          ? `Case ${item.case_number} deleted. ${kept} file(s) exported from it (archives, translation files) remain in the exports folder and still hold its data; remove them yourself if they should go too.`
-          : `Case ${item.case_number} deleted.`,
-        kept > 0 ? "info" : "ok",
+        [
+          `Case ${item.case_number} deleted.`,
+          kept > 0
+            ? `${kept} file(s) exported from it (archives, translation files, files of reports) remain in the exports folder and still hold its data; remove them yourself if they should go too.`
+            : "",
+          uncertain.length > 0
+            ? `${uncertain.length} older file(s) there may be of this case or of another one whose number is written the same way in a file name; look at them before removing any: ${uncertain.slice(0, 5).join(", ")}${uncertain.length > 5 ? " …" : ""}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        kept > 0 || uncertain.length > 0 ? "info" : "ok",
       );
       onClose();
     } catch (err) {
