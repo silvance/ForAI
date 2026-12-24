@@ -237,10 +237,15 @@ Not shown by any of this: anything listed in the table above.
 * **What verification covers.** The log's chain; every AI run record; every stored
   record with its normalised timestamps and passage boundaries (against a hash logged
   when the import finished, failed or was cancelled); source-file identity, dataset
-  withdrawals and review decisions; the database structure. It does **not** cover the
+  withdrawals and review decisions; every version of the examiner's own records (notes
+  and findings, identity groups, conversation profiles, criteria, decisions,
+  translations) against the hash logged for it, one log entry per version; every rating,
+  translation and suggested name of a model against the run it came from; the database
+  structure. It does **not** cover the
   source files on disk (hashed when read for an import, not afterwards), the full-text
-  and vector indexes (derived data), case details, evidence item descriptions,
-  conversations or job history. Records of an import that was interrupted and not yet
+  and vector indexes and the identifiers found by patterns (derived data), case details,
+  evidence item descriptions, conversations, files in the exports directory or job
+  history. Records of an import that was interrupted and not yet
   resumed are reported as not checked. Verification reads every record, so it takes time
   on large cases.
 * **The append-only triggers guard against mistakes, not against an attacker.** Anyone
@@ -263,7 +268,12 @@ Not shown by any of this: anything listed in the table above.
   while it is processed, and a file crafted to be slow can slow or stop an import.
 * **Case archives are checked, not trusted - but the check has limits.** Import refuses
   archives whose structure, hashes, file names, stored paths or database schema are not
-  what this software writes. An archive produced by a modified copy of this software, with
+  what this software writes, and databases holding a value of another kind than its
+  column declares (a text where a number belongs, a structured column that is not
+  JSON). Values of the right kind are not checked further at import: a number can be
+  absurd, a status can be one this software never writes. Two independent reviews
+  looked for places where such a value does harm and the ones found are closed; that is
+  not a proof that none is left. An archive produced by a modified copy of this software, with
   a consistent log, is indistinguishable from a genuine one without an external head hash.
 * **Inference endpoints must be IP addresses.** Host names are refused, because a name
   that is checked now could resolve elsewhere when the connection is made. The one
@@ -274,6 +284,21 @@ Not shown by any of this: anything listed in the table above.
   not verify is imported with the problems shown and recorded in the audit log, so that
   a damaged case can still be examined. Run *Verify log and records* on any case whose
   origin you did not control, and treat a failure as a finding about the archive.
+* **What the examiner types into a prompt.** The description of a triage criterion and
+  the name of a target language go into the system prompt. Both are stripped of working
+  control tokens and placed between lines carrying the request's random marker, and the
+  language name must be at most three words; but the criterion's lines are not marked
+  one by one as record text is, and three words can still be an instruction. Text
+  pasted from a record into a criterion gets the standing of the examiner's own words.
+  A link to the Translation page can carry a language name in its address; it is shown
+  in the form before anything is asked of a model.
+* **Text from a model can contain invisible direction marks** (Unicode bidirectional
+  controls, zero-width characters). Control characters are removed from what a model
+  returns; these are not, and they can make a line read differently from what it holds.
+* **A failed job's message** is the error as the program raised it and can name a path
+  on the workstation. It is shown in the job list and written to the audit log.
+* **Requests are not limited in size** except uploads. A local program that may call
+  the API at all can send a very large request body.
 * **Staged copies.** Files uploaded through the browser are copied into the case folder
   (and hashed). Deleting a case deletes those copies using ordinary file deletion, not
   secure erasure.
@@ -513,7 +538,9 @@ Not shown by any of this: anything listed in the table above.
 * A model's reply that does not have the required structure is recorded and not used;
   the records are asked again one at a time and the job stops after three unusable
   replies in a row. A model that cannot produce the structure at all therefore yields
-  nothing but run records.
+  nothing but run records. The next job takes first the records no job has given to the
+  model, then those given before without an answer, least-asked first. A record with
+  instruction-like text (as far as the heuristics find it) is asked about alone.
 * Asking a model about many records is slow and writes one large run record per request.
   Nothing estimates the time beforehand; the job can be stopped and continues later with
   the records not yet answered for.
@@ -600,7 +627,9 @@ Not shown by any of this: anything listed in the table above.
   The model is not given the conversation a message belongs to, the records around it,
   or anything about the case, so a message that matters only in context ("OK, same as
   last time") is rated on those words alone. Ratings in one request can also influence
-  each other.
+  each other. A record in which the heuristics find instruction-like text is asked about
+  in a request of its own for that reason; one whose instruction the heuristics miss
+  shares its request with up to seven others, and their ratings carry no mark.
 * The description of a criterion is yours and goes to the model word for word. A vague or
   one-sided description gives vague or one-sided ratings; the task tells the model that
   records speaking against the description bear on it equally, which a model may ignore.
@@ -617,7 +646,15 @@ Not shown by any of this: anything listed in the table above.
 * The queue is counted and ordered per request over all records in scope. Not measured
   on a large case.
 * A rating job stops after three replies in a row that cannot be used, and fails if the
-  criterion is reworded while it runs. Records it did not reach stay not assessed.
+  criterion is reworded while it runs. Records it did not reach stay not assessed. The
+  next job takes first the records no job has given to the model under this wording,
+  then those given before without a rating, least-asked first. A record the model never
+  rates is therefore asked about again by every job that gets that far, and is "not
+  assessed" until a person reads it.
+* While a job is storing ratings (or translations, or names), a list that is being paged
+  through can show a record twice or skip one for the moment: pages are cut by position
+  in the current order, and the order changes as results arrive. Reloading shows the
+  list as it then stands.
 
 ## Translation
 
@@ -655,7 +692,19 @@ Not shown by any of this: anything listed in the table above.
   only. There is no continuation of a long text.
 * Texts are translated a few per request, each without the conversation it belongs to.
   A reply that depends on the message before it ("yes, the same") is translated from
-  those words alone, and translations in one request can influence each other.
+  those words alone, and translations in one request can influence each other. A text
+  in which the heuristics find instruction-like wording is given in a request of its
+  own; one they miss is not.
+* A batch stops after three replies in a row that cannot be used. The next one takes
+  first the texts no batch has given to a model, then those given before without a
+  usable translation, least-asked first: a text a model will not translate is tried
+  again by every batch that gets that far and stays "not translated".
+* A single text is given only as far as the maximum output length can hold its
+  translation (about one character in, one out); with a small output length, texts of
+  ordinary length are translated in part and say so.
+* An examiner's version of a text of which the version before covered only the
+  beginning is recorded as covering the same part unless the examiner ticks that it
+  covers all of it. The workbench cannot tell which is true.
 * A translation may contain an invisible character (U+200B) inside sequences that look
   like markup or model control tokens: the model is shown the record text with those
   sequences broken, and may copy them. The original is unchanged.
@@ -670,7 +719,8 @@ Not shown by any of this: anything listed in the table above.
   apart by the language name as typed: "English" and "English (US)" are two sets).
 * The target language is a name the examiner types; nothing checks that it is a
   language or that the model knows it.
-* The side-by-side file is HTML only, holds at most 20,000 records, and is not a report:
+* The side-by-side file is HTML only, holds at most 20,000 records or about 100 MB of
+  table (it says when it was cut), and is not a report:
   it has no findings, no signatures and no page layout. It is not part of the case
   archive and is not verified later; its hash is in the audit log at the time of
   writing. Right-to-left text relies on the browser's own handling (`dir="auto"`).
@@ -691,8 +741,10 @@ Not shown by any of this: anything listed in the table above.
 * Single process, single user. A second instance on the same data directory refuses to
   start (operating-system file lock on `forai.lock`). The lock does not work across
   machines on a network share; do not share a data directory.
-* Export archives stay in the exports directory when a case is deleted; remove them
-  yourself if they should go too.
+* Case archives and side-by-side translation files stay in the exports directory when a
+  case is deleted, and can still be downloaded through the application by their names;
+  both hold the case's data. The deletion lists them (found by the case number in their
+  names); remove them yourself if they should go too.
 * A case database written by a newer version of the workbench is refused. One written by
   an older version is migrated in place the first time it is opened (take a copy first if
   you need the old file).

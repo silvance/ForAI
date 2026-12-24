@@ -8,6 +8,7 @@ returned: filters are the examiner's, and every count says of how many.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import sqlite3
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field
 from forai import __version__, audit
 from forai.audit import Actor
 from forai.db import tx
-from forai.errors import Invalid, NotFound
+from forai.errors import Invalid, NotFound, Unavailable
 from forai.search.filters import Scope, where
 from forai.translation import records
 from forai.translation.detect import DETECTOR_VERSION, detect
@@ -33,6 +34,7 @@ STATE_LABELS = {"none": "not translated", "model": "by a model, not reviewed",
 _SNIPPET = 240
 _MAX_ID = 2 ** 62
 MAX_EXPORT_ROWS = 20_000
+MAX_EXPORT_BYTES = 100_000_000   # of the table; one record is always written whole
 EXPORT_SUFFIX = ".translation.html"
 _STATE = ("CASE WHEN t.id IS NULL THEN 'none' WHEN t.status = 'withdrawn' THEN 'withdrawn'"
           " ELSE t.origin END")
@@ -119,8 +121,10 @@ def _counts(conn: sqlite3.Connection, cond: str, params: dict[str, Any]) -> dict
         " SUM(t.status = 'active' AND t.origin = 'model') AS model,"
         " SUM(t.status = 'active' AND t.origin = 'examiner') AS examiner,"
         " SUM(t.status = 'withdrawn') AS withdrawn,"
-        " SUM(t.status = 'active' AND json_extract(t.checks_json, '$.numbers_differ')) AS numbers_differ,"
-        " SUM(t.status = 'active' AND json_extract(t.checks_json, '$.in_part')) AS in_part"
+        " SUM(t.status = 'active' AND CASE WHEN json_valid(t.checks_json)"
+        " THEN json_extract(t.checks_json, '$.numbers_differ') END) AS numbers_differ,"
+        " SUM(t.status = 'active' AND CASE WHEN json_valid(t.checks_json)"
+        " THEN json_extract(t.checks_json, '$.in_part') END) AS in_part"
         f" FROM artifacts a{_JOIN} WHERE {cond}", params).fetchone()
     return {key: int(row[key] or 0) for key in row.keys()}
 
@@ -267,6 +271,49 @@ def _e(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
+def _row(row: sqlite3.Row, field: str) -> str:
+    """One table row. Every value is escaped, also those that are numbers in a database
+    this workbench wrote: an imported case's database was written by someone else."""
+    source = records.stored_fields(row["original_json"]).get(field, "")
+    try:
+        checks = json.loads(row["checks_json"])
+        checks = checks if isinstance(checks, dict) else {}
+    except ValueError:
+        checks = {}
+    notes = []
+    if sha256_hex(source) != row["source_sha256"]:
+        notes.append("the stored original differs from the text this translation was made of")
+    if checks.get("in_part"):
+        notes.append("covers only the beginning of the original")
+    if checks.get("numbers_differ"):
+        notes.append("digits differ from the original")
+    if checks.get("unchanged"):
+        notes.append("identical to the original")
+    if row["injection_flags"]:
+        notes.append("the record contains text that looks like instructions to an AI system")
+    if row["origin"] == "model":
+        who = (f"a model ({_e(row['model'])}), not reviewed<br><span class=\"n\">run "
+               f"{_e(row['run_uuid'])}; language guessed by the model: "
+               f"{_e(row['source_language'] or 'none given')}</span>")
+    else:
+        who = f"examiner {_e(row['created_by_name'])}<br><span class=\"n\">{_e(row['created_at'])}</span>"
+    # The time as the source wrote it, and what was made of it - never one without
+    # the other where a time zone had to be assumed.
+    status = _TS_STATUS.get(row["ts_status"], str(row["ts_status"]))
+    if not row["ts_original"]:
+        when = "no timestamp"
+    elif not row["ts_utc"]:
+        when = f"{_e(row['ts_original'])}<br>not normalised ({_e(status)})"
+    else:
+        basis = status + (f" {row['ts_tz']}" if row["ts_tz"] else "")
+        when = f"{_e(row['ts_original'])}<br>UTC {_e(row['ts_utc'])} ({_e(basis)})"
+    return (
+        f'\n<tr><td>ART-{_e(row["id"])}<br><span class="n">{when}</span></td>'
+        f'<td class="t" dir="auto">{_e(source)}</td><td class="t" dir="auto">{_e(row["text"])}</td>'
+        f'<td>{who}<br><span class="n">version {_e(row["version"])}</span>'
+        + "".join(f'<br><span class="w">{_e(note)}</span>' for note in notes) + "</td></tr>")
+
+
 def export(conn: sqlite3.Connection, exports_dir: Path, case: Any, actor: Actor,
            query: Selection) -> dict[str, Any]:
     """Write original and translation side by side as one self-contained HTML file: no
@@ -274,92 +321,99 @@ def export(conn: sqlite3.Connection, exports_dir: Path, case: Any, actor: Actor,
     cond, params, target = _selected(conn, query)
     dataset = _dataset(conn, query.dataset_id)
     counts = _counts(conn, cond, params)
-    rows = conn.execute(
+    cursor = conn.execute(
         "SELECT a.id, a.ts_utc, a.ts_original, a.ts_status, a.ts_tz, a.original_json, a.injection_flags,"
         " t.text, t.origin,"
         " t.version, t.checks_json, t.source_language, t.created_by_name, t.created_at, t.source_sha256,"
         " r.run_uuid, r.model"
         f" FROM artifacts a{_JOIN} LEFT JOIN ai_runs r ON r.id = t.ai_run_id"
-        f" WHERE {cond} AND t.status = 'active' ORDER BY a.id LIMIT :limit",
-        {**params, "limit": MAX_EXPORT_ROWS + 1}).fetchall()
-    if not rows:
+        f" WHERE {cond} AND t.status = 'active' ORDER BY a.id", params)
+    row = cursor.fetchone()
+    if row is None:
         raise Invalid("there is no translation to export for this choice", code="nothing_to_export")
-    capped = len(rows) > MAX_EXPORT_ROWS
-    rows = rows[:MAX_EXPORT_ROWS]
     head_seq, head_hash = audit.head(conn, case.case_uuid)
     now = utc_now()
-    statement = coverage(counts, query.field, target)
-    statement += (f" This file holds {len(rows)} record(s): those with a translation that has not been "
-                  "withdrawn. Records without one are not in it.")
-    if capped:
-        statement += (f" MORE EXIST: the file was cut at {MAX_EXPORT_ROWS} records; narrow the scope to "
-                      "export the rest.")
-    out = ["<!DOCTYPE html>", '<html lang="en"><head><meta charset="utf-8">',
-           '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-           'style-src \'unsafe-inline\'">',
-           f"<title>{_e(case.case_number)} - translations</title><style>{_STYLE}</style></head><body>",
-           f"<h1>Original and translation - case {_e(case.case_number)}</h1><dl>",
-           f"<dt>Dataset</dt><dd>{_e(dataset['name'])} (dataset {dataset['id']})</dd>",
-           f"<dt>Field</dt><dd>{_e(query.field)}</dd>",
-           f"<dt>Translated into</dt><dd>{_e(target)}</dd>",
-           f"<dt>Written</dt><dd>{_e(now)} by {_e(actor.name)}, ForAI Workbench {_e(__version__)}</dd>",
-           f"<dt>Audit log head</dt><dd>entry {head_seq}, {_e(head_hash)}</dd></dl>",
-           f"<p>{_e(statement)}</p>",
-           "<p>The original column is the text as stored from the source. A translation marked "
-           "&quot;by a model&quot; was produced by a language model and has not been checked by a "
-           "person; it may be wrong, incomplete or invented.</p>",
-           '<table><colgroup><col class="r"><col><col><col class="r"></colgroup><thead><tr>'
-           f"<th>Record</th><th>Original</th><th>Translation ({_e(target)})</th><th>Translation by</th>"
-           "</tr></thead><tbody>"]
-    by_model = by_examiner = 0
-    for row in rows:
-        source = records.stored_fields(row["original_json"]).get(query.field, "")
-        checks = json.loads(row["checks_json"])
-        notes = []
-        if sha256_hex(source) != row["source_sha256"]:
-            notes.append("the stored original differs from the text this translation was made of")
-        if checks.get("in_part"):
-            notes.append("covers only the beginning of the original")
-        if checks.get("numbers_differ"):
-            notes.append("digits differ from the original")
-        if checks.get("unchanged"):
-            notes.append("identical to the original")
-        if row["injection_flags"]:
-            notes.append("the record contains text that looks like instructions to an AI system")
-        if row["origin"] == "model":
-            by_model += 1
-            who = (f"a model ({_e(row['model'])}), not reviewed<br><span class=\"n\">run "
-                   f"{_e(row['run_uuid'])}; language guessed by the model: "
-                   f"{_e(row['source_language'] or 'none given')}</span>")
-        else:
-            by_examiner += 1
-            who = f"examiner {_e(row['created_by_name'])}<br><span class=\"n\">{_e(row['created_at'])}</span>"
-        # The time as the source wrote it, and what was made of it - never one without
-        # the other where a time zone had to be assumed.
-        if not row["ts_original"]:
-            when = "no timestamp"
-        elif not row["ts_utc"]:
-            when = f"{_e(row['ts_original'])}<br>not normalised ({_e(_TS_STATUS[row['ts_status']])})"
-        else:
-            basis = _TS_STATUS[row["ts_status"]] + (f" {row['ts_tz']}" if row["ts_tz"] else "")
-            when = f"{_e(row['ts_original'])}<br>UTC {_e(row['ts_utc'])} ({_e(basis)})"
-        out.append(
-            f'<tr><td>ART-{row["id"]}<br><span class="n">{when}</span></td>'
-            f'<td class="t" dir="auto">{_e(source)}</td><td class="t" dir="auto">{_e(row["text"])}</td>'
-            f'<td>{who}<br><span class="n">version {row["version"]}</span>'
-            + "".join(f'<br><span class="w">{_e(note)}</span>' for note in notes) + "</td></tr>")
-    out.append("</tbody></table></body></html>")
-    content = "\n".join(out).encode("utf-8")
     stamp = now.replace(":", "").replace("-", "")[:15]
     label = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_"
                     for ch in case.case_number).strip("._") or "case"
     path = exports_dir / f"{label}_{stamp}_{uuid.uuid4().hex[:6]}{EXPORT_SUFFIX}"
-    result = {"file_name": path.name, "sha256": sha256_hex(content), "size_bytes": len(content),
-              "records": len(rows), "by_model": by_model, "by_examiner": by_examiner, "capped": capped,
+    part = path.with_name(path.name + ".part")
+    # The table is written to a file row by row - a field can be very long, and many of
+    # them do not belong in memory at once. What stands above the table says how many
+    # rows there are, so it is written last, in front of them.
+    count = by_model = by_examiner = size = 0
+    cut = ""
+    try:
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        with part.open("wb") as body:
+            while row is not None:
+                if count >= MAX_EXPORT_ROWS:
+                    cut = f"the file was cut at {MAX_EXPORT_ROWS} records"
+                elif count and size >= MAX_EXPORT_BYTES:
+                    cut = (f"the file was cut after {count} record(s), where it had reached "
+                           f"{MAX_EXPORT_BYTES // 1_000_000} MB")
+                if cut:
+                    break
+                block = _row(row, query.field).encode("utf-8")
+                body.write(block)
+                size += len(block)
+                count += 1
+                by_model += row["origin"] == "model"
+                by_examiner += row["origin"] != "model"
+                row = cursor.fetchone()
+        cursor.close()
+        statement = coverage(counts, query.field, target)
+        statement += (f" This file holds {count} record(s): those with a translation that has not been "
+                      "withdrawn. Records without one are not in it.")
+        if cut:
+            statement += f" MORE EXIST: {cut}; narrow the scope to export the rest."
+        top = "\n".join([
+            "<!DOCTYPE html>", '<html lang="en"><head><meta charset="utf-8">',
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            'style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">',
+            f"<title>{_e(case.case_number)} - translations</title><style>{_STYLE}</style></head><body>",
+            f"<h1>Original and translation - case {_e(case.case_number)}</h1><dl>",
+            f"<dt>Dataset</dt><dd>{_e(dataset['name'])} (dataset {_e(dataset['id'])})</dd>",
+            f"<dt>Field</dt><dd>{_e(query.field)}</dd>",
+            f"<dt>Translated into</dt><dd>{_e(target)}</dd>",
+            f"<dt>Written</dt><dd>{_e(now)} by {_e(actor.name)}, ForAI Workbench {_e(__version__)}</dd>",
+            f"<dt>Audit log head</dt><dd>entry {_e(head_seq)}, {_e(head_hash)}</dd></dl>",
+            f"<p>{_e(statement)}</p>",
+            "<p>The original column is the text as stored from the source. A translation marked "
+            "&quot;by a model&quot; was produced by a language model and has not been checked by a "
+            "person; it may be wrong, incomplete or invented.</p>",
+            '<table><colgroup><col class="r"><col><col><col class="r"></colgroup><thead><tr>'
+            f"<th>Record</th><th>Original</th><th>Translation ({_e(target)})</th><th>Translation by</th>"
+            "</tr></thead><tbody>"]).encode("utf-8")
+        digest = hashlib.sha256()
+        total = 0
+        with path.open("wb") as out, part.open("rb") as body:
+            for block in (top, *iter(lambda: body.read(1 << 20), b""), b"\n</tbody></table></body></html>"):
+                digest.update(block)
+                out.write(block)
+                total += len(block)
+        part.unlink()
+    except OSError as exc:
+        cursor.close()
+        for left in (part, path):
+            try:
+                left.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise Unavailable("the file could not be written to the exports folder "
+                          f"({exc.strerror or type(exc).__name__}); nothing was recorded",
+                          code="export_not_written") from exc
+    result = {"file_name": path.name, "sha256": digest.hexdigest(), "size_bytes": total,
+              "records": count, "by_model": by_model, "by_examiner": by_examiner, "capped": bool(cut),
               "dataset_id": query.dataset_id, "field": query.field, "target_language": target,
               "audit_head_seq": head_seq}
-    with tx(conn):
-        audit.append(conn, case.case_uuid, actor, "translation.exported", object_type="dataset",
-                     object_id=query.dataset_id, payload=result)
-    path.write_bytes(content)
+    # The file first, then the entry that vouches for it: the log must not name a file
+    # that was never written.
+    try:
+        with tx(conn):
+            audit.append(conn, case.case_uuid, actor, "translation.exported", object_type="dataset",
+                         object_id=query.dataset_id, payload=result)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return {**result, "coverage_statement": statement}

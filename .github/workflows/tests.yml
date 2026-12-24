@@ -41,7 +41,7 @@ jobs:
         run: python -m ruff check . ../scripts
       - name: Import speed on this machine
         if: always()
-        run: python ../scripts/measure_import.py --rows 120000
+        run: python ../scripts/measure_import.py --rows 120000 --compare-cache
       - name: Whether a virus scanner watches files on this machine
         if: always() && runner.os == 'Windows'
         shell: pwsh

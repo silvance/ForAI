@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from forai.comms import profiles, service
 from forai.db import tx
-from forai.errors import Invalid
+from forai.errors import Conflict, Invalid
 from forai.jobs import JobContext
 from forai.rag import citations, guard, records, structured, tasks
 
@@ -130,6 +130,11 @@ def build(conn: sqlite3.Connection, thread_id: int, request: SummariseRequest,
           budget: int) -> tuple[dict[str, Any], list[structured.Record]]:
     """The thread and the stretch of its dated messages that fits, as records for the model."""
     thread = service.thread(conn, thread_id)
+    if thread["stale"]:
+        # A conversation that is being rebuilt holds some of its messages, or those of an
+        # earlier profile. A summary of it would say "messages 1 to 2 of 2" for good.
+        raise Conflict("the conversations of this dataset are out of date or being rebuilt; wait for "
+                       "that to finish (or build them), then ask again", code="conversations_stale")
     if request.from_position > thread["dated"]:
         raise Invalid(f"this conversation has {thread['dated']} message(s) with a usable time; there "
                       f"is none at position {request.from_position}", code="no_messages")
@@ -154,6 +159,11 @@ def build(conn: sqlite3.Connection, thread_id: int, request: SummariseRequest,
         batch.append(record)
         used += cost
     return thread, batch
+
+
+def identity(thread: dict[str, Any]) -> list[Any]:
+    """What a conversation is, whatever number it carries after a rebuild."""
+    return [thread["dataset_id"], thread["basis"], thread["thread_key"]]
 
 
 def coverage_statement(thread: dict[str, Any], first: int, last: int, cut: int) -> str:
@@ -184,6 +194,11 @@ def run_summary(ctx: JobContext) -> None:
     budget = structured.record_budget(model, TASK)
     with ctx.store.open_db(ctx.case) as conn:
         thread, batch = build(conn, thread_id, request, budget)
+        asked_for = ctx.params.get("thread")
+        if asked_for is not None and asked_for != identity(thread):
+            # Conversations are numbered anew when they are rebuilt.
+            raise Conflict("the conversations were rebuilt after this summary was asked for; open the "
+                           "conversation again and ask again", code="conversations_stale")
         first, last = request.from_position, request.from_position + len(batch) - 1
         ctx.set_progress(0, 1, f"asking the model about messages {first} to {last}")
         ctx.check()

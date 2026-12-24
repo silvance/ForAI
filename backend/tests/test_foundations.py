@@ -254,3 +254,22 @@ def test_every_module_can_be_imported_on_its_own() -> None:
                             timeout=300, cwd=Path(forai.__file__).resolve().parents[1])
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "", result.stdout
+
+
+def test_the_page_cache_of_an_import_is_a_setting_and_only_an_import_gets_it(tmp_path: Path) -> None:
+    from forai.db import connect
+
+    assert load_config(env={"FORAI_DATA_DIR": str(tmp_path)}).import_cache_mb == 256
+    chosen = load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_CACHE_MB": "64"})
+    assert chosen.import_cache_mb == 64
+    negative = load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_CACHE_MB": "-5"})
+    assert negative.import_cache_mb == 0
+    plain = connect(tmp_path / "a.db")
+    default = plain.execute("PRAGMA cache_size").fetchone()[0]
+    plain.close()
+    bulk = connect(tmp_path / "a.db", bulk=True, cache_mb=chosen.import_cache_mb)
+    assert bulk.execute("PRAGMA cache_size").fetchone()[0] == -64 * 1024 != default
+    bulk.close()
+    same = connect(tmp_path / "a.db", bulk=True, cache_mb=0)
+    assert same.execute("PRAGMA cache_size").fetchone()[0] == default
+    same.close()

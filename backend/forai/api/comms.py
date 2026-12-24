@@ -107,7 +107,8 @@ def summarise(body: summary.SummariseRequest, thread_id: int = Path_id(),
     budget = structured.record_budget(model, summary.TASK)
     with state.store.open_db(case) as conn:
         thread, batch = summary.build(conn, thread_id, body, budget)
-    job_id = state.jobs.submit(case, "comm_summary", {**body.model_dump(), "thread_id": thread_id},
+    job_id = state.jobs.submit(case, "comm_summary", {**body.model_dump(), "thread_id": thread_id,
+                                                      "thread": summary.identity(thread)},
                                actor, exclusive=f"comm_summary:{thread_id}")
     return {"job_id": job_id, "model": model.model.name, "warnings": model.warnings,
             "first_position": body.from_position,

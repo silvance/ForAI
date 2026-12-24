@@ -8,6 +8,7 @@ does not parse is kept in the run record and used for nothing.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
@@ -87,10 +88,77 @@ class Record:
     header: str
     text: str
     chars_total: int
+    flagged: bool = False     # the record holds instruction-like text and is asked about alone
 
     def tokens(self) -> int:
         return (prompts.estimate_tokens(guard.neutralise(self.text))
                 + prompts.estimate_tokens(self.header) + _FENCE_TOKENS)
+
+
+def flagged(artifact: sqlite3.Row) -> bool:
+    """Whether the import found text in this record that reads like an instruction to an
+    AI system."""
+    try:
+        return bool(json.loads(artifact["injection_flags"] or "[]"))
+    except ValueError:
+        return True
+
+
+def takes_alone(batch: list[Record], artifact: sqlite3.Row) -> tuple[bool, bool]:
+    """(start a new request before this record, end the request after it). A record with
+    instruction-like text is asked about in a request of its own: whatever it makes a
+    model do, it does to its own result only, which is marked - not to the results of
+    the records that would have stood beside it, which are not."""
+    if flagged(artifact):
+        return bool(batch), True
+    return False, False
+
+
+FLAGGED_ALONE = ("This record holds text that reads like an instruction to an AI system. It was "
+                 "given to the model in a request of its own, so that it could not bear on the "
+                 "result for any other record.")
+
+
+def given_before(conn: sqlite3.Connection, kind: str, up_to_run: int,
+                 match: dict[str, Any] | None = None) -> dict[int, int]:
+    """record -> in how many runs of this task it was given, up to a run number. With
+    ``match``, only runs whose retrieval record carries these values (the names are fixed
+    in code)."""
+    cond, params = ["r.kind = ?", "r.id <= ?"], [kind, up_to_run]
+    for name, value in (match or {}).items():
+        cond.append("json_extract(r.retrieval_json, ?) = ?")
+        params += [f"$.{name}", value]
+    return {row[0]: row[1] for row in conn.execute(
+        "SELECT s.artifact_id, COUNT(DISTINCT r.id) FROM ai_run_sources s JOIN ai_runs r ON r.id = s.run_id"
+        f" WHERE {' AND '.join(cond)} GROUP BY s.artifact_id", params)}
+
+
+def rounds(before: dict[int, int], phase: int) -> list[int]:
+    """The rounds a job goes through from ``phase`` on: first the records never given to
+    a model (0), then those given once without a usable result, then twice, and so on."""
+    return [times for times in sorted({0, *before.values()}) if times >= phase]
+
+
+def order_of_asking(conn: sqlite3.Connection, sql: str, params: list[Any], before: dict[int, int],
+                    phase: int, last: int, limit: int) -> list[tuple[int, int]]:
+    """(round, record id) of the records to ask about next. ``sql`` selects ``a.id`` of the
+    records without a result. Those given to a model least often come first, by record
+    number within that. A record for which a model returns nothing usable is therefore
+    asked again after the others, and cannot keep every later job from the records
+    behind it. Nothing is left out: every record without a result is in some round."""
+    out: list[tuple[int, int]] = []
+    for wanted in rounds(before, phase):
+        after = last if wanted == phase else 0
+        for row in conn.execute(f"{sql} AND a.id > ? ORDER BY a.id", [*params, after]):
+            if before.get(row[0], 0) == wanted:
+                out.append((wanted, row[0]))
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def last_run(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM ai_runs").fetchone()[0])
 
 
 @dataclass

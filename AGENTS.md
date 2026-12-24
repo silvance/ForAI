@@ -149,6 +149,14 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   recorded AI run per request, records under server-issued labels, and a server-side check
   of the reply against the record text before anything is stored. Derived results say
   how many records they rest on; anything the model produced is marked as such in the UI.
+* A batch job that asks a model about records takes them through
+  `structured.order_of_asking` (least-asked first, read from the recorded runs, so that
+  records a model will not answer for cannot hold later jobs in place) and ends a request
+  at a record with instruction-like text (`structured.takes_alone`: such a record is asked
+  about alone, so that it cannot bear on results that carry no mark).
+* What a model produced and cannot be built again (ratings, translations, suggested
+  names) is compared by `forai.integrity` with the run it came from, in both directions.
+  The log holds exactly one entry per version of a record; verification reports a second.
 * Bump `EXTRACTOR_VERSION` in `forai/entities/extract.py` when the patterns' output for
   the same text would change, `DERIVER_VERSION` in `forai/comms/derive.py` when the
   conversations built from the same records and profile would change, and
@@ -165,8 +173,12 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   any version of a translation, and no record is left out of the queue for its script
   or for having no translation.
 * A file written for use outside the workbench (`forai/translation/service.py::export`)
-  escapes every value, contains no script and no external reference, and is served as a
-  download only; its hash goes into the audit log.
+  escapes every value - numbers too: the database may be an imported one - contains no
+  script and no external reference, is written row by row with a limit on its size, and
+  is served as a download only; it is written first and its hash logged after.
+* A stored value is of the kind its column declares because this software writes nothing
+  else and `forai/cases.py::_check_imported_values` refuses an archive that differs. A
+  new column of JSON is named `*_json` so that the check covers it.
 * `forai.integrity` must not import, directly or through another module, anything that
   imports `forai.jobs` (`tests/test_foundations.py` imports every module on its own).
 * Importer output must be deterministic; bump the importer's `version` when output for
@@ -221,7 +233,11 @@ is not finished because it works on Linux.
   for about two seconds), so a short connect timeout expires first; a pipe holds a few
   kilobytes, so a child process whose output nobody reads stops; in Windows PowerShell
   5.1 the exit code of `native | Select-Object -First 1` cannot be relied on (the
-  installer took a working Python for a missing one).
+  installer took a working Python for a missing one); `Path.write_text` turns every
+  `"\n"` into `"\r\n"` there, also inside a quoted CSV field, so a test that compares a
+  stored field with the text it wrote passes `newline="\n"`; and an import is several
+  times slower there than on Linux (`scripts/measure_import.py`, figures in
+  `docs/KNOWN_LIMITATIONS.md`), so a time limit sized on Linux fails on Windows.
 * Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
   text file; no file kept open across a rename, delete or case export (Windows refuses
   those while a handle or a memory map is open); read-only files need `force_rmtree`;

@@ -93,10 +93,14 @@ def _batch(conn: sqlite3.Connection, ids: list[int], budget: int) -> list[struct
         while record.tokens() > budget and len(record.text) > 200:
             record.text = record.text[:len(record.text) // 2]
         cost = record.tokens()
-        if batch and used + cost > budget:
+        before, after = structured.takes_alone(batch, artifact)
+        if before or (batch and used + cost > budget):
             break
+        record.flagged = after
         batch.append(record)
         used += cost
+        if after:
+            break
     return batch
 
 
@@ -127,11 +131,17 @@ def run_assessment(ctx: JobContext) -> None:
             raise RuntimeError("the criterion was reworded while this job was waiting; ratings belong "
                                "to a wording, so start again")
         model, budget, values = prepare(ctx.store, criterion)
-        pending = [row[0] for row in conn.execute(
-            f"SELECT a.id FROM artifacts a WHERE {cond} AND a.id > ? AND a.id NOT IN"
-            " (SELECT artifact_id FROM triage_assessments WHERE criteria_uuid = ? AND"
-            " wording_sha256 = ?) ORDER BY a.id LIMIT ?",
-            [*params, last, item_uuid, wording, request.max_records - asked])]
+        phase = int(ctx.checkpoint.get("phase", 0))
+        runs_before = int(ctx.checkpoint.get("runs_before", structured.last_run(conn)))
+        order = structured.order_of_asking(
+            conn, f"SELECT a.id FROM artifacts a WHERE {cond} AND a.id NOT IN"
+            " (SELECT artifact_id FROM triage_assessments WHERE criteria_uuid = ? AND wording_sha256 = ?)",
+            [*params, item_uuid, wording],
+            structured.given_before(conn, TASK.id, runs_before,
+                                    {"criteria_uuid": item_uuid, "wording_sha256": wording}),
+            phase, last, request.max_records - asked)
+        phases = {artifact_id: found for found, artifact_id in order}
+        pending = [artifact_id for _, artifact_id in order]
         total = asked + len(pending)
         ctx.set_progress(asked, total, "asking the model to rate records")
         one_by_one = unusable_run = 0
@@ -140,7 +150,8 @@ def run_assessment(ctx: JobContext) -> None:
             cut = sum(1 for r in batch if len(r.text) < r.chars_total)
             statement = (f"{len(batch)} record(s) were given to the model, taken in order of record "
                          "number from those in scope it had not rated under this wording of the "
-                         "criterion. No search chose them.")
+                         "criterion - those it had been asked about before without a usable reply "
+                         "after all others. No search chose them.")
             if cut:
                 statement += f" {cut} of them were given in part only."
             return {"mode": "batch", "task": TASK.id, "criteria_uuid": item_uuid,
@@ -149,7 +160,8 @@ def run_assessment(ctx: JobContext) -> None:
                     "context_window": model.options.num_ctx, "coverage_statement": statement}
 
         def checkpoint() -> dict[str, Any]:
-            return {"last_artifact_id": last, "asked": asked, "wording_sha256": wording, **totals}
+            return {"last_artifact_id": last, "phase": phase, "runs_before": runs_before, "asked": asked,
+                    "wording_sha256": wording, **totals}
 
         while pending:
             ctx.check()
@@ -177,6 +189,8 @@ def run_assessment(ctx: JobContext) -> None:
             checked = check(batch, outcome.data) if outcome.data is not None else {
                 "assessments": [], "dropped": {}, "not_assessed": [r.label for r in batch]}
             warnings = list(model.warnings)
+            if batch[0].flagged:
+                warnings.append(structured.FLAGGED_ALONE)
             if outcome.unusable:
                 warnings.append(f"The reply could not be used: {outcome.unusable}.")
             if checked["not_assessed"] and outcome.status == "completed":
@@ -205,6 +219,7 @@ def run_assessment(ctx: JobContext) -> None:
                 totals["dropped"] += sum(checked["dropped"].values())
                 if outcome.status == "completed":
                     last = batch[-1].artifact_id
+                    phase = phases[last]
                     asked += len(batch)
                     pending = pending[len(batch):]
                 ctx.set_progress(asked, total)

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -101,7 +101,6 @@ function recordOf(id: number): TranslationRecord {
       scripts: [{ script: "Cyrillic", letters: 22 }],
       language: "",
       language_basis: "the script does not determine the language",
-      truncated: false,
     },
     current: id === 2 ? history[0] ?? null : null,
     history: id === 2 ? history : [],
@@ -172,7 +171,7 @@ function install() {
       }
       const one = /\/translation\/records\/(\d+)/.exec(url);
       if (one && method === "PUT") {
-        history = [version({ id: 2, version: 2, origin: "examiner", text: body.text ?? history[0].text, status: body.status ?? "active", ai_run_id: null, model: "", note: body.note ?? "", checks: { numbers_missing: [], numbers_added: [], numbers_differ: false, unchanged: false, in_part: false } }), ...history];
+        history = [version({ id: history.length + 1, version: history.length + 1, origin: "examiner", text: body.text ?? history[0].text, status: body.status ?? "active", ai_run_id: null, model: "", note: body.note ?? "", checks: { numbers_missing: [], numbers_added: [], numbers_differ: false, unchanged: false, in_part: false } }), ...history];
         return json(200, { item: history[0] });
       }
       if (one) return json(200, recordOf(Number(one[1])));
@@ -349,11 +348,23 @@ describe("TranslationPage", () => {
     await waitFor(() => expect(mine).toHaveValue(HOSTILE));
     expect(screen.getByRole("button", { name: "Confirm the model's text as my version" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Withdraw the translation" })).toBeDisabled();
+    // The model guessed "Russian". That is shown as its guess and is not put into the
+    // examiner's own statement of the language for them.
+    expect(screen.getByLabelText("Language of the original")).toHaveValue("");
+    // The model's version covers the whole text, so there is nothing to ask about that.
+    expect(screen.queryByRole("checkbox", { name: /covers the whole original/ })).toBeNull();
     await userEvent.clear(mine);
     await userEvent.type(mine, "Bring 12 pallets to the gate at 23:30.");
     await userEvent.click(screen.getByRole("button", { name: "Save as my version" }));
     await waitFor(() =>
-      expect(last(calls, "/translation/records/2").body).toMatchObject({ field: "text", target_language: "English", expected_version: 1, text: "Bring 12 pallets to the gate at 23:30." }),
+      expect(last(calls, "/translation/records/2").body).toMatchObject({
+        field: "text",
+        target_language: "English",
+        expected_version: 1,
+        text: "Bring 12 pallets to the gate at 23:30.",
+        source_language: "",
+        covers_whole_text: false,
+      }),
     );
     const versions = await screen.findByRole("list", { name: "All versions" });
     expect(within(versions).getAllByRole("listitem")).toHaveLength(2);
@@ -362,6 +373,23 @@ describe("TranslationPage", () => {
     await userEvent.type(screen.getByLabelText("Note"), "wrong field");
     await userEvent.click(screen.getByRole("button", { name: "Withdraw the translation" }));
     await waitFor(() => expect(last(calls, "/translation/records/2").body).toMatchObject({ status: "withdrawn", note: "wrong field", expected_version: 2 }));
+  });
+
+  it("keeps a version of the beginning marked as that unless the examiner says theirs covers all of it", async () => {
+    const calls = install();
+    history = [version({ chars_given: 10, checks: { numbers_missing: [], numbers_added: [], numbers_differ: false, unchanged: false, in_part: true } })];
+    show({ ...CHOSEN, r: "2" });
+    const whole = await screen.findByRole("checkbox", { name: /My version covers the whole original/ });
+    expect(whole).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Confirm the model's text as my version" }));
+    await waitFor(() => expect(last(calls, "/translation/records/2").body).toMatchObject({ covers_whole_text: false, expected_version: 1 }));
+
+    history = [version({ chars_given: 10, checks: { numbers_missing: [], numbers_added: [], numbers_differ: false, unchanged: false, in_part: true } })];
+    cleanup();
+    show({ ...CHOSEN, r: "2" });
+    await userEvent.click(await screen.findByRole("checkbox", { name: /My version covers the whole original/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm the model's text as my version" }));
+    await waitFor(() => expect(last(calls, "/translation/records/2").body).toMatchObject({ covers_whole_text: true }));
   });
 
   it("asks the model about one record on request", async () => {

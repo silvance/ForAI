@@ -324,7 +324,12 @@ handled as a suggestion:
   anything else it returned is dropped and counted;
 * each request is an AI run, recorded like an answer in *AI Analysis* (prompt, reply,
   model, what was dropped); the link *AI run #n* beside a mention opens it;
-* everything kept is marked **Model-suggested**, never as a pattern find.
+* everything kept is marked **Model-suggested**, never as a pattern find;
+* a record containing text that reads like an instruction to an AI system is given to
+  the model in a request of its own, so that it cannot bear on the names found in other
+  records;
+* asked again, the model is given first the records it has not been given before, and
+  only then those it was given without an answer.
 
 The model will miss names and will take other words for names - on the demonstration data
 the scripted stand-in "finds" *Harbor Lane* as a person. Use the list to decide which
@@ -397,7 +402,10 @@ instruction-like-text marks, and `ART-n`, which opens the source record.
 
 **Summarise with the model…** gives the configured local model the messages of the
 conversation in order of time, from a position you choose, as many as fit its context
-window (at most 200; of a long message the first 2,000 characters). The request and reply
+window (at most 200; of a long message the first 2,000 characters). It is refused while
+the conversations of that dataset are out of date or being rebuilt (*Build
+conversations* first): a summary of half a conversation would otherwise stand as one of
+the whole. The request and reply
 are recorded as an AI run. What comes back is shown as *AI-generated — requires examiner
 review*, with:
 
@@ -448,7 +456,13 @@ What the workbench does with the reply:
 * a record the model did not answer for stays **Not assessed**. That is not a rating,
   and it is not "low";
 * of a long record the model is given the first 6,000 characters; the record then says it
-  was rated from its beginning only.
+  was rated from its beginning only;
+* a record containing text that reads like an instruction to an AI system is given to
+  the model in a request of its own, so that it cannot bear on the rating of the records
+  it would have stood beside. It is listed first whatever rating comes back;
+* started again, a job takes first the records the model has not been given under this
+  wording, and only then those it was given without rating them. If a job stops because
+  three replies in a row could not be used, starting it again goes on behind them.
 
 ### The queue
 
@@ -522,12 +536,19 @@ is an AI run in the audit log, with the complete prompt and reply.
   difference - read it); a translation identical to the original is marked; a long text
   is given from its beginning only and the translation says that it covers a part.
   Passing these checks does not make a translation right.
-* A text for which the model returned nothing usable stays "not translated".
-* The language the model names for the original is shown as its guess.
+* A text for which the model returned nothing usable stays "not translated". The next
+  batch takes first the texts no batch has given to the model, and those texts again
+  only after them; if a batch stops because three replies in a row could not be used,
+  start it again and it goes on behind them.
+* The language the model names for the original is shown as its guess. It is never put
+  into your own statement of the language.
 * A record containing text that reads like an instruction to an AI system is marked: a
-  model may have followed the instruction instead of translating it.
+  model may have followed the instruction instead of translating it. It is given to the
+  model in a request of its own, so that it cannot change the translation of another
+  record.
 * **Ask the model** in the record pane translates one record, also when it already has a
-  translation: a new version is added and nothing is replaced.
+  translation: a new version is added and nothing is replaced. If you save a version of
+  your own while the model works, the model's is not stored.
 
 ### Your version
 
@@ -538,12 +559,17 @@ your name; all versions, the model's included, stay listed with who made them an
 **Withdraw the translation** needs a reason and keeps the versions. A batch never asks
 the model about a record that already has any version.
 
+Where the current version covers only the beginning of a long text, yours is recorded as
+covering the same part - confirming a model's text does not make it a translation of
+the whole. Tick **My version covers the whole original** if you translated all of it.
+
 ### The side-by-side file
 
 **Side-by-side file…** writes one HTML file to the exports folder with original and
 translation in two columns, for the records that have a translation: who or what made
 each one, the model and run for a model's, and what the checks found. Its first lines
-say how many records of how many it holds. The file contains no script and refers to
+say how many records of how many it holds, and whether it was cut (at 20,000 records or
+about 100 MB; narrow the scope to write the rest). The file contains no script and refers to
 nothing outside itself; its SHA-256 is shown and recorded in the audit log.
 
 The record view everywhere lists which fields of a record have a translation, with a

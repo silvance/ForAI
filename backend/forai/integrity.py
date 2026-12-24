@@ -18,6 +18,7 @@ from forai import annotations, audit
 from forai.comms import profiles as comm_profiles
 from forai.db.core import SchemaError, reference_fingerprint, schema_fingerprint
 from forai.entities import identities
+from forai.entities import suggested as suggested_names
 from forai.translation import records as translation_records
 from forai.triage import criteria as triage_criteria
 from forai.triage import ratings as triage_ratings
@@ -79,6 +80,19 @@ def _payload(entry: sqlite3.Row) -> dict[str, Any]:
 
 
 def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
+    """The whole check on one view of the database. Without that, a job that stores a
+    record between the reading of the log and the reading of a table would make an honest
+    row look like one the log does not know."""
+    if conn.in_transaction:
+        return _verify_case(conn, case_uuid)
+    conn.execute("BEGIN")
+    try:
+        return _verify_case(conn, case_uuid)
+    finally:
+        conn.execute("ROLLBACK")
+
+
+def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     result = audit.verify(conn, case_uuid, check_ai_runs=True)
     problems: list[dict[str, Any]] = result["problems"]
     not_checked: list[str] = []
@@ -103,8 +117,19 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     profile_hashes: dict[tuple[str, int], str] = {}
     criteria_hashes: dict[tuple[str, int], str] = {}
     decision_hashes: dict[tuple[str, int, int], str] = {}
-    translation_hashes: dict[int, str] = {}
+    translation_hashes: dict[tuple[Any, ...], tuple[str, str]] = {}
     reviews: dict[str, list[list[str]]] = {}
+
+    def logged(hashes: dict[Any, Any], key: Any, value: Any, what: str, seq: int) -> None:
+        """One entry per version: the application writes exactly one. A second entry for
+        the same version would let a changed record be vouched for by a hash added later
+        while the earlier entries stay as they were."""
+        if key in hashes:
+            problem(audit_seq=seq,
+                    problem=f"the audit log holds a second entry for the same version of {what}")
+        else:
+            hashes[key] = value
+
     for entry in conn.execute(
             "SELECT seq, action, object_id, payload_json FROM audit_log WHERE action IN"
             " ('dataset.ingested','dataset.ingest_failed','dataset.ingest_cancelled',"
@@ -124,23 +149,31 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
         elif action in ("annotation.saved", "identity.saved"):
             version = payload.get("version")
             if isinstance(version, int):
-                hashes = annotation_hashes if action == "annotation.saved" else identity_hashes
-                hashes[(str(payload.get("item_uuid")), version)] = str(payload.get("content_sha256"))
+                notes = action == "annotation.saved"
+                logged(annotation_hashes if notes else identity_hashes,
+                       (str(payload.get("item_uuid")), version), str(payload.get("content_sha256")),
+                       "a note, bookmark or finding" if notes else "an identity group", entry["seq"])
         elif action == "comms.profile.saved":
             if isinstance(payload.get("version"), int):
-                profile_hashes[(str(payload.get("dataset_id")), payload["version"])] = str(
-                    payload.get("content_sha256"))
+                logged(profile_hashes, (str(payload.get("dataset_id")), payload["version"]),
+                       str(payload.get("content_sha256")), "a conversation profile", entry["seq"])
         elif action == "translation.saved":
-            if str(entry["object_id"]).isdigit():
-                translation_hashes[int(entry["object_id"])] = str(payload.get("content_sha256"))
+            # By what the version is, not by its row number: a row number can be used again
+            # after a row was removed behind the application.
+            logged(translation_hashes,
+                   (payload.get("artifact_id"), payload.get("field"), payload.get("target_language"),
+                    payload.get("version")),
+                   (str(entry["object_id"]), str(payload.get("content_sha256"))), "a translation",
+                   entry["seq"])
         elif action == "triage.criteria.saved":
             if isinstance(payload.get("version"), int):
-                criteria_hashes[(str(payload.get("item_uuid")), payload["version"])] = str(
-                    payload.get("content_sha256"))
+                logged(criteria_hashes, (str(payload.get("item_uuid")), payload["version"]),
+                       str(payload.get("content_sha256")), "a triage criterion", entry["seq"])
         elif action == "triage.decision.saved":
             if isinstance(payload.get("version"), int) and isinstance(payload.get("artifact_id"), int):
-                decision_hashes[(str(payload.get("criteria_uuid")), payload["artifact_id"],
-                                 payload["version"])] = str(payload.get("content_sha256"))
+                logged(decision_hashes, (str(payload.get("criteria_uuid")), payload["artifact_id"],
+                                         payload["version"]),
+                       str(payload.get("content_sha256")), "a triage decision", entry["seq"])
         else:
             reviews.setdefault(entry["object_id"], []).append(
                 [str(payload.get("status")), str(payload.get("note"))])
@@ -229,8 +262,15 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
     for found in translation_problems:
         problem(**found)
 
+    # 9. Names suggested by a model, and which records a model answered for, against the
+    # runs: unlike the identifiers found by patterns they cannot be built again.
+    name_problems, names_checked = suggested_names.verify(conn)
+    for found in name_problems:
+        problem(**found)
+
     result.update({
         "ok": not problems,
+        "suggested_names_checked": names_checked,
         "conversation_profiles_checked": profiles_checked,
         "triage_criteria_checked": criteria_checked,
         "triage_decisions_checked": decisions_checked,
@@ -250,7 +290,9 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "every version of every bookmark, note, finding, identity group, conversation "
             "profile, triage criterion, triage decision and translation against the content hash "
             "logged when it was written",
-            "every triage rating and every translation by a model against the AI run it came from",
+            "every triage rating, every translation by a model and every name suggested by a model "
+            "(with the list of records a model answered for) against the AI run it came from",
+            "that the log holds one entry, not more, for each version of each of these records",
             "the database structure, including the triggers that refuse changes",
         ],
         "does_not_cover": [
@@ -258,8 +300,9 @@ def verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "the full-text and vector indexes, which are derived and can be rebuilt, and the list "
             "of passages embedded from their beginning only (vector_truncations), which decides "
             "what a coverage statement says about them",
-            "the list of identifiers found in records and where they stand (entities, "
-            "entity_mentions), which is derived, can be rebuilt, and whose extent every result states",
+            "the list of identifiers found in records by patterns and where they stand (entities, "
+            "entity_mentions with source 'pattern'), which is derived, can be rebuilt, and whose "
+            "extent every result states",
             "the conversations built from records under a profile (comm_threads, comm_messages, "
             "comm_participants), which are derived and rebuilt when the profile changes",
             "the count of letters by writing system (artifact_scripts), which is derived and can be "

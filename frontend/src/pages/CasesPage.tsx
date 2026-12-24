@@ -99,7 +99,7 @@ function DeleteCaseDialog({ item, onClose }: { item: CaseListItem; onClose: () =
       const kept = result?.exports_remaining?.length ?? 0;
       app.notify(
         kept > 0
-          ? `Case ${item.case_number} deleted. ${kept} export archive(s) of it remain in the exports folder; remove them yourself if they should go too.`
+          ? `Case ${item.case_number} deleted. ${kept} file(s) exported from it (archives, translation files) remain in the exports folder and still hold its data; remove them yourself if they should go too.`
           : `Case ${item.case_number} deleted.`,
         kept > 0 ? "info" : "ok",
       );

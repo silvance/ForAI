@@ -114,6 +114,26 @@ def test_archive_with_altered_database_structure_is_refused(env, exported, state
     assert list(env.config.tmp_dir.glob("import-*")) == []
 
 
+@pytest.mark.parametrize("table, statement", [
+    # A column declared INTEGER takes a text, and the text passes "byte_size >= 0"-like checks.
+    ("datasets", "UPDATE datasets SET record_count = '<form action=x>'"),
+    ("artifacts", "UPDATE artifacts SET original_json = '{not json' WHERE id = 1"),
+    ("artifacts", "UPDATE artifacts SET artifact_type = CAST('chat' AS BLOB) WHERE id = 1"),
+    ("audit_log", "INSERT INTO audit_log (seq, ts, actor_name, actor_id, action, payload_json,"
+                  " software_version, prev_hash, entry_hash) SELECT MAX(seq) + 1, ts, actor_name, actor_id,"
+                  " action, 'broken', software_version, entry_hash, 'x' FROM audit_log"),
+])
+def test_archive_with_values_of_another_kind_than_the_columns_declare_is_refused(
+        env, exported, table: str, statement: str) -> None:
+    case, archive = exported
+    hostile = rebuild(archive, env.tmp, forced(statement, table=table))
+    response = import_(env, hostile)
+    assert response.status_code == 422, response.text
+    assert "of a kind its own structure does not allow" in response.json()["error"]["message"]
+    assert env.client.get(f"/api/cases/{case}").status_code == 404
+    assert not (env.config.cases_dir / case).exists()
+
+
 def test_archive_cannot_point_the_vector_store_at_another_file(env, exported, fake) -> None:
     case, archive = exported
     victim = env.tmp / "imports" / "evidence.bin"
@@ -531,6 +551,9 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
                                                   "expected_version": 0, "status": "deleted"}),
         ("PUT", f"{base}/translation/records/{huge}", {"field": "x", "target_language": "English",
                                                        "expected_version": 0, "text": "x"}),
+        ("PUT", f"{base}/translation/records/1", {"field": tr["field"], "target_language": "English",
+                                                  "expected_version": 0, "text": "x",
+                                                  "covers_whole_text": "perhaps"}),
         ("POST", f"{base}/translation/export", {}),
         ("POST", f"{base}/translation/export", tr),
         ("POST", f"{base}/translation/export", {**tr, "dataset_id": 99}),

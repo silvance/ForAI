@@ -80,10 +80,41 @@ def _check_imported_database(path: Path) -> None:
             raise Invalid("the case database in this archive fails SQLite's integrity check")
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Invalid("the case database in this archive has inconsistent references")
+        _check_imported_values(conn)
     except sqlite3.Error as exc:
         raise Invalid("archive does not contain a readable case database") from exc
     finally:
         conn.close()
+
+
+_STORAGE = {"INTEGER": "'integer'", "TEXT": "'text'", "REAL": "'real', 'integer'"}
+
+
+def _check_imported_values(conn: sqlite3.Connection) -> None:
+    """Refuse a case database that holds a value of another kind than its column declares.
+
+    SQLite stores a text in a column declared INTEGER, and a text passes a check such as
+    ``version >= 1``. This software never writes one, and its code reads these columns
+    as what they are declared to be - a number that is written into a file, a column of
+    JSON that a query takes apart. The tables and columns are those of the structure
+    checked just before, so their names are this software's own."""
+    tables = [row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        " AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name")]
+    for table in tables:
+        tests = []
+        for column in conn.execute(f'PRAGMA table_info("{table}")'):
+            name = '"' + column[1].replace('"', '""') + '"'
+            kinds = _STORAGE.get((column[2] or "").upper())
+            if kinds:
+                tests.append(f"typeof({name}) NOT IN ('null', {kinds})")
+            if column[1].endswith("_json"):
+                tests.append(f"({name} IS NOT NULL AND NOT json_valid({name}))")
+        if tests and conn.execute(
+                f'SELECT 1 FROM "{table}" WHERE {" OR ".join(tests)} LIMIT 1').fetchone() is not None:
+            raise Invalid("the case database in this archive holds values of a kind its own structure "
+                          "does not allow (a text where a number belongs, or a broken structured "
+                          "value); it was not imported")
 
 
 def _check_imported_rows(conn: sqlite3.Connection) -> None:
@@ -157,7 +188,7 @@ class CaseStore:
         """A connection to this case's database, and to nothing else."""
         if not case.db_path.is_file():
             raise NotFound("case database is missing")
-        conn = connect(case.db_path, bulk=bulk)
+        conn = connect(case.db_path, bulk=bulk, cache_mb=self.config.import_cache_mb if bulk else 0)
         try:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version != latest_version("case"):
@@ -272,11 +303,13 @@ class CaseStore:
                         (utc_now(), case.case_uuid))
 
     def exports_of(self, case: CaseRef) -> list[str]:
-        """Export archives of this case still in the exports directory."""
+        """Files written from this case still in the exports directory: its archives and
+        its side-by-side translation files, which hold evidence text too. They are found
+        by the case number in their names."""
         if not self.config.exports_dir.is_dir():
             return []
         pattern = re.compile(re.escape(_safe_label(case.case_number))
-                             + r"_\d{8}T\d{6}(?:_[0-9a-f]{6})?\.forai-case\.zip")
+                             + r"_\d{8}T\d{6}(?:_[0-9a-f]{6})?\.(?:forai-case\.zip|translation\.html)")
         return sorted(p.name for p in self.config.exports_dir.iterdir()
                       if p.is_file() and pattern.fullmatch(p.name))
 

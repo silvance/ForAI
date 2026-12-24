@@ -70,7 +70,7 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `annotations` | the examiner's bookmarks, notes and findings: one row per **version** of an item | append-only (triggers) |
 | `annotation_links` | which records and AI runs each version refers to | append-only (triggers) |
 | `entities` | one row per identifier: `kind` and normalised `value`, unique together | derived, **not** protected |
-| `entity_mentions` | where an identifier stands: record, character offsets in `search_text`, the text as written, `source` (`pattern` or `model`) and, for `model`, the AI run that suggested it | derived, **not** protected: pattern rows are deleted and rebuilt when the extractor version changes |
+| `entity_mentions` | where an identifier stands: record, character offsets in `search_text`, the text as written, `source` (`pattern` or `model`) and, for `model`, the AI run that suggested it | pattern rows are derived, **not** protected: deleted and rebuilt when the extractor version changes. Rows with `source = 'model'` cannot be built again; verification compares them, and `entity_model_passes`, with the AI runs they name |
 | `entity_extractor_state` | single row: extractor version, the highest record id examined, how many records hit the per-record limit | updatable |
 | `entity_model_passes` | records a model has answered for when asked for names, with the run and how much of the record's text it was shown | derived, **not** protected |
 | `identity_groups` | the examiner's groups of identifiers: one row per **version** of a group, members as (kind, value) pairs | append-only (triggers) |
@@ -182,12 +182,22 @@ stored carry a hash of what was stored, and verification recomputes it from the 
   `translation.saved` entry; every version made by a model against the translation
   recorded (by hash) in the validation record of the AI run it names, and every
   translation a run recorded as stored against the table; that no version is missing;
+* every name a model suggested (`entity_mentions` with source `model`) and every row of
+  `entity_model_passes` against the `accepted` names in the validation record of the run
+  it names, and every accepted name against the table;
+* that the log holds exactly one entry for each version of each record it vouches for by
+  version (a second one is reported);
 * the schema (tables, indexes, triggers) against the one this software creates for the
   database's version.
 
+The declared type of a column is not enforced by SQLite (a column declared `INTEGER`
+stores a text it is given). This software writes values of the declared kind only, and
+an imported case database that holds anything else - or a `*_json` column that is not
+JSON - is refused at import (`forai/cases.py::_check_imported_values`).
+
 The result lists what was covered (`covers`), what verification does not look at
 (`does_not_cover`: source files on disk, the full-text and vector indexes, the list of
-identifiers found in records (`entities`, `entity_mentions`), the conversations built
+identifiers found in records by patterns (`entities`, `entity_mentions` with source `pattern`), the conversations built
 from profiles (`comm_threads`, `comm_messages`, `comm_participants`), the count of letters
 by writing system (`artifact_scripts`), files written to the exports directory, case details,
 evidence item descriptions, the grouping of AI questions, job history, and replacement of the whole

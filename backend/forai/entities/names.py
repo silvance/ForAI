@@ -107,10 +107,14 @@ def _batch(conn: sqlite3.Connection, ids: list[int], budget: int) -> list[struct
         while record.tokens() > budget and len(record.text) > 200:
             record.text = record.text[:len(record.text) // 2]
         cost = record.tokens()
-        if batch and used + cost > budget:
+        before, after = structured.takes_alone(batch, artifact)
+        if before or (batch and used + cost > budget):
             break
+        record.flagged = after
         batch.append(record)
         used += cost
+        if after:
+            break
     return batch
 
 
@@ -126,10 +130,14 @@ def run_name_suggestion(ctx: JobContext) -> None:
     totals = {key: int(ctx.checkpoint.get(key, 0)) for key in ("answered", "names", "dropped", "runs")}
     unusable_run = 0
     with ctx.store.open_db(ctx.case) as conn:
-        pending = [row[0] for row in conn.execute(
-            f"SELECT a.id FROM artifacts a WHERE {cond} AND a.id > ? AND a.id NOT IN"
-            " (SELECT artifact_id FROM entity_model_passes) ORDER BY a.id LIMIT ?",
-            [*params, last, request.max_records - asked])]
+        phase = int(ctx.checkpoint.get("phase", 0))
+        runs_before = int(ctx.checkpoint.get("runs_before", structured.last_run(conn)))
+        order = structured.order_of_asking(
+            conn, f"SELECT a.id FROM artifacts a WHERE {cond} AND a.id NOT IN"
+            " (SELECT artifact_id FROM entity_model_passes)", list(params),
+            structured.given_before(conn, TASK.id, runs_before), phase, last, request.max_records - asked)
+        phases = {artifact_id: found for found, artifact_id in order}
+        pending = [artifact_id for _, artifact_id in order]
         total = asked + len(pending)
         ctx.set_progress(asked, total, "asking the model for names")
         cache: dict[tuple[str, str], int] = {}
@@ -151,12 +159,15 @@ def run_name_suggestion(ctx: JobContext) -> None:
                                     "run_warnings": [*model.warnings, "This run gave nothing usable; "
                                                      "the records were asked again one at a time."]})
                     totals["runs"] += 1
-                    ctx.save(conn, {"last_artifact_id": last, "asked": asked, **totals})
+                    ctx.save(conn, {"last_artifact_id": last, "phase": phase, "runs_before": runs_before,
+                                    "asked": asked, **totals})
                 one_by_one = len(batch)
                 continue
             checked = check(batch, outcome.data) if outcome.data is not None else {
                 "accepted": {}, "dropped": {}, "not_assessed": [r.label for r in batch]}
             warnings = list(model.warnings)
+            if batch[0].flagged:
+                warnings.append(structured.FLAGGED_ALONE)
             if outcome.unusable:
                 warnings.append(f"The reply could not be used: {outcome.unusable}.")
             if checked["not_assessed"] and outcome.status == "completed":
@@ -192,10 +203,12 @@ def run_name_suggestion(ctx: JobContext) -> None:
                 totals["dropped"] += sum(checked["dropped"].values())
                 if outcome.status == "completed":
                     last = batch[-1].artifact_id
+                    phase = phases[last]
                     asked += len(batch)
                     pending = pending[len(batch):]
                 ctx.set_progress(asked, total)
-                ctx.save(conn, {"last_artifact_id": last, "asked": asked, **totals})
+                ctx.save(conn, {"last_artifact_id": last, "phase": phase, "runs_before": runs_before,
+                                    "asked": asked, **totals})
             if outcome.status != "completed":
                 raise RuntimeError(f"the model could not be asked: {outcome.error} (the failed run is "
                                    f"recorded; {asked} of {total} record(s) were asked before it)")
@@ -215,7 +228,8 @@ def run_name_suggestion(ctx: JobContext) -> None:
 def _retrieval(batch: list[structured.Record], model: structured.ModelContext) -> dict[str, Any]:
     cut = sum(1 for r in batch if len(r.text) < r.chars_total)
     statement = (f"{len(batch)} record(s) were given to the model, taken in order of record number "
-                 "from those in scope it had not answered for. No search chose them.")
+                 "from those in scope it had not answered for - those it had been asked about before "
+                 "without a usable reply after all others. No search chose them.")
     if cut:
         statement += f" {cut} of them were given in part only."
     return {"mode": "batch", "task": TASK.id, "records": len(batch), "records_in_part": cut,

@@ -1198,7 +1198,6 @@ export interface TranslationRecord {
     scripts: { script: string; letters: number }[];
     language: string;
     language_basis: string;
-    truncated: boolean;
   };
   current?: TranslationVersion | null;
   history?: TranslationVersion[];

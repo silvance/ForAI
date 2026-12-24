@@ -12,7 +12,7 @@ import unicodedata
 from functools import lru_cache
 from typing import Any
 
-DETECTOR_VERSION = "1"
+DETECTOR_VERSION = "2"   # 2: all of a text is counted, not its first 20,000 characters
 
 # The first word of a letter's Unicode name is its script for every script named here.
 _SCRIPTS = {
@@ -29,7 +29,6 @@ _SCRIPTS = {
 _LANGUAGE_OF = {"Hiragana": "Japanese", "Katakana": "Japanese", "Hangul": "Korean", "Thai": "Thai",
                 "Greek": "Greek", "Georgian": "Georgian", "Armenian": "Armenian", "Khmer": "Khmer",
                 "Lao": "Lao", "Sinhala": "Sinhala", "Thaana": "Dhivehi"}
-MAX_CHARS = 20_000  # characters of a text that are looked at
 
 
 @lru_cache(maxsize=8192)
@@ -50,7 +49,7 @@ def detect(text: str) -> dict[str, Any]:
     """Letters counted by script, most frequent first, and the language where the script
     decides it. ``language`` is "" when it does not - which is the usual case."""
     counts: dict[str, int] = {}
-    for ch in text[:MAX_CHARS]:
+    for ch in text:
         script = _script(ch)
         if script:
             counts[script] = counts.get(script, 0) + 1
@@ -68,5 +67,5 @@ def detect(text: str) -> dict[str, Any]:
         if main in _LANGUAGE_OF and counts[main] * 2 > letters:
             language, basis = _LANGUAGE_OF[main], f"{main} script is used for {_LANGUAGE_OF[main]}"
     return {"letters": letters, "scripts": scripts, "language": language, "language_basis": basis,
-            "examined_chars": min(len(text), MAX_CHARS), "truncated": len(text) > MAX_CHARS,
+            "examined_chars": len(text),
             "detector_version": DETECTOR_VERSION}

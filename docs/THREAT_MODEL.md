@@ -109,9 +109,25 @@ amount is flagged. None of this detects a fluent mistranslation: only a person w
 reads the language can. (2) Text from records and from a model written into a file that
 is opened outside the workbench. Controls: the side-by-side file escapes every value,
 contains no script and no external reference, carries a policy line forbidding both,
-and is served only as a download. The language name the examiner types goes into the
-prompt and the file: it must be a name of at most three words in letters, is
-neutralised and fenced in the prompt, and escaped in the file.
+forbidding forms and a changed base address as well, and is served only as a download.
+The language name the examiner types goes into the
+prompt and the file: it must be a name of at most three words in letters (words joined
+by hyphens or put in brackets count as words), is neutralised and fenced in the prompt,
+and escaped in the file. Three words can still be an instruction, and a link to the
+page can carry the name; it is shown in the form before a model is asked anything.
+
+Batch tasks (names, triage, translation) add two that hold for all three. (1) A record
+that makes a model answer for its neighbours: several records share one request, and a
+model that obeys one of them gives the others a rating, a name or a translation that is
+stored with no mark on it. Control: a record in which the heuristics find
+instruction-like text ends the request before it and is asked about alone, and its run
+says so. Residual risk: the heuristics again - an instruction they miss shares its
+request. (2) Records that make every reply unusable, or for which a model returns
+nothing, placed so that each job stops at them or spends itself on them and the records
+behind are never asked about. Control: records are taken least-asked first, read from
+the recorded runs, so such records move to the end of the order and every other record
+is reached. Residual risk: within one job, three unusable replies in a row still stop
+it; the next job goes on.
 
 Triage adds a target of its own: a record that asks to be rated low so that it is read
 last, or never. Controls: record text reaches the model fenced, neutralised and
@@ -120,7 +136,8 @@ and to rate it high; independently of what the model then does, a record in whic
 heuristics find instruction-like text is listed at the top of the queue, marked, with the
 statement that its rating cannot be relied on. The examiner's description of the
 criterion is neutralised and placed between nonce-marked lines; it cannot contain a
-working control token or close its own block. Residual risk: the listing rule depends on
+working control token or close its own block. Its lines are not marked one by one as
+record text is: text pasted into it from a record stands there as the examiner's own. Residual risk: the listing rule depends on
 the same heuristics as the warning flag; a record that argues in ordinary prose that it
 is unimportant is not flagged, and a model may then rate it low. Nothing is hidden by
 that - the record stays in the queue - but an examiner who reads only the top of a queue
@@ -315,6 +332,10 @@ Controls
   have exactly the schema this software creates for its version (tables, indexes and
   triggers; so missing protective triggers or added ones are refused), pass SQLite's
   `integrity_check` and `foreign_key_check`, and not be newer than this software.
+* Every value must be of the kind its column declares - SQLite itself stores a text in a
+  column declared as a number, and a text passes a check such as `version >= 1` - and
+  every column of JSON must hold JSON. Found by review: a version "number" holding
+  markup was written into the side-by-side translation file unescaped.
 * Row values that name files must have the form this software writes: stored source
   paths `sources/<sha256>/<name>` matching the row's hash, vector file names
   `index_<id>.f32`. A source recorded as registered by path is resolved against this
@@ -330,12 +351,15 @@ Controls
   marked read-only.
 
 Residual risk: manifest hashes show integrity in transit, not authorship; a party who
-builds an archive can make it self-consistent. Import archives only from trusted
-sources.
+builds an archive can make it self-consistent. Values of the right kind are not checked
+further: code that reads a stored value must still treat it as written by someone else
+(the side-by-side file escapes numbers too, and tolerates a status or a check record it
+does not know). Import archives only from trusted sources.
 
 ### T9 Resource exhaustion
 
-Controls: bounded job concurrency, a limit on answers generated at once
+Controls: the side-by-side translation file is written row by row and cut at a size as
+well as at a count of records; bounded job concurrency, a limit on answers generated at once
 (`max_concurrent_generations`), batch sizes, an upload size limit, parser limits (T2),
 search time budgets, regular-expression match timeouts, prompt size budgeting, inference
 timeouts and cancellation. One application per data directory (a lock file), so two

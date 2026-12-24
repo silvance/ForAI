@@ -105,8 +105,9 @@ def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case),
     if reason := state.busy(case.case_uuid):
         raise Conflict(reason, code="case_busy")
     state.store.delete(case, actor, confirm_case_number=body.confirm_case_number)
-    # Deleting a case does not reach into the exports directory: archives made earlier
-    # are the examiner's copies. Say so, so that nobody assumes they went too.
+    # Deleting a case does not reach into the exports directory: archives and translation
+    # files made earlier are the examiner's copies, and they hold evidence text. Say so,
+    # so that nobody assumes they went too.
     return {"deleted": case.case_uuid, "exports_remaining": state.store.exports_of(case)}
 
 

@@ -78,14 +78,18 @@ export function TranslationRecordView({
   const [text, setText] = useState("");
   const [language, setLanguage] = useState("");
   const [note, setNote] = useState("");
+  const [wholeText, setWholeText] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const current = loaded.data?.current ?? null;
   const currentKey = current ? `${current.id}` : "none";
   useEffect(() => {
     setText(current && current.status === "active" ? current.text : "");
-    setLanguage(current?.source_language ?? "");
+    // Only what an examiner stated: a model's guess at the language is shown as a guess
+    // above, and is not put into the examiner's own statement for them.
+    setLanguage(current && current.origin === "examiner" ? current.source_language : "");
     setNote("");
+    setWholeText(false);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, currentKey]);
@@ -106,6 +110,7 @@ export function TranslationRecordView({
   }
   if (!data || data.artifact_id !== artifactId || data.source === undefined) return <Empty title="Loading record…" />;
   const version = current?.version ?? 0;
+  const inPart = !!current && current.status === "active" && current.checks.in_part;
   const detection = data.detection;
 
   const save = async (body: Record<string, unknown>) => {
@@ -170,7 +175,6 @@ export function TranslationRecordView({
               Letters by writing system:{" "}
               {detection.scripts.length ? detection.scripts.map((s) => `${s.script} ${formatCount(s.letters)}`).join(", ") : "none"}
               . Language by writing system: {detection.language || "not determined"} ({detection.language_basis}).
-              {detection.truncated ? " Only the beginning of the text was looked at." : ""}
             </div>
           ) : null}
         </section>
@@ -260,12 +264,20 @@ export function TranslationRecordView({
               style={{ flex: 2, minWidth: 180 }}
             />
           </div>
+          {inPart ? (
+            <label className="row">
+              <input type="checkbox" checked={wholeText} disabled={readOnly} onChange={(e) => setWholeText(e.target.checked)} />
+              <span>
+                My version covers the whole original. The current version covers only its beginning; unless this is ticked, yours is recorded as covering the same part.
+              </span>
+            </label>
+          ) : null}
           <ErrorNote error={error} />
           <div className="row wrap">
             <button
               className="btn small primary"
               disabled={readOnly || busy || !text.trim()}
-              onClick={() => void save({ text, source_language: language, note })}
+              onClick={() => void save({ text, source_language: language, note, covers_whole_text: inPart && wholeText })}
             >
               {unchangedModelText ? "Confirm the model's text as my version" : "Save as my version"}
             </button>

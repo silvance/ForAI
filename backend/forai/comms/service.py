@@ -126,6 +126,17 @@ def coverage(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
     if not_built:
         statement += (f" Conversations have not been built yet for {not_built} record(s) of profiled "
                       "datasets: build them before relying on this list.")
+    outdated = 0
+    for row in rows:
+        profile = profiles.current(conn, row["dataset_id"]) if row["dataset_id"] in active else None
+        state = conn.execute("SELECT * FROM comm_dataset_state WHERE dataset_id = ?",
+                             (row["dataset_id"],)).fetchone()
+        if profile and state is not None and pending(conn, profile, state) == "rebuild":
+            outdated += 1
+    if outdated:
+        statement += (f" The conversations of {outdated} dataset(s) are out of date (built under an "
+                      "earlier profile or an earlier version of this software) and are shown as they "
+                      "were until they have been rebuilt.")
     return {"records_in_scope": in_scope, "messages": messages, "in_conversations": threaded,
             "not_in_a_conversation": messages - threaded, "datasets_without_profile": without_profile,
             "not_built": not_built, "statement": statement}

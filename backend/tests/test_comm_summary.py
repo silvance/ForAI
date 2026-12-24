@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
-from test_comms import MAPPING, PROFILE, build, messages, save_profile, thread_named, write
+from test_comms import MAPPING, PROFILE, build, messages, save_profile, thread_named, threads, write
 from test_integrity import verify
 
 ROWS = [
@@ -242,3 +242,36 @@ def plain_case(env, tmp_path: Path) -> str:
     dataset = env.ingest(case, write(tmp_path, rows=ROWS), mapping=MAPPING)
     save_profile(env, case, dataset["id"], **PROFILE)
     return case
+
+
+# --- what an independent review found ---------------------------------------------------
+
+def test_no_summary_is_taken_of_conversations_that_are_out_of_date(env, fake, case: str, monkeypatch) -> None:
+    from forai.comms import derive
+    ops = thread_named(env, case, "ops")
+    monkeypatch.setattr(derive, "DERIVER_VERSION", "test-2")
+    refused = summarise(env, case, ops["id"], status=409)
+    assert refused["error"]["code"] == "conversations_stale" and chats(fake) == []
+    assert "are out of date (built under an earlier profile" in threads(env, case)["coverage"]["statement"]
+    build(env, case)
+    summarise(env, case, thread_named(env, case, "ops")["id"])
+    assert len(chats(fake)) == 1
+
+
+def test_a_summary_asked_for_one_conversation_is_not_made_of_another(env, fake, case: str,
+                                                                     monkeypatch) -> None:
+    from forai.comms import summary
+    ops = thread_named(env, case, "ops")
+    real = summary.identity
+    calls: list[int] = []
+
+    def moved(thread: dict) -> list:
+        # As if the conversations had been rebuilt between the request and the job, and the
+        # number now belonged to another conversation.
+        calls.append(1)
+        return real(thread) if len(calls) == 1 else [*real(thread)[:2], "another conversation"]
+
+    monkeypatch.setattr(summary, "identity", moved)
+    done = summarise(env, case, ops["id"], expect="failed")
+    assert "ask again" in done["job"]["error"] and chats(fake) == []
+    assert summaries(env, case, ops["id"]) == []

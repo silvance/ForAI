@@ -284,8 +284,14 @@ vouches for: each stored AI run against the hash logged when it was written; eve
 stored record of each dataset, with its normalised timestamps and passage boundaries,
 against the content hash logged when its import ended; source file identity, dataset
 withdrawals and review decisions against their log entries; every version of every
-bookmark, note and finding against the hash logged when it was written; and the database structure,
-triggers included, against the one this software creates. The result says what it
+bookmark, note and finding - and likewise of every identity group, conversation profile,
+criterion, decision and translation - against the hash logged when it was written, with
+exactly one log entry per version (a second entry for a version is a problem in itself:
+it would let a changed row be vouched for by a hash added later); every rating,
+translation and suggested name a model produced against the run it names; and the
+database structure, triggers included, against the one this software creates. All of it
+is read in one transaction, so that a job storing a record meanwhile cannot make an
+honest row look unknown to the log. The result says what it
 covers, what it does not cover (source files on disk, the derived full-text and vector
 indexes, case details, conversations, job history) and what could not be checked. The
 same verification runs when a case archive is imported, and its result is the trailer of
@@ -346,6 +352,18 @@ Three kinds of data with three different standings:
   "a model has answered for this record" (`entity_model_passes`) are written in one
   transaction. A reply that cannot be used is recorded and used for nothing; the records
   are then asked one at a time, and the job stops after three unusable replies in a row.
+  Unlike the identifiers found by patterns, suggested names cannot be built again, so
+  verification compares them, and the list of records answered for, with the runs they
+  came from in both directions (`forai/entities/suggested.py`).
+* **Which records a batch job asks about next** (`structured.order_of_asking`, the same
+  for names, triage and translation): those without a result, least-asked first - the
+  ones no run of the task was given yet by record number, then those given once without
+  a usable result, then twice. "Given" is read from the recorded runs, not kept as
+  state. So a record that a model will not answer for cannot hold later jobs at its
+  place, and no record is left out. A record with instruction-like text
+  (`structured.takes_alone`) ends the request before it and has a request to itself:
+  whatever it makes a model do is done to its own result, which is marked, and not to
+  results that carry no mark.
 * **Identity groups** (`forai/entities/identities.py`, `identity_groups`). The examiner's
   record, built like annotations: append-only versions under triggers, a content hash in
   the audit entry, recomputed by case verification. Members are (kind, value) pairs, not
@@ -472,7 +490,10 @@ In `forai/translation/`.
   imitate them).
   Run and translations are written in one transaction; if the examiner saved a version
   for a record while the model worked, the model's is recorded in the run as not stored.
-  Unusable replies are retried one text at a time; three in a row stop the job.
+  Unusable replies are retried one text at a time; three in a row stop the job. A single
+  text is cut to what the reply can hold (`ModelProvider.fits`), since a reply cut off
+  at the output limit is no translation at all. A re-translation the examiner asks for
+  is not stored either if a version was saved while the model worked.
 * **Reading** (`service.py`). The queue is `artifacts` under the ordinary scope for one
   dataset, left-joined to the current version; nothing is left out by state or script
   unless the examiner filters. Counts and a coverage statement with every response.

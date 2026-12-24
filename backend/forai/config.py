@@ -27,6 +27,9 @@ class AppConfig:
     # Directories from which files may be imported by path. Empty = path import disabled.
     import_roots: tuple[Path, ...] = ()
     max_concurrent_jobs: int = 2
+    # Memory an import may use to keep pages of the case database at hand, in MiB
+    # (0: SQLite's default of about 2 MB). Used as needed, not reserved.
+    import_cache_mb: int = 256
     # Upper bound for a single uploaded source file or case archive, in bytes.
     max_upload_bytes: int = 64 * 1024**3
     frontend_dist: Path | None = None
@@ -92,6 +95,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
             Path(p).expanduser().resolve() for p in as_list(pick("import_roots", []))
         ),
         max_concurrent_jobs=max(1, int(str(pick("max_concurrent_jobs", 2)))),
+        import_cache_mb=min(65536, max(0, int(str(pick("import_cache_mb", 256))))),
         max_upload_bytes=int(str(pick("max_upload_bytes", 64 * 1024**3))),
         frontend_dist=frontend_dist if frontend_dist.is_dir() else None,
         extra_importer_modules=tuple(as_list(pick("extra_importer_modules", []))),

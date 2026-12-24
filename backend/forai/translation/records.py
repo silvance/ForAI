@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections import Counter
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -41,14 +42,18 @@ class Correction(BaseModel):
     text: str = Field(default="", max_length=MAX_TRANSLATION)
     source_language: str = Field(default="", max_length=60)
     note: str = Field(default="", max_length=2000)
+    # Only where the version before it covered the beginning of a long text: whether this
+    # one covers all of it. Otherwise it is taken to cover what that one covered.
+    covers_whole_text: bool = False
 
 
 def target_language(value: str) -> str:
     """The language as the examiner named it. It goes into a prompt and into every
     record made from it, so it is a name and nothing else."""
     name = " ".join(part for part in value.split(" ") if part)
-    # A line break or a sentence is not a language's name; neither is made into one.
-    if not _TARGET.fullmatch(name) or len(name.split()) > 3:
+    # A line break or a sentence is not a language's name; neither is made into one, and
+    # words joined by hyphens or put in brackets are counted as the words they are.
+    if not _TARGET.fullmatch(name) or len(re.findall(r"[A-Za-z']+", name)) > 3:
         raise Invalid("name the language in letters, for example \"English\" (at most three words)",
                       code="invalid_language")
     return name
@@ -93,13 +98,19 @@ def checks(source: str, translation: str, chars_given: int | None = None) -> dic
     words on one side); no difference is no proof of a faithful translation."""
     given = source if chars_given is None else source[:chars_given]
     before, after = _numbers(given), _numbers(translation)
-    missing = list(before)
+    left = Counter(before)
     added: list[str] = []
     for number in after:
-        if number in missing:
-            missing.remove(number)
+        if left[number] > 0:
+            left[number] -= 1
         else:
             added.append(number)
+    missing: list[str] = []
+    for number in reversed(before):     # the first of several equal numbers is the one matched
+        if left[number] > 0:
+            left[number] -= 1
+            missing.append(number)
+    missing.reverse()
     return {
         "numbers_missing": missing[:_MAX_NUMBERS], "numbers_added": added[:_MAX_NUMBERS],
         "numbers_differ": bool(missing or added),
@@ -179,17 +190,23 @@ def correct(conn: sqlite3.Connection, case_uuid: str, actor: Actor, artifact_id:
         elif not text:
             raise Invalid("the translation is empty", code="empty_text")
         language = " ".join(body.source_language.split())[:60]
-        if not language and latest:
+        if not language and latest and latest["origin"] == "examiner":
+            # Their own earlier statement stands; a model's guess is never taken over as theirs.
             language = latest["source_language"]
-        if latest and latest["origin"] == "examiner" and (latest["status"], latest["text"], latest["note"],
-                                                         latest["source_language"]) == (
-                body.status, text, note, language):
+        # A corrected or confirmed translation of the beginning of a long text is still a
+        # translation of the beginning, until the examiner says it covers all of it.
+        given = 0
+        if latest and 0 < latest["chars_given"] < len(source) and not body.covers_whole_text:
+            given = latest["chars_given"]
+        if latest and latest["origin"] == "examiner" and (
+                latest["status"], latest["text"], latest["note"], latest["source_language"],
+                latest["chars_given"]) == (body.status, text, note, language, given):
             raise Invalid("nothing was changed", code="no_change")
         return shown_dict(insert(conn, case_uuid, actor, {
             "artifact_id": artifact_id, "field": body.field, "target_language": target,
             "origin": "examiner", "status": body.status, "text": text,
-            "source_sha256": sha256_hex(source), "source_chars": len(source), "chars_given": 0,
-            "source_language": language, "checks": checks(source, text), "note": note}))
+            "source_sha256": sha256_hex(source), "source_chars": len(source), "chars_given": given,
+            "source_language": language, "checks": checks(source, text, given or None), "note": note}))
 
 
 def shown_dict(row: dict[str, Any]) -> dict[str, Any]:
@@ -199,9 +216,10 @@ def shown_dict(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def verify(conn: sqlite3.Connection,
-           audited: dict[int, str]) -> tuple[list[dict[str, Any]], int]:
+           audited: dict[tuple[Any, ...], tuple[str, str]]) -> tuple[list[dict[str, Any]], int]:
     """Every version against its own hash and the hash logged when it was saved; every
-    version a model made against the AI run it names; no version missing in between."""
+    version a model made against the AI run it names; no version missing in between.
+    ``audited``: (record, field, language, version) -> (row number, hash) as logged."""
     problems: list[dict[str, Any]] = []
     in_runs: dict[tuple[int, int, str], str] = {}
     for run in conn.execute("SELECT id, validation_json FROM ai_runs WHERE kind = ? ORDER BY id", (KIND,)):
@@ -212,6 +230,7 @@ def verify(conn: sqlite3.Connection,
             problems.append({"ai_run_id": run["id"], "problem": "the translations of a run cannot be read"})
     checked = 0
     seen: set[tuple[int, int, str]] = set()
+    stored: set[tuple[Any, ...]] = set()
     versions: dict[tuple[Any, ...], list[int]] = {}
     for row in conn.execute("SELECT * FROM translations ORDER BY id"):
         checked += 1
@@ -221,7 +240,9 @@ def verify(conn: sqlite3.Connection,
                             []).append(item["version"])
         if content_hash(item) != item["content_sha256"]:
             problems.append({**where, "problem": "a translation does not match its own content hash"})
-        if audited.get(item["id"]) != item["content_sha256"]:
+        named = (*_key(item["artifact_id"], item["field"], item["target_language"]), item["version"])
+        stored.add(named)
+        if audited.get(named) != (str(item["id"]), item["content_sha256"]):
             problems.append({**where, "problem": "a translation does not match the hash in the audit log"})
         if item["origin"] == "model":
             key = (item["ai_run_id"], item["artifact_id"], item["field"])
@@ -235,8 +256,7 @@ def verify(conn: sqlite3.Connection,
         if sorted(found) != list(range(1, len(found) + 1)):
             problems.append({"artifact_id": key[0], "field": key[1],
                              "problem": "a version of a translation is missing"})
-    missing = set(audited) - {row[0] for row in conn.execute("SELECT id FROM translations")}
-    for translation_id in sorted(missing):
-        problems.append({"translation_id": translation_id,
+    for named in sorted(set(audited) - stored, key=repr):
+        problems.append({"translation_id": audited[named][0], "artifact_id": named[0], "field": named[1],
                          "problem": "a translation named in the audit log is missing"})
     return problems, checked

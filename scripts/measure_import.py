@@ -9,8 +9,11 @@ application itself - upload, preview, import job, a search, case verification - 
 records per second are printed. Two things the import leans on are timed by themselves
 first: flushing written data to the disk, plain SQLite inserts, and opening a database
 that is being written to. The import itself is run twice, once left alone and once with
-its progress asked for ten times a second. Together that shows whether a slow import is
-the disk, the workbench, or the watching.
+its progress asked for ten times a second, and for each the rate is given for every
+quarter of the records, which shows whether it falls as the case grows. With
+--compare-cache it is run a third time with SQLite's own small page cache in place of
+the configured one (import_cache_mb). Together that shows whether a slow import is the
+disk, the workbench, the watching, or memory it was not allowed to use.
 
 No model and no network are involved, and no existing case is touched: everything is
 written to a new folder inside --data-dir (default: the system's temporary folder) and
@@ -141,12 +144,33 @@ def rate(count: int, seconds: float) -> str:
     return f"{count / seconds:,.0f}" if seconds > 0 else "n/a"
 
 
+def by_quarter(seen: list[tuple[float, float]], records: int) -> str:
+    """Records a second in each quarter of the import, from the progress that was seen
+    (the share of the source file read so far, at the moment it was asked for)."""
+    marks: list[float] = []
+    for quarter in (1, 2, 3, 4):
+        wanted = quarter / 4
+        before = (0.0, 0.0)
+        for moment, count in seen:
+            if count >= wanted:
+                span = count - before[1]
+                marks.append(before[0] + (moment - before[0]) * ((wanted - before[1]) / span if span else 1))
+                break
+            before = (moment, count)
+    if len(marks) < 4 or len(seen) < 8:
+        return ""
+    rates = [rate(records // 4, end - start) for start, end in zip([0.0, *marks], marks, strict=False)]
+    return "by quarter of the file: " + ", ".join(rates) + " records/s (the last includes finishing)"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--rows", type=int, default=50_000, help="synthetic records to import")
     parser.add_argument("--data-dir", type=Path, help="folder on the volume to measure")
     parser.add_argument("--profile", action="store_true",
                         help="also print where the import job spends its time")
+    parser.add_argument("--compare-cache", action="store_true",
+                        help="import once more with SQLite's default page cache, for comparison")
     parser.add_argument("--keep", action="store_true", help="do not remove what was written")
     args = parser.parse_args()
     if args.rows < 1:
@@ -177,58 +201,72 @@ def main() -> int:
         content = source.read_bytes()
 
         profile = cProfile.Profile() if args.profile else None
-        app = create_app(load_config(env={"FORAI_DATA_DIR": str(work / "data")}))
+        config = load_config(env={"FORAI_DATA_DIR": str(work / "data")})
+        app = create_app(config)
         if profile is not None:
             app.state.forai.jobs.register("ingest", lambda ctx: profile.runcall(run_ingest, ctx))
-        with TestClient(app, base_url="http://127.0.0.1:8000",
-                        headers={"X-ForAI-Request": "1"}) as c:
-            def ok(response):  # noqa: ANN001, ANN202
-                if response.status_code >= 300:
-                    raise SystemExit(f"request failed ({response.status_code}): {response.text[:400]}")
-                return response.json()
 
+        def ok(response):  # noqa: ANN001, ANN202
+            if response.status_code >= 300:
+                raise SystemExit(f"request failed ({response.status_code}): {response.text[:400]}")
+            return response.json()
+
+        def client(application):  # noqa: ANN001, ANN202
+            return TestClient(application, base_url="http://127.0.0.1:8000",
+                              headers={"X-ForAI-Request": "1"})
+
+        def run_import(c, number: str, every: float):  # noqa: ANN001, ANN202
+            """One case, one import; the job list is asked for every ``every`` seconds,
+            as a page showing the progress does."""
+            case = ok(c.post("/api/cases", json={"case_number": number,
+                                                 "name": "Import measurement (synthetic)"}))["case_uuid"]
+            base = f"/api/cases/{case}"
+            stored = ok(c.post(f"{base}/sources/upload", params={"filename": "messages.csv"},
+                               content=content))
+            preview = ok(c.post(f"{base}/sources/{stored['id']}/preview", json={"options": {}}))
+            started = time.perf_counter()
+            ok(c.post(f"{base}/sources/{stored['id']}/ingest", json={
+                "importer": preview["importer"]["name"], "options": preview["options"],
+                "mapping": {**preview["suggested_mapping"], **MAPPING}, "name": "messages.csv"}))
+            asked: list[float] = []
+            seen: list[tuple[float, float]] = []
+            while True:
+                before = time.perf_counter()
+                jobs = ok(c.get(f"{base}/jobs"))["jobs"]
+                asked.append((time.perf_counter() - before) * 1000)
+                ingest = next(job for job in jobs if job["kind"] == "ingest")
+                share = (ingest["progress_current"] or 0) / max(1, ingest["progress_total"] or 1)
+                seen.append((time.perf_counter() - started,
+                             1.0 if ingest["status"] == "complete" else min(0.999, share)))
+                if ingest["status"] not in ("queued", "running"):
+                    break
+                time.sleep(every)
+            elapsed = time.perf_counter() - started
+            if ingest["status"] != "complete":
+                raise SystemExit(f"the import ended as {ingest['status']}: {ingest['error']}")
+            return base, ok(c.get(f"{base}/facets"))["totals"]["artifacts"], elapsed, asked, seen
+
+        def examiner(c) -> None:  # noqa: ANN001
             ok(c.put("/api/settings/examiner",
                      json={"name": "Measurement", "examiner_id": "MEASURE", "organization": ""}))
 
-            def run_import(number: str, every: float) -> tuple[str, int, float, list[float]]:
-                """One case, one import; the job list is asked for every ``every`` seconds,
-                as a page showing the progress does."""
-                case = ok(c.post("/api/cases", json={"case_number": number,
-                                                     "name": "Import measurement (synthetic)"}))["case_uuid"]
-                base = f"/api/cases/{case}"
-                stored = ok(c.post(f"{base}/sources/upload", params={"filename": "messages.csv"},
-                                   content=content))
-                preview = ok(c.post(f"{base}/sources/{stored['id']}/preview", json={"options": {}}))
-                started = time.perf_counter()
-                ok(c.post(f"{base}/sources/{stored['id']}/ingest", json={
-                    "importer": preview["importer"]["name"], "options": preview["options"],
-                    "mapping": {**preview["suggested_mapping"], **MAPPING}, "name": "messages.csv"}))
-                asked: list[float] = []
-                while True:
-                    before = time.perf_counter()
-                    jobs = ok(c.get(f"{base}/jobs"))["jobs"]
-                    asked.append((time.perf_counter() - before) * 1000)
-                    ingest = next(job for job in jobs if job["kind"] == "ingest")
-                    if ingest["status"] not in ("queued", "running"):
-                        break
-                    time.sleep(every)
-                elapsed = time.perf_counter() - started
-                if ingest["status"] != "complete":
-                    raise SystemExit(f"the import ended as {ingest['status']}: {ingest['error']}")
-                return base, ok(c.get(f"{base}/facets"))["totals"]["artifacts"], elapsed, asked
-
-            started = time.perf_counter()
-            base, records, elapsed, asked = run_import("MEASURE-1", 2.0)
+        with client(app) as c:
+            examiner(c)
+            base, records, elapsed, asked, seen = run_import(c, "MEASURE-1", 0.5)
             print(f"  import:    {records:,} records in {elapsed:.1f} s ({rate(records, elapsed)} records/s),"
-                  f" progress asked for every 2 s")
+                  f" progress asked for twice a second; page cache {config.import_cache_mb} MiB")
+            if quarters := by_quarter(seen, records):
+                print(f"             {quarters}")
             if profile is not None:
                 # From here on the profile would only blur: it is one import's.
                 app.state.forai.jobs.register("ingest", run_ingest)
-            _, records_b, elapsed_b, asked = run_import("MEASURE-2", 0.1)
+            _, records_b, elapsed_b, asked, seen = run_import(c, "MEASURE-2", 0.1)
             print(f"             {records_b:,} records in {elapsed_b:.1f} s ({rate(records_b, elapsed_b)}"
                   f" records/s), progress asked for 10 times a second:")
             print(f"             {len(asked)} answers, each after {statistics.median(asked):.0f} ms (median;"
                   f" slowest {max(asked):.0f} ms)")
+            if quarters := by_quarter(seen, records_b):
+                print(f"             {quarters}")
 
             started = time.perf_counter()
             hits = ok(c.post(f"{base}/search", json={"query": "pallets"}))["hits"]
@@ -240,6 +278,17 @@ def main() -> int:
                   f" (ok: {verified['ok']})")
             if not verified["ok"]:
                 raise SystemExit("the case written by this measurement did not pass verification")
+
+        if args.compare_cache:
+            plain = load_config(env={"FORAI_DATA_DIR": str(work / "data-default-cache"),
+                                     "FORAI_IMPORT_CACHE_MB": "0"})
+            with client(create_app(plain)) as c:
+                examiner(c)
+                _, records_c, elapsed_c, _, seen = run_import(c, "MEASURE-3", 0.5)
+            print(f"  compared:  {records_c:,} records in {elapsed_c:.1f} s ({rate(records_c, elapsed_c)}"
+                  " records/s) with SQLite's default page cache (import_cache_mb = 0)")
+            if quarters := by_quarter(seen, records_c):
+                print(f"             {quarters}")
 
         if profile is not None:
             for order, title in (("cumulative", "by time including calls"), ("tottime", "by own time")):

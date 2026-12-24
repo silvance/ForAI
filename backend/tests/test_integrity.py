@@ -194,3 +194,23 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
     assert "newer than this software" in response.json()["error"]["message"]
     with pytest.raises(SchemaError):
         migrate(connect(env.config.cases_dir / reviewed_case / "case.db"), "case")
+
+
+def test_the_whole_check_reads_one_view_of_the_database(env, reviewed_case: str, monkeypatch) -> None:
+    """A job that stores a record while the check runs must not make an honest row look
+    like one the log does not know: the check reads everything in one transaction."""
+    from forai import integrity
+    inside: list[bool] = []
+    real = integrity._verify_case
+
+    def watched(conn: sqlite3.Connection, case_uuid: str) -> dict:
+        inside.append(conn.in_transaction)
+        return real(conn, case_uuid)
+
+    monkeypatch.setattr(integrity, "_verify_case", watched)
+    assert verify(env, reviewed_case)["ok"] and inside == [True]
+    conn = raw(env, reviewed_case)
+    conn.row_factory = sqlite3.Row
+    assert integrity.verify_case(conn, reviewed_case)["ok"]
+    assert inside == [True, True] and not conn.in_transaction
+    conn.close()

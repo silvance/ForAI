@@ -16,11 +16,17 @@ class SchemaError(RuntimeError):
     pass
 
 
-def connect(path: Path, *, readonly: bool = False, bulk: bool = False) -> sqlite3.Connection:
+def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
+            cache_mb: int = 0) -> sqlite3.Connection:
     """Open a connection in autocommit mode; use :func:`tx` for transactions.
 
     ``bulk`` relaxes fsync frequency for ingestion batches (WAL keeps the database
-    consistent; at worst the last batch is redone from its checkpoint).
+    consistent; at worst the last batch is redone from its checkpoint). ``cache_mb`` is
+    how much memory this connection may use to keep pages of the database at hand
+    (0: SQLite's own default, about 2 MB). An import writes into indexes at places spread
+    over the whole file; with the small default every such place is fetched from the
+    operating system again, and where that is slow the import gets slower the larger the
+    case is.
     """
     if readonly:
         conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None,
@@ -36,6 +42,8 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False) -> sqlite
     if not readonly:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute(f"PRAGMA synchronous = {'NORMAL' if bulk else 'FULL'}")
+    if cache_mb > 0:
+        conn.execute(f"PRAGMA cache_size = {-int(cache_mb) * 1024}")
     return conn
 
 
