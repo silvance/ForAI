@@ -406,7 +406,10 @@ is not finished because it works on Linux.
   `docs/KNOWN_LIMITATIONS.md`), so a time limit sized on Linux fails on Windows; and
   flushing a file to the disk costs milliseconds there, so anything that flushes per
   batch (SQLite moving its write-ahead log into the database did, for every 1,000
-  records of an import) is where the time goes - measure with `--where` before guessing.
+  records of an import) is where the time goes - measure with `--where` before guessing;
+  and a connection that was opened and then failed at its first statement (a file that
+  is no database) has to be closed by whoever opened it, or the file cannot be deleted
+  there (`forai.db.connect` does; open a database through it).
 * Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
   text file; no file kept open across a rename, delete or case export (Windows refuses
   those while a handle or a memory map is open); read-only files need `force_rmtree`;

@@ -294,8 +294,14 @@ code that no test noticed. This is about the package above, which had not been r
   signed in in a second tab, had its first request refused (409) and showed the page of
   the account that is signed in.
 * A second test of the Phase 3 gate: two examiners on one case (`test_phase3_gate.py`).
+* **Found by the first Windows run of these fixes, and not shown by Linux:** a case whose
+  database had become unreadable could still not be removed there. Opening a file that is
+  no database fails at the first statement, and the connection that had been opened was
+  kept by nobody and never closed; Windows deletes no file that a handle is open to.
+  `forai.db.connect` closes what it opened when it fails, for every caller
+  (`test_foundations.py` shows it on any platform).
 * **Not tried**: a second machine, a browser on Windows, and IPv6. The start scripts'
-  two commands run on Windows only in the hosted install check.
+  two commands run on Windows only in the hosted install check, where they passed.
 
 #### Fixed after an independent review of the importers
 

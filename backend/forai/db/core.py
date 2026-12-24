@@ -39,20 +39,27 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
                                timeout=BUSY_SECONDS)
     else:
         conn = sqlite3.connect(str(path), isolation_level=None, timeout=BUSY_SECONDS)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA trusted_schema = OFF")
-    # So that INSERT OR REPLACE cannot remove a row behind the append-only triggers' back.
-    conn.execute("PRAGMA recursive_triggers = ON")
-    conn.execute(f"PRAGMA busy_timeout = {int(BUSY_SECONDS * 1000)}")
-    if not readonly:
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute(f"PRAGMA synchronous = {'NORMAL' if bulk else 'FULL'}")
-    if cache_mb > 0:
-        conn.execute(f"PRAGMA cache_size = {-int(cache_mb) * 1024}")
-    if wal_mb > 0 and not readonly:
-        page = int(conn.execute("PRAGMA page_size").fetchone()[0])
-        conn.execute(f"PRAGMA wal_autocheckpoint = {max(1000, int(wal_mb) * 2**20 // page)}")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA trusted_schema = OFF")
+        # So that INSERT OR REPLACE cannot remove a row behind the append-only triggers' back.
+        conn.execute("PRAGMA recursive_triggers = ON")
+        conn.execute(f"PRAGMA busy_timeout = {int(BUSY_SECONDS * 1000)}")
+        if not readonly:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute(f"PRAGMA synchronous = {'NORMAL' if bulk else 'FULL'}")
+        if cache_mb > 0:
+            conn.execute(f"PRAGMA cache_size = {-int(cache_mb) * 1024}")
+        if wal_mb > 0 and not readonly:
+            page = int(conn.execute("PRAGMA page_size").fetchone()[0])
+            conn.execute(f"PRAGMA wal_autocheckpoint = {max(1000, int(wal_mb) * 2**20 // page)}")
+    except BaseException:
+        # A file that is no database is found by the first statement, not by the opening.
+        # The connection is closed here, because nobody else holds it: Windows deletes
+        # no file that a handle is open to, and such a case could not be removed.
+        conn.close()
+        raise
     return conn
 
 

@@ -326,3 +326,38 @@ def test_json_that_is_stored_is_json_whatever_number_an_endpoint_answered() -> N
     assert json.loads(stored) == {"stats": {"eval_duration": "nan", "rate": ["inf", 1.5]}, "n": 1}
     assert sqlite3.connect(":memory:").execute("SELECT json_valid(?)", (stored,)).fetchone()[0] == 1
     assert canonical_json({"b": 1.5, "a": "é"}) == '{"a":"é","b":1.5}'
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+def test_a_file_that_is_no_database_is_not_left_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     readonly: bool) -> None:
+    """Windows deletes no file that a handle is open to: a case whose database had become
+    unreadable could not be removed there, because the failed opening kept its connection
+    (seen in the hosted Windows run; Linux deletes such a file all the same)."""
+    opened: list[Kept] = []
+
+    class Kept(sqlite3.Connection):
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+            super().close()
+
+    real = sqlite3.connect
+
+    def recording(*args: object, **kwargs: object) -> sqlite3.Connection:
+        opened.append(real(*args, factory=Kept, **kwargs))  # type: ignore[call-overload]
+        return opened[-1]
+
+    monkeypatch.setattr("forai.db.core.sqlite3.connect", recording)
+    path = tmp_path / "case.db"
+    path.write_bytes(b"this is no database, " * 500)
+    with pytest.raises(sqlite3.DatabaseError):
+        connect(path, readonly=readonly).execute("SELECT 1 FROM sqlite_master")
+    assert [conn.closed for conn in opened] == [not readonly]
+    # A read-only opening asks the file nothing, so it fails at the first use and its
+    # caller closes it; one that works stays open for its caller as well.
+    opened[-1].close()
+    good = connect(tmp_path / "good.db")
+    assert opened[-1].closed is False
+    good.close()
