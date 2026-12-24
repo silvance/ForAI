@@ -274,6 +274,17 @@ Found by a further independent review, of those fixes themselves:
   With `--where` the script times an import from the inside - looking for duplicates,
   inserting, committing, the time between batches - for each quarter; the Windows check
   runs it that way.
+* **Why an import got slower on Windows as the case grew, and what was changed.** Timed
+  from the inside on the hosted Windows machine (120,000 records), inserting took the
+  same 55 ms per 1,000 records from start to end, and committing grew from 250 ms to
+  1,370 ms per 1,000 records: 122 of 132 seconds. SQLite moves its write-ahead log into
+  the database once the log holds 1,000 pages (about 4 MB), an import fills that with
+  every batch, and each such move writes the changed pages to their places in the
+  database and flushes it - more places the larger the case. (Linux showed the same
+  growth, from 19 to 72 ms, too little to notice.) An import now lets the log grow to
+  `import_wal_mb` (start-up configuration, default 256 MiB) before it is moved, and
+  moves it itself when it ends, so that the next request that writes does not have to.
+  `scripts/measure_import.py --compare-wal` runs an import both ways.
 * The review controls of an AI run are one shared component
   (`frontend/src/components/ReviewControls.tsx`), used by AI Analysis and Communications.
 * `forai/rag/citations.py::check_quotes` is public: the verbatim check of quotations

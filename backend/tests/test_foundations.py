@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -283,6 +284,36 @@ def test_the_store_gives_the_page_cache_to_an_import_and_to_nothing_else(env) ->
         default = conn.execute("PRAGMA cache_size").fetchone()[0]
     with env.state.store.open_db(case, bulk=True) as conn:
         assert conn.execute("PRAGMA cache_size").fetchone()[0] == -32 * 1024 != default
+
+
+def test_an_import_lets_the_log_grow_and_moves_it_into_the_database_when_done(env, synthetic_dir: Path,
+                                                                             tmp_path: Path) -> None:
+    assert load_config(env={"FORAI_DATA_DIR": str(tmp_path)}).import_wal_mb == 256
+    assert load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_WAL_MB": "-1"}).import_wal_mb == 0
+    uuid = env.make_case()
+    case = env.state.store.get(uuid)
+    with env.state.store.open_db(case) as conn:
+        page = conn.execute("PRAGMA page_size").fetchone()[0]
+        assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 1000        # SQLite's own
+    with env.state.store.open_db(case, bulk=True) as conn:
+        assert conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0] == 256 * 2**20 // page
+
+    # Someone else has the case open, so closing the import's connection moves nothing by
+    # itself; and the import is far too small for the log to be moved on the way.
+    other = sqlite3.connect(case.db_path)
+    other.execute("SELECT COUNT(*) FROM artifacts").fetchone()
+    try:
+        dataset = env.ingest(uuid, synthetic_dir / "messages.csv")
+        # The database file by itself, without its log: the records are in it.
+        alone = tmp_path / "alone.db"
+        shutil.copyfile(case.db_path, alone)
+        copy = sqlite3.connect(alone)
+        try:
+            assert copy.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0] == dataset["record_count"] > 0
+        finally:
+            copy.close()
+    finally:
+        other.close()
 
 
 def test_json_that_is_stored_is_json_whatever_number_an_endpoint_answered() -> None:

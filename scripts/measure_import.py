@@ -14,8 +14,10 @@ quarter of the records, which shows whether it falls as the case grows. With --w
 the first import is timed from the inside as well: looking for duplicates, inserting,
 committing and the time between batches, for each quarter. With
 --compare-cache it is run a third time with SQLite's own small page cache in place of
-the configured one (import_cache_mb). Together that shows whether a slow import is the
-disk, the workbench, the watching, or memory it was not allowed to use.
+the configured one (import_cache_mb), with --compare-wal with SQLite's own small
+write-ahead log in place of the configured one (import_wal_mb). Together that shows
+whether a slow import is the disk, the workbench, the watching, or memory and disk
+space it was not allowed to use.
 
 No model and no network are involved, and no existing case is touched: everything is
 written to a new folder inside --data-dir (default: the system's temporary folder) and
@@ -247,6 +249,8 @@ def main() -> int:
                         help="also print where the import job spends its time")
     parser.add_argument("--where", action="store_true",
                         help="time the first import from the inside: duplicates, inserts, commits")
+    parser.add_argument("--compare-wal", action="store_true",
+                        help="import once more with SQLite's default size of the write-ahead log")
     parser.add_argument("--compare-cache", action="store_true",
                         help="import once more with SQLite's default page cache, for comparison")
     parser.add_argument("--keep", action="store_true", help="do not remove what was written")
@@ -339,7 +343,8 @@ def main() -> int:
                 if where is not None:
                     where.detach()
             print(f"  import:    {records:,} records in {elapsed:.1f} s ({rate(records, elapsed)} records/s),"
-                  f" progress asked for twice a second; page cache {config.import_cache_mb} MiB")
+                  f" progress asked for twice a second; page cache {config.import_cache_mb} MiB,"
+                  f" write-ahead log up to {config.import_wal_mb} MiB")
             if quarters := by_quarter(seen, records):
                 print(f"             {quarters}")
             if where is not None:
@@ -367,16 +372,31 @@ def main() -> int:
             if not verified["ok"]:
                 raise SystemExit("the case written by this measurement did not pass verification")
 
+        compare = []
+        if args.compare_wal:
+            compare.append(("FORAI_IMPORT_WAL_MB", "SQLite's default size of the write-ahead log "
+                                                   "(import_wal_mb = 0)"))
         if args.compare_cache:
-            plain = load_config(env={"FORAI_DATA_DIR": str(work / "data-default-cache"),
-                                     "FORAI_IMPORT_CACHE_MB": "0"})
+            compare.append(("FORAI_IMPORT_CACHE_MB", "SQLite's default page cache (import_cache_mb = 0)"))
+        for number, (variable, what) in enumerate(compare, start=3):
+            plain = load_config(env={"FORAI_DATA_DIR": str(work / f"data-{number}"), variable: "0"})
+            inside = Where() if args.where else None
             with client(create_app(plain)) as c:
                 examiner(c)
-                _, records_c, elapsed_c, _, seen = run_import(c, "MEASURE-3", 0.5)
+                if inside is not None:
+                    inside.attach()
+                try:
+                    _, records_c, elapsed_c, _, seen = run_import(c, f"MEASURE-{number}", 0.5)
+                finally:
+                    if inside is not None:
+                        inside.detach()
             print(f"  compared:  {records_c:,} records in {elapsed_c:.1f} s ({rate(records_c, elapsed_c)}"
-                  " records/s) with SQLite's default page cache (import_cache_mb = 0)")
+                  f" records/s) with {what}")
             if quarters := by_quarter(seen, records_c):
                 print(f"             {quarters}")
+            if inside is not None:
+                for line in inside.lines(elapsed_c):
+                    print(f"             {line}")
 
         if profile is not None:
             for order, title in (("cumulative", "by time including calls"), ("tottime", "by own time")):

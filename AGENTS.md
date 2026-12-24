@@ -246,7 +246,10 @@ is not finished because it works on Linux.
   `"\n"` into `"\r\n"` there, also inside a quoted CSV field, so a test that compares a
   stored field with the text it wrote passes `newline="\n"`; and an import is several
   times slower there than on Linux (`scripts/measure_import.py`, figures in
-  `docs/KNOWN_LIMITATIONS.md`), so a time limit sized on Linux fails on Windows.
+  `docs/KNOWN_LIMITATIONS.md`), so a time limit sized on Linux fails on Windows; and
+  flushing a file to the disk costs milliseconds there, so anything that flushes per
+  batch (SQLite moving its write-ahead log into the database did, for every 1,000
+  records of an import) is where the time goes - measure with `--where` before guessing.
 * Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
   text file; no file kept open across a rename, delete or case export (Windows refuses
   those while a handle or a memory map is open); read-only files need `force_rmtree`;

@@ -35,6 +35,12 @@ max_concurrent_jobs = 2
 # (nothing measurable on the machines it has been tried on, see KNOWN_LIMITATIONS.md).
 import_cache_mb = 256
 
+# How large the write-ahead log of a case database may grow during an import before it
+# is moved into the database, in MiB of disk space beside the case. 0 leaves SQLite's
+# own default of about 4 MB, with which every batch of an import also flushes the
+# database to the disk. scripts/measure_import.py --compare-wal shows the difference.
+import_wal_mb = 256
+
 # Largest single file accepted by browser upload, in bytes (default 64 GiB).
 max_upload_bytes = 68719476736
 

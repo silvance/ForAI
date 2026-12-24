@@ -17,7 +17,7 @@ class SchemaError(RuntimeError):
 
 
 def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
-            cache_mb: int = 0) -> sqlite3.Connection:
+            cache_mb: int = 0, wal_mb: int = 0) -> sqlite3.Connection:
     """Open a connection in autocommit mode; use :func:`tx` for transactions.
 
     ``bulk`` relaxes fsync frequency for ingestion batches (WAL keeps the database
@@ -26,7 +26,12 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
     (0: SQLite's own default, about 2 MB). An import writes into indexes at places spread
     over the whole file; with the small default every such place is fetched from the
     operating system again, and where that is slow the import gets slower the larger the
-    case is.
+    case is. ``wal_mb`` is how large the write-ahead log may grow before this connection
+    moves it into the database (0: SQLite's default of 1,000 pages, about 4 MB). An
+    import fills 4 MB with every batch, so by default every commit also wrote the
+    changed pages into the database and flushed it; measured on Windows that was nine
+    tenths of an import's time and grew with the case (docs/KNOWN_LIMITATIONS.md).
+    Whoever opens a connection with it moves the log when done (``checkpoint``).
     """
     if readonly:
         conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None,
@@ -44,7 +49,20 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
         conn.execute(f"PRAGMA synchronous = {'NORMAL' if bulk else 'FULL'}")
     if cache_mb > 0:
         conn.execute(f"PRAGMA cache_size = {-int(cache_mb) * 1024}")
+    if wal_mb > 0 and not readonly:
+        page = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        conn.execute(f"PRAGMA wal_autocheckpoint = {max(1000, int(wal_mb) * 2**20 // page)}")
     return conn
+
+
+def checkpoint(conn: sqlite3.Connection) -> None:
+    """Move what the write-ahead log holds into the database, as far as that is possible
+    without making anyone wait. What a reader still needs stays in the log and is moved
+    by a later writer."""
+    try:
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    except sqlite3.Error:
+        pass    # the log is as good a place as the database; nothing is lost
 
 
 @contextmanager

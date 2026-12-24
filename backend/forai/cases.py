@@ -23,7 +23,7 @@ from forai import __version__, audit, integrity
 from forai.audit import Actor
 from forai.config import AppConfig
 from forai.db import connect, migrate, tx
-from forai.db.core import latest_version, reference_fingerprint, schema_fingerprint
+from forai.db.core import checkpoint, latest_version, reference_fingerprint, schema_fingerprint
 from forai.errors import Conflict, Invalid, NotFound
 from forai.settings import ExaminerProfile
 from forai.util import force_rmtree, utc_now
@@ -207,7 +207,8 @@ class CaseStore:
         """A connection to this case's database, and to nothing else."""
         if not case.db_path.is_file():
             raise NotFound("case database is missing")
-        conn = connect(case.db_path, bulk=bulk, cache_mb=self.config.import_cache_mb if bulk else 0)
+        conn = connect(case.db_path, bulk=bulk, cache_mb=self.config.import_cache_mb if bulk else 0,
+                       wal_mb=self.config.import_wal_mb if bulk else 0)
         try:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version != latest_version("case"):
@@ -215,6 +216,10 @@ class CaseStore:
                 migrate(conn, "case")
             yield conn
         finally:
+            if bulk and not conn.in_transaction:
+                # An import lets the log grow; it is moved here, by the import, and not by
+                # whichever request happens to write next.
+                checkpoint(conn)
             conn.close()
 
     # ---- lifecycle ------------------------------------------------------------------
