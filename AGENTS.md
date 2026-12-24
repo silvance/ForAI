@@ -8,7 +8,8 @@ before making changes; update it when a rule or command changes.
 ForAI Workbench: an offline, single-workstation web application for reviewing digital
 forensic artifact exports with the help of a **local** language model (Ollama). Python /
 FastAPI backend, React / TypeScript frontend, one SQLite database per case. Phases 1 and
-2 are implemented; see `docs/ROADMAP.md` for what is and is not built.
+2 are implemented and Phase 3 is in progress (`docs/PHASE3_PLAN.md`); see
+`docs/ROADMAP.md` for what is and is not built.
 
 ## Non-negotiable rules
 
@@ -43,7 +44,7 @@ the tests pass.
    `forai/audit.py` in the same transaction as the change. `audit_log`, `artifacts`,
    `artifact_timestamps`, `chunks`, `ai_runs`, `ai_run_sources`, `ai_run_reviews`,
    `annotations`, `annotation_links`, `identity_groups`, `comm_profiles`, `triage_criteria`,
-   `triage_assessments`, `triage_decisions` and `translations` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
+   `triage_assessments`, `triage_decisions`, `translations` and `reports` are append-only (triggers enforce it); never add an UPDATE/DELETE path for them. What the
    log vouches for must stay verifiable: if you store something new that matters, put a
    hash of it in the audit payload and teach `forai/integrity.py` to recompute it, and
    list it under `covers` / `does_not_cover` there.
@@ -78,6 +79,8 @@ backend/forai/
   translation/              letters counted by writing system (derived), translations as
                             versions (a model's, tied to its recorded run; the examiner's),
                             the provider interface, the queue, the side-by-side file
+  reports/                  a report as a stored record (records.py), its assembling from
+                            the case (build.py), its files and the page's layout (render.py)
   jobs.py                   background jobs with checkpoints
   ingest/                   importer interface, registry, mapping, timestamps, pipeline
     importers/              csv_generic, json_generic
@@ -177,7 +180,8 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   or for having no translation.
 * A file written for use outside the workbench (`forai/translation/service.py::export`)
   escapes every value - numbers too: the database may be an imported one - contains no
-  script and no external reference, is written row by row with a limit on its size, and
+  script and no external reference, is written row by row with a limit on its size (or
+  from a stored record whose size is limited, as a report's files are), and
   is served as a download only; it is written first and its hash logged after.
 * A stored value is of the kind its column declares because this software writes nothing
   else and `forai/cases.py::_check_imported_values` refuses an archive that differs. A
@@ -186,6 +190,19 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   The shape of a structured value is not checked on import: new code that reads one from
   the database should take any other shape than the expected one as empty
   (`translation/records.py::checks_of`), not fail on it.
+* A report is a stored record and its files are renderings of it (`forai/reports/`):
+  nothing is written into a report file that is not in `reports.content_json`, the same
+  stored report gives the same file, and a stored report of another shape than
+  `build.py` writes is refused, not guessed at. The server writes no finding: only the
+  examiner's confirmed findings appear as findings, a draft only on request and under
+  that name, a model's text only for a run the examiner confirmed and marked as a
+  model's. A change to what `build.assemble` produces needs a new `CONTENT_FORMAT` and a
+  reader for the old one, because stored reports stay.
+* A file meant to be read by people (`reports/render.py`: HTML, DOCX, the page) writes
+  out control characters and direction overrides through `render.visible`; files meant
+  for programs (CSV, JSON) hold values as stored.
+* The DOCX writer spells out the Office Open XML namespace names. They are identifiers;
+  `tests/test_offline_guarantees.py` allows exactly those and no other address.
 * Every file written to the exports folder is named from `forai.cases.export_label`;
   `exports_of` finds a case's files by that.
 * `forai.integrity` must not import, directly or through another module, anything that

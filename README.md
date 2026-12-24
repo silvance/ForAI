@@ -52,6 +52,11 @@ not make findings.
   the configuration file allows a private network; models served from a remote host are
   refused; no CDN, telemetry or external service is used.
 
+Phase 3 has begun with **reports** ([docs/PHASE3_PLAN.md](docs/PHASE3_PLAN.md)): a report
+is assembled from the examiner's confirmed findings and the case's own facts, stored
+unchangeably, and written as HTML, DOCX, CSV and JSON, with drafts and model output
+marked as such.
+
 Phase 2 (specialised workflows) is built, and its end-of-phase checks are recorded in
 [docs/PHASE2_PLAN.md](docs/PHASE2_PLAN.md): the examiner's notes, bookmarks and findings
 (append-only versions, quotations checked against the record); a timeline of every

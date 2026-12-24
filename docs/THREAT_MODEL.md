@@ -110,6 +110,12 @@ reads the language can. (2) Text from records and from a model written into a fi
 is opened outside the workbench. Controls: the side-by-side file escapes every value,
 contains no script and no external reference, carries a policy line forbidding both,
 forbidding forms and a changed base address as well, and is served only as a download.
+The files of a report follow the same rules and add three: the DOCX file holds no macro,
+field or external relationship; a CSV cell that begins like a formula gets an apostrophe
+in front (opened in LibreOffice 24.2, the file from the demonstration gave no formula
+cell); and the HTML and DOCX files write out control characters and characters that
+override the direction of text, which could otherwise make a quoted file name or
+sentence read differently from what is stored.
 The language name the examiner types goes into the
 prompt and the file: it must be a name of at most three words in letters (words joined
 by hyphens or put in brackets count as words), is neutralised and fenced in the prompt,

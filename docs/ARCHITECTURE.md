@@ -505,7 +505,32 @@ Verification recomputes each version's hash against the audit log, compares each
 model-made version with the `translations` of the run it names (both directions), and
 checks that no version is missing in a sequence.
 
-### 3.14 User interface
+### 3.14 Reports
+
+`reports/` in three parts, so that verification can import the first without the rest.
+
+* **Records** (`records.py`). `reports` is append-only: a report is stored once with the
+  SHA-256 of its content, and the same hash goes into the `report.created` audit entry
+  in the same transaction. Verification recomputes it.
+* **Assembling** (`build.py`). One read of the case inside the storing transaction, so
+  that the report describes one state. It keeps two kinds of statement apart: the
+  examiner's (confirmed findings, notes, three statements given with the request) and
+  the server's facts (hashes, counts, versions, the log by action, the verification
+  result). Drafts are a separate list; a model's answer is copied only for a run whose
+  latest review is `confirmed`. The server writes no finding.
+* **Rendering** (`render.py`). One layout (`sections`) serves the page, the HTML file and
+  the DOCX file; CSV is a flat list of references; JSON is the stored text itself.
+  Everything in a stored report is treated as untrusted in each format. A stored report
+  of another shape than this software writes (possible in an imported case) is refused
+  for every format but JSON, not guessed at.
+
+A file is written to the exports directory first and its hash logged after
+(`report.exported`), as for the translation file.
+
+### 3.15 User interface
+
+The Reports page shows the server's layout as text, block by block; it holds no report
+logic of its own.
 
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or

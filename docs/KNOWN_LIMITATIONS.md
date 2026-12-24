@@ -736,10 +736,37 @@ Not shown by any of this: anything listed in the table above.
   connected, and the interface has not been tried against one.
 * Not measured on a large case: the queue is counted per request over the dataset.
 
+## Reports
+
+* **No PDF is written by the application.** The HTML file of a report has a print layout;
+  a PDF is made by printing it from a browser (decision D-28, question Q-16). How the
+  printed pages look depends on that browser. Printed from Chromium on Linux only.
+* **The DOCX file has never been opened in Microsoft Word.** It was opened and converted
+  by LibreOffice 24.2 on Linux. It uses plain headings, paragraphs and tables with no
+  template, numbering or table of contents.
+* **The layout is generic**: the ten parts the requirements name, in a fixed order. No
+  agency template (question Q-14), no logo, no signature block, no page numbers in DOCX.
+* **A report says what the case holds, not what was read.** The workbench does not record
+  which records an examiner looked at; the examination scope is the examiner's own
+  statement beside counts of the case.
+* **A report is not checked for being right.** Verification shows that a stored report is
+  the one that was stored. A finding is as good as the examiner's confirmation of it.
+* A report repeats at most the first 6,000 characters of a confirmed model answer (the
+  run record holds all of it), takes at most 500 findings, 500 drafts and 500 notes, and
+  is refused above 16 MiB of stored text.
+* The CSV file puts an apostrophe before a cell that begins with `=`, `+`, `-`, `@`, a
+  tab or a carriage return. A program that reads the CSV as data sees that apostrophe;
+  the JSON file holds every value as stored.
+* **Direction-changing characters are written out only in report files.** Elsewhere in
+  the application (record view, search results, timeline) a record that contains
+  U+202E or a similar character is displayed as a browser displays it, which can differ
+  from the stored order of characters. The stored record is unchanged either way.
+* An imported case may hold a stored report this software did not write. It is listed;
+  if it does not have the expected structure only its JSON file can be written.
+
 ## Interface
 
 * English only. No accessibility audit has been carried out.
-* No report screens yet.
 * Evidence text and model output are always shown as plain text; Markdown is not rendered.
 
 ## Operations

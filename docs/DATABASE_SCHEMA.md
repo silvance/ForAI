@@ -13,7 +13,7 @@ migration files are never edited; changes are new files.
 | Database | Migrations | Current version |
 |----------|------------|-----------------|
 | registry | `0001_initial.sql` | 1 |
-| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups), `0007_communications.sql` (conversation profiles and the conversations built from them), `0008_triage.sql` (criteria, ratings, decisions), `0009_translation.sql` (translations; letters counted by writing system) | 9 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups), `0007_communications.sql` (conversation profiles and the conversations built from them), `0008_triage.sql` (criteria, ratings, decisions), `0009_translation.sql` (translations; letters counted by writing system), `0010_reports.sql` (stored reports) | 10 |
 
 The registry is migrated at start-up. A case database is checked every time it is opened:
 an older one is migrated forward before use (also when it arrives in an imported archive),
@@ -86,6 +86,7 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `translations` | the translation of one field of one record into one language: one row per **version** - origin `model` (with the AI run it came from and the provider) or `examiner`, status `active` or `withdrawn`, the text, the hash and length of the field text it translates, how many characters of it a model was given, the source language as guessed or stated, what the server-side checks found (`checks_json`), note, content hash. The original text is not stored here | append-only (triggers) |
 | `artifact_scripts` | letters of each record's text counted by writing system (`artifact_id`, `script`, `letters`); a record without letters has no row | derived, **not** protected |
 | `script_detector_state` | single row: the detector version and the last record examined | derived, **not** protected |
+| `reports` | a report as it was assembled: identifier, title, what the examiner chose and wrote (`options_json`), the report itself (`content_json`) and its SHA-256 | immutable (triggers) |
 | `audit_log` | hash-chained case audit log | append-only (triggers) |
 
 `annotations_current`, `identity_groups_current`, `comm_profiles_current`,
@@ -104,6 +105,9 @@ that says so, and nothing is ever written to mark a record as excluded.
 Schema 9 (migration `0009_translation.sql`) added `translations` with its view, and the
 two derived tables for writing systems. A model's translation exists twice on purpose:
 as the row an examiner reads, and by hash in the run that produced it.
+
+Schema 10 (migration `0010_reports.sql`) added `reports`. The files of a report are not
+in the database: they are written from `content_json` on request.
 
 ### `annotations`
 
@@ -182,6 +186,9 @@ stored carry a hash of what was stored, and verification recomputes it from the 
   `translation.saved` entry; every version made by a model against the translation
   recorded (by hash) in the validation record of the AI run it names, and every
   translation a run recorded as stored against the table; that no version is missing;
+* every `reports` row against its own `content_sha256` and against the hash in its
+  `report.created` entry, and that no stored report is missing. This shows that a report
+  is the one that was stored, not that what it says was right;
 * every name a model suggested (`entity_mentions` with source `model`) and every row of
   `entity_model_passes` against the `accepted` names in the validation record of the run
   it names, and every accepted name against the table;
@@ -225,9 +232,10 @@ database and `SHA-256("forai-audit-genesis:registry")` in the registry.
 |------|---------|
 | `sources/<sha256>/<filename>` | source files copied into the case (uploads, and path imports registered with the copy option), marked read-only in the file system. Files registered by path without copying stay where they are; only their path, size and hash are stored |
 | `<data dir>/exports/<case>_<time>_<id>.translation.html` | a side-by-side file of originals and translations, written on request; not part of the case, not read back. Its SHA-256 is in the `translation.exported` audit entry |
+| `<data dir>/exports/<case>_<time>_<id>.report.{html,docx,csv,json}` | a file of a stored report, written on request from `reports.content_json`; not read back. Its SHA-256 is in the `report.exported` audit entry; the `.json` file's SHA-256 is the report's `content_sha256` |
 | `vectors/index_<id>.f32` | row-major `float32` matrix, L2-normalised, `row_count × dimensions`; derived data, recomputed if lost |
 
 ## Planned additions (later phases)
 
-Reports; attachments and extracted media text. Each arrives as its own
+Attachments and extracted media text. Each arrives as its own
 migration when its phase is implemented.

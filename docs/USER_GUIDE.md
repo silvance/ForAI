@@ -584,7 +584,68 @@ nothing outside itself; its SHA-256 is shown and recorded in the audit log.
 The record view everywhere lists which fields of a record have a translation, with a
 link to it.
 
-## 15. Audit log
+The side-by-side file is a working document. For what you issue, see Reports.
+
+## 15. Reports
+
+**Reports** (`g p`) assembles a report from what you confirmed and from what the case
+itself records, stores it, and writes it as files.
+
+### What a report holds
+
+| Section | From you | From the workbench |
+|---------|----------|--------------------|
+| 1. Case information | the case details | when and by whom the report was assembled |
+| 2. Evidence inventory | evidence items | every source file with its SHA-256, every dataset with the importer that read it, its state and counts; a withdrawn dataset is listed as withdrawn |
+| 3. Examination scope | your statement | how many records the case holds, the earliest and latest placed time, how many records have no placed time |
+| 4. Analysis methodology | your statement | software version, importers and versions, every kind of model task run in the case with how many runs you reviewed |
+| 5. Reviewed findings | your **confirmed** findings | for each reference: the record's label, time as written and in UTC, source file, position and hashes, and your quotation |
+| 6. Examiner notes | your notes, if you include them | |
+| 7. Model and software information | | every model used, with digest, number of runs and what for |
+| 8. Limitations | your statement | what the case itself shows: unreviewed model runs, records without a placed time, withdrawn or unfinished datasets, records with instruction-like text |
+| 9. Analysis history | | the audit log by action, its head hash, and the result of case verification |
+
+The workbench writes no finding and no conclusion. It does not know which records you
+read: section 3 says what the case holds, and your statement says what you examined.
+
+### Drafts and model output
+
+* Only a **confirmed** finding appears as a finding. A draft appears only if you tick
+  *Also include drafts*, in a section of its own headed "Drafts - not approved", each
+  marked "DRAFT - not approved, not a finding". A withdrawn finding never appears.
+* A finding drafted from a model's answer is marked **AI-assisted**.
+* A reference to a model run names the run, the model and your review of it. The
+  model's answer is repeated only if you **confirmed** the run, and is marked
+  **AI-generated**; otherwise the report says that it is not repeated and why. Your own
+  quotation from an answer is shown, marked as quoted from a model's answer.
+
+### Preview, store, write
+
+**Preview** shows what the report would hold now and stores nothing. **Store report**
+runs case verification (unless you untick it), assembles the report and keeps it. A
+stored report cannot be changed or deleted, by you or by the software: what changes in
+the case afterwards is not in it. Store a new report for that; both stay listed.
+
+A stored report is written as:
+
+* **HTML** - one self-contained page: no script, nothing loaded from elsewhere. It has a
+  print layout. **For a PDF, open the HTML file in a browser and print it to PDF.**
+* **DOCX** - the same sections as a word-processor document.
+* **CSV** - findings, drafts and notes with their references, one row per reference. A
+  cell that a spreadsheet would take for a formula (it begins with `=`, `+`, `-` or `@`)
+  has an apostrophe put in front.
+* **JSON** - the stored report itself, byte for byte. Its SHA-256 is the report's
+  content hash, which is in the audit log.
+
+Each file is written to the exports folder; its name and SHA-256 are shown and recorded
+in the audit log. Writing the same stored report again gives the same file.
+
+In the HTML and DOCX files and on the page, control characters and characters that
+change the direction of text are written out, for example `[U+202E]`: with that
+character a file name stored as `gnp.exe` would otherwise be displayed as `exe.png`. The
+CSV and JSON files hold every value as stored.
+
+## 16. Audit log
 
 **Audit Log** (`g l`) shows every recorded action for the open case: who, when, what, and
 the details. Each AI run is recorded in full - model name and digest, settings, prompt
@@ -606,7 +667,7 @@ passage list to see it as imported.
   export): someone with access to the files could replace the whole database and its log
   together, and only a copy of the head hash kept elsewhere reveals that.
 
-## 16. Keyboard shortcuts
+## 17. Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
@@ -619,7 +680,7 @@ passage list to see it as imported.
 Panes can be resized by dragging their dividers. The theme (light, dark or following the
 system) is chosen in **Settings → Appearance**.
 
-## 17. If something goes wrong
+## 18. If something goes wrong
 
 | What you see | What it means / what to do |
 | --- | --- |

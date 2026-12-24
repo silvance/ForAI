@@ -564,6 +564,26 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         ("POST", f"{base}/translation/export", tr),
         ("POST", f"{base}/translation/export", {**tr, "dataset_id": 99}),
         ("POST", f"{base}/translation/export", {**tr, "target_language": "../../x"}),
+        ("POST", f"{base}/reports", {}),
+        ("POST", f"{base}/reports", []),
+        ("POST", f"{base}/reports", {"title": ""}),
+        ("POST", f"{base}/reports", {"title": "x" * 201}),
+        ("POST", f"{base}/reports", {"title": "x", "scope_statement": "x" * 8001}),
+        ("POST", f"{base}/reports", {"title": "x", "finding_uuids": "all"}),
+        ("POST", f"{base}/reports", {"title": "x", "finding_uuids": ["../../x"]}),
+        ("POST", f"{base}/reports", {"title": "x", "finding_uuids": [7]}),
+        ("POST", f"{base}/reports", {"title": "x", "finding_uuids": ["x"] * 501}),
+        ("POST", f"{base}/reports", {"title": "x", "include_drafts": "perhaps"}),
+        ("POST", f"{base}/reports", {"title": "x", "note_tag": "x" * 61}),
+        ("POST", f"{base}/reports/preview", {"title": ["x"]}),
+        ("POST", f"{base}/reports/preview", {"title": "x", "verify": "never"}),
+        ("GET", f"{base}/reports/1", None),
+        ("GET", f"{base}/reports/..%2F..%2Fx", None),
+        ("GET", f"{base}/reports/{'0' * 8}-0000-0000-0000-{'0' * 12}", None),
+        ("POST", f"{base}/reports/{'0' * 8}-0000-0000-0000-{'0' * 12}/files", {"format": "html"}),
+        ("POST", f"{base}/reports/x/files", {"format": "html"}),
+        ("GET", "/api/exports/x.report.exe", None),
+        ("GET", "/api/exports/..%2Fx.report.html", None),
     ]
     for method, url, body in requests:
         response = env.client.request(method, url, json=body)
@@ -578,3 +598,7 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         response = env.client.post(f"{base}/search", content=raw,
                                    headers={"Content-Type": "application/json"})
         assert response.status_code in (200, 422), response.text
+    for url in (f"{base}/reports", f"{base}/reports/preview"):
+        response = env.client.post(url, content=b'{"title":"x\\ud800","limitations_statement":"\\udfff"}',
+                                   headers={"Content-Type": "application/json"})
+        assert response.status_code == 422, response.text

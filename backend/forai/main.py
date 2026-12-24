@@ -20,6 +20,7 @@ from forai.api import (
     cases,
     comms,
     entities,
+    reports,
     system,
     timeline,
     translation,
@@ -81,8 +82,11 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             lock.release()
 
     # The interactive API documentation pages load assets from a CDN, so they are disabled.
+    # The web framework can send traces, metrics and logs of requests to an address named
+    # in the environment. Not this application, whatever the environment says.
     app = FastAPI(title="ForAI Workbench", version=__version__, lifespan=lifespan,
-                  docs_url=None, redoc_url=None, openapi_url="/api/openapi.json")
+                  docs_url=None, redoc_url=None, openapi_url="/api/openapi.json",
+                  telemetry={"auto_configure": False, "tracing": False, "metrics": False, "logs": False})
     app.state.forai = AppState(config=config, store=store, jobs=jobs)
 
     def error(status: int, code: str, message: str) -> JSONResponse:
@@ -121,7 +125,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return error(exc.status_code, "http_error", str(exc.detail))
 
-    for module in (system, cases, case_data, ai, annotations, timeline, entities, comms, triage, translation):
+    for module in (system, cases, case_data, ai, annotations, timeline, entities, comms, triage, translation,
+                   reports):
         app.include_router(module.router)
 
     dist = config.frontend_dist

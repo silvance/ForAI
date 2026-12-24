@@ -333,7 +333,8 @@ class CaseStore:
         if not self.config.exports_dir.is_dir():
             return []
         pattern = re.compile(re.escape(_safe_label(case.case_number))
-                             + r"_\d{8}T\d{6}(?:_[0-9a-f]{6})?\.(?:forai-case\.zip|translation\.html)")
+                             + r"_\d{8}T\d{6}(?:_[0-9a-f]{6})?\.(?:forai-case\.zip|translation\.html"
+                               r"|report\.(?:html|docx|csv|json))")
         return sorted(p.name for p in self.config.exports_dir.iterdir()
                       if p.is_file() and pattern.fullmatch(p.name))
 
@@ -444,7 +445,8 @@ class CaseStore:
         return result
 
     def export_path(self, file_name: str) -> Path:
-        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:forai-case\.zip|translation\.html)", file_name or ""):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:forai-case\.zip|translation\.html"
+                            r"|report\.(?:html|docx|csv|json))", file_name or ""):
             raise NotFound("export not found")
         path = self.config.exports_dir / file_name
         if not path.is_file():

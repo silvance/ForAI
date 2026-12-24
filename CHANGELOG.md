@@ -6,6 +6,53 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### Phase 3: advanced capabilities (in progress)
+
+Plan and order of work: `docs/PHASE3_PLAN.md`.
+
+#### Added
+
+* **Reports** (case schema 10). A report is assembled by the server from the examiner's
+  confirmed findings and from what the case records about itself, stored once
+  (`reports`, append-only, content hash in the audit log, recomputed by verification) and
+  written as files from what was stored: HTML with a print layout, DOCX, CSV and JSON.
+  The ten parts the requirements name are sections of it. The examiner's statements and
+  the workbench's facts stand apart in each section; the workbench writes no finding.
+  * Only a confirmed finding appears as a finding. Drafts appear on request, in a section
+    headed as not approved. A withdrawn finding never appears.
+  * A finding drafted from a model's answer is marked AI-assisted. A model's answer is
+    repeated only where the examiner confirmed the run, marked AI-generated; otherwise the
+    report names the run and its review status and says the text is not repeated.
+  * A preview stores nothing. Storing runs case verification and states its result in
+    the report, also when it found problems.
+  * Every file is written from the stored report, logged with its SHA-256
+    (`report.exported`), and the same stored report gives the same file again. The JSON
+    file is the stored report byte for byte.
+  * Text from evidence and from the examiner is escaped in HTML and XML; the HTML file
+    has no script and no external reference and carries a policy that forbids both; the
+    DOCX file has no macro, field or external relationship; a CSV cell that begins like
+    a formula gets an apostrophe in front. Control characters and characters that
+    override the direction of text are written out (`[U+202E]`) in the files meant to
+    be read and on the page.
+  * A new **Reports** page (`g p`): compose with a preview, the stored reports, the
+    files of each. The demonstration stores one report.
+  * PDF is made by printing the HTML file (decision D-28, question Q-16).
+
+#### Changed
+
+* The application switches the web framework's own tracing, metrics and log export off
+  when it creates the server, so that environment variables on the workstation cannot
+  switch them on. (The start scripts already set `OTEL_SDK_DISABLED`; no exporter is
+  installed. This closes the same door from inside.)
+
+#### Checked
+
+* The Reports page in Chromium against the demonstration: preview, store, the four
+  files, light and dark; no console error and no request to another origin. The written
+  HTML file opened from disk made no request and printed to a seven-page PDF.
+  LibreOffice 24.2 converted the DOCX file to a six-page PDF and read the CSV file with
+  no formula cell. Not checked: Microsoft Word, Excel, any browser on Windows.
+
 ### Phase 2: specialised workflows
 
 #### Added

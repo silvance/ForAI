@@ -118,6 +118,31 @@ def seed(base: str, fake_url: str, data: Path) -> None:
                 "field": "Body", "target_language": "English", "expected_version": 0,
                 "source_language": "Spanish",
                 "text": "Can you cover my shift on Saturday? I have to go to Córdoba."}))
+        # What the demonstration examiner wrote down: one finding confirmed with the record
+        # it rests on, one still a draft, one note - and a stored report that holds them,
+        # each under its own name.
+        quote = "Same gate code as last time?"
+        found = ok(c.post(f"/api/cases/{case}/search", json={
+            "query": '"gate code"', "scope": {"dataset_ids": [chat["dataset_id"]]}}))["hits"]
+        if found:
+            link = {"type": "artifact", "id": found[0]["id"], "quote": quote}
+            finding = ok(c.post(f"/api/cases/{case}/annotations", json={
+                "kind": "finding", "title": "The gate code was reused",
+                "body": "A message asks whether the gate code is the same as last time. (Demonstration.)",
+                "links": [link]}))["item"]
+            ok(c.put(f"/api/cases/{case}/annotations/{finding['item_uuid']}", json={
+                "expected_version": finding["version"], "status": "confirmed"}))
+            ok(c.post(f"/api/cases/{case}/annotations", json={
+                "kind": "finding", "title": "Who else knew the code", "body": "Not yet looked at.",
+                "links": [{"type": "artifact", "id": found[0]["id"]}]}))
+            ok(c.post(f"/api/cases/{case}/annotations", json={
+                "kind": "note", "body": "Ask for the gate log of Pier 9.", "tags": ["follow-up"]}))
+            ok(c.post(f"/api/cases/{case}/reports", json={
+                "title": "Demonstration report (synthetic data)",
+                "scope_statement": "Fictional exports generated for demonstration. Not evidence.",
+                "methodology_statement": "Records were searched by keyword and read by the examiner.",
+                "limitations_statement": "The model in demonstration mode gives scripted answers.",
+                "include_drafts": True, "include_notes": True}))
 
 
 def wait(c: httpx.Client, case: str) -> None:

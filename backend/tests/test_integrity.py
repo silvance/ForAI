@@ -162,6 +162,7 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
     for statement in ("DROP VIEW translations_current", "DROP TABLE translations",
                       "DROP TABLE artifact_scripts", "DROP TABLE script_detector_state"):  # migration 9
         conn.execute(statement)
+    conn.execute("DROP TABLE reports")  # added by migration 10
     conn.execute("PRAGMA user_version = 1")  # as schema version 1 left it
     conn.close()
 

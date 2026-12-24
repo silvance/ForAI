@@ -134,6 +134,24 @@ if ($facets.totals.artifacts -lt 1) { Fail "the demonstration case holds no reco
 if ($verify.ok -ne $true) { Fail "the demonstration case does not verify: $($verify | ConvertTo-Json -Depth 6 -Compress)" }
 $bad = @($jobs.jobs | Where-Object { $_.status -ne "complete" })
 if ($bad.Count) { Fail "jobs of the demonstration did not complete: $(($bad | ForEach-Object { "$($_.kind): $($_.status) $($_.error)" }) -join '; ')" }
+# The stored report of the demonstration, and its four files as written on this machine.
+$reports = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/reports"
+if (@($reports.reports).Count -ne 1) { Fail "the demonstration case does not hold its one stored report" }
+$report = $reports.reports[0]
+$written = @()
+foreach ($format in @("html", "docx", "csv", "json")) {
+    $file = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8799/api/cases/$uuid/reports/$($report.report_uuid)/files" `
+        -Headers @{ "X-ForAI-Request" = "1" } -ContentType "application/json" -Body "{`"format`": `"$format`"}"
+    $target = Join-Path $logs $file.file_name
+    Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8799$($file.download_url)" -OutFile $target
+    $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower()
+    if ($hash -ne $file.sha256) { Fail "the $format file of the report differs from the hash the server gave" }
+    if ($format -eq "json" -and $hash -ne $report.content_sha256) { Fail "the JSON file of the report is not the stored report" }
+    $written += "$format=$($file.size_bytes)"
+}
+Write-Host ("   report files (bytes): {0}" -f ($written -join ", "))
+$after = Invoke-RestMethod -Uri "http://127.0.0.1:8799/api/cases/$uuid/audit/verify"
+if ($after.ok -ne $true -or $after.reports_checked -ne 1) { Fail "the demonstration case does not verify after its report files were written" }
 Stop-Tree $demo
 
 Write-Host "All Windows install checks passed."

@@ -63,6 +63,10 @@ configured local model; no external translation tool has been connected or teste
 
 ## Phase 3 – Advanced capabilities
 
+In progress; plan, order and decisions in [PHASE3_PLAN.md](PHASE3_PLAN.md). Built so far:
+**reporting** (item 5: stored reports written as HTML, DOCX, CSV and JSON; PDF by
+printing the HTML file).
+
 1. **More importers** – XLSX, XML, TXT, PDF, DOCX, HTML, EML, SQLite, images; then
    tool-specific profiles built from sanitised samples of AXIOM, Cellebrite, ALEAPP,
    iLEAPP, KAPE, X-Ways and Autopsy exports.

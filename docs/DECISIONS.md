@@ -216,6 +216,39 @@ file with every value escaped, no script, no external reference and a policy lin
 forbids both even if an escape were missed; the workbench serves it only as a download.
 It is a working document, not a report: reports are Phase 3.
 
+### D-27 A report is a stored record; its files are renderings
+
+A report is assembled once by the server and stored as one structured document
+(`reports.content_json`) with its hash in the audit log. The HTML, DOCX, CSV and JSON
+files are written from that stored document and from nothing else, any number of times;
+the JSON file is the stored document byte for byte. Rejected: writing files straight
+from the live case. Two files "of the same report" written a day apart could then differ
+without anything saying so, and nothing would fix what the examiner issued. The case
+may change after a report is stored; the report does not, and a new report is a new
+record. The server writes no finding: findings are the examiner's confirmed ones, drafts
+appear only when asked for and in a section named as drafts, and a model's answer is
+repeated only where the examiner confirmed the run, marked as a model's.
+
+### D-28 PDF by printing the HTML file, not written by the server
+
+The requirement lists PDF. A PDF written by the server needs either a browser engine or
+a PDF library with its own text layout. The libraries that could be staged offline do
+not shape complex scripts or right-to-left text without bundled fonts and a shaping
+engine, and case text is in any writing system: a report that shows Arabic letters
+unjoined or in the wrong order would misstate evidence. A browser already shapes text
+correctly. The HTML file therefore carries a print layout, and a PDF is made by opening
+it in a browser and printing. Printing the file from the demonstration in Chromium gave
+a seven-page A4 PDF. Whether a server-written PDF is required is question Q-16.
+
+### D-29 DOCX is written with the standard library
+
+A `.docx` is a ZIP archive of XML parts. The report needs headings, paragraphs and
+tables, which is a small, fixed subset; it is written with `zipfile` and escaped text.
+Rejected: a document library as a new runtime dependency, for a subset this small. The
+file holds five parts, no macro, no external relationship and no field. It was opened
+and converted to PDF by LibreOffice 24.2; it has never been opened in Microsoft Word
+(see `KNOWN_LIMITATIONS.md`).
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |
@@ -235,3 +268,5 @@ It is a working document, not a report: reports are Phase 3.
 | Q-13 | What interface does LITMUS expose (HTTP API, command line, file exchange)? | A translation-provider interface will be defined in Phase 2. |
 | Q-14 | Report layout: is there an agency template the Phase 3 reports must follow? | Generic structure from the requirements. |
 | Q-15 | Under which licence, if any, is the code to be released? Some dependency choices depend on it. | No licence file added. |
+| Q-16 | Is a PDF written by the application itself required, or is printing the HTML report to PDF acceptable (D-28)? | Printing the HTML report. |
+| Q-17 | For text in images and scanned documents: which OCR engine and which language data may be staged offline? | No OCR. |

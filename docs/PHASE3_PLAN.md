@@ -1,0 +1,83 @@
+# Phase 3 implementation plan
+
+Goal: what the examiner worked out in Phases 1 and 2 leaves the workbench as a report
+that says exactly what it rests on; more kinds of source file can be read; records from
+different evidence items can be set beside each other; and - last, and only after the
+questions it raises are answered - the workbench can be used from more than one
+workstation.
+
+The rules of `AGENTS.md` and of `PHASE2_PLAN.md` ("Rules that shape every package")
+hold unchanged. Three follow from them for this phase and are written out because every
+package has to meet them:
+
+1. **A report states, it does not conclude.** The workbench puts into a report what the
+   examiner wrote and approved, and facts it can read from the case (hashes, counts,
+   versions, what was and was not examined). It never writes a finding, never promotes a
+   draft, and never presents text a model produced without saying that a model produced
+   it and whether the examiner reviewed it.
+2. **A new importer is named after a file format and claims nothing more.** No profile
+   for a named forensic tool is written without sanitised sample exports of that tool
+   (`DECISIONS.md` Q-08). A parser is new attack surface: each gets malformed and
+   hostile inputs in its tests, limits on what it will read, and an entry in
+   `THREAT_MODEL.md`.
+3. **Setting records beside each other is not saying they belong together.** Correlation
+   lists what is shared (an identifier as written, a time within a stated distance) and
+   how often that is the case anyway; it merges nothing and names no person.
+
+## Work packages
+
+| # | Package | Main modules | Done when |
+|---|---------|--------------|-----------|
+| 1 | Reports | `reports/`, `api/reports`, Reports page | a report is built from the examiner's confirmed findings and the case's own facts, stored as an immutable record with its hash in the log, and written as HTML, DOCX, CSV and JSON; drafts and model output are labelled wherever they appear; verification covers stored reports |
+| 2 | Correlation | `correlation.py`, `api/correlation`, in the Entities and Timeline pages | identifiers that occur in more than one evidence item, and records of different items close in time, are listed with how common each is; nothing is merged |
+| 3 | Text-like importers | `ingest/importers/` | TXT, XML, HTML, EML, XLSX and SQLite files are read with the standard library, each deterministic, with limits, tested with malformed and hostile files |
+| 4 | Documents | `ingest/importers/`, `rag/` | PDF and DOCX are read into records per page or paragraph with a locator that leads back to the place; questions over a set of documents cite page or paragraph |
+| 5 | Images | `ingest/importers/`, `inference/`, a task in `rag/tasks.py` | image files are registered with their metadata; a locally hosted vision model's description is a recorded run, marked as a model's and never searched as if it were evidence text without that mark |
+| 6 | LAN use | `security.py`, `auth/`, deployment guide | **not started without answers to Q-04**: which authentication, and whether several examiners work on one case at once |
+
+Order inside each package, as before: migration, service with tests, API, UI,
+synthetic-data exercise, documentation. One package is finished - tests on Linux and on
+the hosted Windows machine, documents - before the next begins.
+
+## Decisions taken at the start
+
+* **D-27 A report is a stored record, and its files are renderings of it.** What a
+  report says is assembled once, by the server, into one structured document and stored
+  append-only with its content hash in the audit log. HTML, DOCX, CSV and JSON are
+  written from that stored document, never from the live case, so a report issued in
+  March can be written out again in June and compared. A new report is a new record.
+* **D-28 PDF is made by printing the HTML report, not by the server.** Evidence text
+  comes in every writing system. Writing a PDF means choosing fonts and shaping text
+  (Arabic joins and runs right to left, Indic scripts reorder); a Python PDF library
+  without a shaping engine draws such text wrongly, and wrong is worse than absent in a
+  report. A browser does this correctly with the workstation's fonts. The HTML report
+  carries a print layout; the PDF the examiner saves from it is not known to the
+  workbench and not hashed by it (recorded as a limitation, and as Q-16).
+* **D-29 DOCX is written with the standard library.** A .docx is a ZIP of XML; the
+  report needs headings, paragraphs and tables only. No dependency is added for it.
+
+## Explicitly not in Phase 3
+
+Profiles for named forensic tools (no samples: Q-08); OCR (needs an engine and its
+language data staged offline: a question of its own, Q-17); approximate vector indexes
+and million-record performance work (Phase 4); a report layout of a particular agency
+(Q-14: none given, the generic structure of the requirements is used).
+
+## Test strategy
+
+As in Phase 2, plus:
+
+* a report is tested against a case that holds confirmed findings, drafts, withdrawn
+  findings, AI-assisted findings, hostile text (markup, control characters, formula-like
+  cells) in every field that reaches a file, and each file is parsed back;
+* every stored report has a tamper test;
+* every importer has a round of malformed files (truncated, wrong encoding, oversized,
+  nested without end, entity expansion) and a determinism test (same file, same records,
+  same hashes);
+* the synthetic generator is extended for every new format; no file of a real case is
+  used, also not as a sample of a format.
+
+## Acceptance checks for the phase gate
+
+The same five as for Phase 2 (`PHASE2_PLAN.md`), with the case of check 2 holding a
+stored report and records from every new importer.

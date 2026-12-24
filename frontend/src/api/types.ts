@@ -1215,3 +1215,78 @@ export interface TranslationExport {
   capped: boolean;
   coverage_statement: string;
 }
+
+// --- Reports --------------------------------------------------------------------------
+
+export interface ReportMeta {
+  id: number;
+  report_uuid: string;
+  title: string;
+  content_sha256: string;
+  created_at: string;
+  created_by_name: string;
+  created_by_id: string;
+}
+
+export interface ReportOutline {
+  findings: number;
+  drafts: number;
+  notes: number;
+  references: number;
+  findings_without_a_record: number;
+  remarks: string[];
+}
+
+/** One finding, draft or note as the server laid it out; every value is plain text. */
+export interface ReportItemBlock {
+  type: "item";
+  label: string;
+  draft: boolean;
+  ai_assisted: boolean;
+  title: string;
+  body: string;
+  meta: string;
+  /** Per reference: lines of [name, value]. */
+  references: [string, string][][];
+}
+
+export type ReportBlock =
+  | { type: "p" | "label"; text: string }
+  | { type: "kv"; rows: [string, string][] }
+  | { type: "table"; header: string[]; rows: string[][] }
+  | ReportItemBlock;
+
+export interface ReportSection {
+  heading: string;
+  blocks: ReportBlock[];
+}
+
+export interface ReportView {
+  report?: ReportMeta;
+  outline: ReportOutline;
+  sections: ReportSection[];
+}
+
+export type ReportFormat = "html" | "docx" | "csv" | "json";
+
+export interface ReportFile {
+  file_name: string;
+  format: ReportFormat;
+  size_bytes: number;
+  sha256: string;
+  report_uuid: string;
+  download_url: string;
+  directory: string;
+}
+
+export interface ReportRequest {
+  title: string;
+  scope_statement: string;
+  methodology_statement: string;
+  limitations_statement: string;
+  finding_uuids: string[] | null;
+  include_drafts: boolean;
+  include_notes: boolean;
+  note_tag: string;
+  verify: boolean;
+}

@@ -30,6 +30,7 @@ export const NAV_KEYS: Record<string, string> = {
   r: "/triage",
   x: "/translation",
   n: "/notes",
+  p: "/reports",
   l: "/audit",
   t: "/settings",
 };
@@ -47,6 +48,7 @@ export const SHORTCUT_HELP: { keys: string[]; text: string }[] = [
   { keys: ["g", "x"], text: "Go to Translation" },
   { keys: ["g", "a"], text: "Go to AI Analysis" },
   { keys: ["g", "n"], text: "Go to Notes & Findings" },
+  { keys: ["g", "p"], text: "Go to Reports" },
   { keys: ["g", "l"], text: "Go to Audit Log" },
   { keys: ["g", "t"], text: "Go to Settings" },
   { keys: ["j"], text: "Select next row (also ↓)" },
