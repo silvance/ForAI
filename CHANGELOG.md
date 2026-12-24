@@ -374,6 +374,15 @@ high, 12 medium, 9 low, and 25 of 27 one-line changes that no test noticed.
   the new code had run when this was written - above all whether the PDF reading
   process ends when the workbench lets go of it behind a virtual environment's
   launcher; the hosted Windows run of the tests is the first evidence either way.
+* **On Windows** the first run of all this passed but for one test: its stand-in for
+  the reading process wrote the line of exactly the largest size with `print`, which
+  ends a line with two bytes there, so the line was one byte over. The stand-in writes
+  bytes now, as the reading process itself always did. The reading process behind the
+  virtual environment's launcher was started, read, stopped and ended in those runs.
+* **Phase gate:** `tests/test_phase3_gate.py` - one case with a file for every
+  importer, a described picture, the comparisons across evidence and a stored report
+  with its files is exported, deleted and imported, verifies, and reads the same
+  (`docs/PHASE3_PLAN.md`, "What the checks showed").
 * **PDF:** tests: the limits at their real values, with the real reading process on
   generated files; every warning; the weak assertions named by the review. One-line
   changes to a copy of the two modules (each limit made huge, each check removed): of

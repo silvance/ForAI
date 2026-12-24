@@ -434,9 +434,12 @@ def test_a_reader_that_hangs_dies_or_answers_nonsense_is_stopped(stand_in, readi
     kept, reason = outcome(document + "print('[' * 100000, flush=True)\ntime.sleep(600)\n")
     assert kept == ["pdf:document"] and NONSENSE in reason
     # One byte more than a line may have (64 MiB), and one line of exactly that.
-    kept, reason = outcome(document + "print('x' * (64 * 1024 * 1024), flush=True)\ntime.sleep(600)\n")
+    # (Written as bytes, as the reading process writes: a line that ``print`` ends is one
+    # byte longer on Windows.)
+    exactly = "sys.stdout.buffer.write(b'x' * (%s) + b'\\n')\nsys.stdout.buffer.flush()\ntime.sleep(600)\n"
+    kept, reason = outcome(document + exactly % "64 * 1024 * 1024")
     assert kept == ["pdf:document"] and "larger than this importer accepts" in reason
-    kept, reason = outcome(document + "print('x' * (64 * 1024 * 1024 - 1), flush=True)\ntime.sleep(600)\n")
+    kept, reason = outcome(document + exactly % "64 * 1024 * 1024 - 1")
     assert kept == ["pdf:document"] and NONSENSE in reason
     for code, expected in (("memory", "ran out of memory"), ("encryption_not_supported", "AES"),
                            ("no_reader", "is not installed"), ("something new", "the PDF reader failed"),

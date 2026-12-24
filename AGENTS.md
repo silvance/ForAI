@@ -328,7 +328,9 @@ is not finished because it works on Linux.
   5.1 the exit code of `native | Select-Object -First 1` cannot be relied on (the
   installer took a working Python for a missing one); `Path.write_text` turns every
   `"\n"` into `"\r\n"` there, also inside a quoted CSV field, so a test that compares a
-  stored field with the text it wrote passes `newline="\n"`; `zipfile` gives a
+  stored field with the text it wrote passes `newline="\n"`; `print` ends a line with
+  `"\r\n"` there as well, so a process whose output is measured in bytes writes bytes
+  (`sys.stdout.buffer`), in a test's stand-in as in the real one; `zipfile` gives a
   member's name with the machine's path separator turned into `/`, so an archive member
   named with a backslash had another name on Windows, and a workbook with such part
   names was a workbook there and none on Linux (take names with

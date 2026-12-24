@@ -114,3 +114,30 @@ As in Phase 2, plus:
 
 The same five as for Phase 2 (`PHASE2_PLAN.md`), with the case of check 2 holding a
 stored report and records from every new importer.
+
+### What the checks showed (2026-12-24)
+
+Packages 1 to 5. Package 6 (use over a local network) is not built: it waits for the
+answers to Q-04 (`DECISIONS.md`).
+
+1. The backend suite, the lint, the frontend type check, tests and build pass on Linux
+   (Python 3.13 and 3.12), and on every push on a hosted Windows Server machine. The
+   Windows runs of this phase found one defect that Linux had not shown (the names of
+   archive members, `CHANGELOG.md`).
+2. `backend/tests/test_phase3_gate.py`: one case with a file of the generated data for
+   every importer (twelve datasets in two evidence items), identifiers found, a picture
+   described by the scripted model and the description rejected, the comparisons
+   across evidence, a confirmed finding on a paragraph, a page and a picture, and a
+   stored report with its four files is exported, deleted and imported; verification
+   passes before and after, every record reads the same, and the stored report gives
+   the same four files.
+3. The Reports page, the comparisons (Entities and the record view), the import of a
+   document and of a PDF with a page as a record, and the Pictures page were gone
+   through in a browser (Chromium on Linux, scripted) against the demonstration data
+   after the review fixes: no error in the console, no request that failed or left the
+   machine. Not in a browser on Windows.
+4. Independent reviews: of the six importers of package 3, of the pictures of package
+   5, of the DOCX and PDF importers of package 4 (each in `CHANGELOG.md` with what was
+   found and fixed), and of reports and the comparisons across evidence.
+5. The documents were updated with each change; what was never run is in
+   `KNOWN_LIMITATIONS.md` and at the end of `AGENTS.md`.
