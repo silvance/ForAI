@@ -306,6 +306,11 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   `@tanstack/react-virtual`; all styling in `src/styles.css` with CSS variables for the
   light and dark themes; no inline scripts (the CSP forbids them); large lists are
   virtualised and paged from the server.
+* Every text on a page is a string given to an element in JSX, and compiled JSX goes
+  through `frontend/src/shown`, which writes out unseen characters (`lib/unseen.ts`, the
+  same set as `reports/render.py`: change both together). Do not call `createElement`
+  or set text or markup on a DOM node in a page (`tests/test_hardening.py` refuses it);
+  take a selection with `selectedText`, which puts the stored characters back.
 * Tests accompany behaviour. Use the fake inference server for anything involving a
   model; never make tests depend on a real model or on the network. An assertion that
   cannot fail is not a test. The full backend suite takes a few minutes

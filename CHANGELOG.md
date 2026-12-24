@@ -531,6 +531,15 @@ scripts were read and run again by the second.)
 
 #### Changed
 
+* **The pages write out characters that cannot be seen.** A file name stored with a
+  right-to-left override was displayed in reverse everywhere but in a report file. Now
+  control characters, every Bidi_Control character and the tag characters are shown as
+  a marked `[U+202E]` in every text a page shows - records, lists, tooltips, a model's
+  text - by one layer between the compiled pages and React (`frontend/src/shown`), not
+  page by page. A selection quoted into a note holds the stored characters again. A
+  generated file with such characters in its values and its name was imported into
+  the demonstration and seven pages gone through in Chromium on Linux: none reached
+  the page raw, in a text or a tooltip.
 * The application switches the web framework's own tracing, metrics and log export off
   when it creates the server, so that environment variables on the workstation cannot
   switch them on. (The start scripts already set `OTEL_SDK_DISABLED`; no exporter is

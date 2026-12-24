@@ -344,15 +344,21 @@ Not shown by any of this: anything listed in the table above.
   pasted from a record into a criterion gets the standing of the examiner's own words.
   A link to the Translation page can carry a language name in its address; it is shown
   in the form before anything is asked of a model.
-* **Text can contain invisible direction marks** (Unicode bidirectional controls,
-  zero-width characters), and the pages show text as the browser lays it out. That
-  holds for what a model returns (control characters are removed from it; these are
-  not) and for evidence: a file name that holds a right-to-left override reads in the
-  page differently from what is stored - the classic way of making `...gpj.exe` look
-  like `...exe.jpg`. The stored value is unchanged, the report files (HTML, DOCX)
-  write such characters out as `[U+202E]` (zero-width characters they leave as
-  stored, see Reports), and the record's stored original can be
-  copied; the pages themselves do not write them out yet.
+* **Text can contain characters that cannot be seen and change what is read**: with a
+  right-to-left override a file name stored as `...gpj.exe` is displayed as
+  `...exe.jpg`. The pages write out every such character as `[U+202E]` in a marked box
+  - control characters, every character with the Unicode property Bidi_Control, the
+  tag characters - in evidence text, in what a model returned, in tooltips and labels,
+  as the report files (HTML, DOCX) do. What is left:
+  * **Zero-width joiners and spaces, U+2060, U+FEFF and the soft hyphen stay
+    invisible** (some scripts need them): two values that look the same can differ.
+  * **A field you type in shows text as the browser lays it out**, also a quotation
+    put there from a selection: the field holds the stored characters, so that the
+    quotation stands in its record. Read a doubtful value in the record view.
+  * Arabic or Hebrew text that uses direction marks for ordinary punctuation is shown
+    with those marks written out, which is harder to read; nothing switches it off.
+  * Seen in Chromium on Linux. Not in a browser on Windows, and not with a screen
+    reader.
 * **A failed job's message** is the error as the program raised it and can name a path
   on the workstation. It is shown in the job list and written to the audit log.
 * **Requests are not limited in size** except uploads. A local program that may call
@@ -1221,12 +1227,10 @@ Not shown by any of this: anything listed in the table above.
   too. A program that reads the CSV as data sees those apostrophes; the JSON file holds
   every value as stored. Tried in LibreOffice 24.2 with comma, semicolon and tab; not
   in Excel.
-* **Direction-changing characters are written out only in report files** (every
-  character with the Unicode property Bidi_Control, the tag characters, and control
-  characters). Elsewhere in the application (record view, search results, timeline) a
-  record that contains U+202E or a similar character is displayed as a browser displays
-  it, which can differ from the stored order of characters. The stored record is
-  unchanged either way.
+* **Direction-changing characters are written out in report files and on the pages**
+  (every character with the Unicode property Bidi_Control, the tag characters, and
+  control characters); the CSV and JSON files hold them as stored. The stored record
+  is unchanged either way.
 * **Some invisible characters stay invisible in report files**: the zero-width joiner,
   non-joiner and space, U+2060, U+FEFF and the soft hyphen. Persian, the scripts of
   India, Thai, Khmer and many emoji need them, and written out they would break those

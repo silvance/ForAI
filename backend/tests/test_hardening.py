@@ -666,3 +666,24 @@ def test_malformed_input_is_a_client_error(env, synthetic_dir: Path) -> None:
         response = env.client.post(url, content=b'{"title":"x\\ud800","limitations_statement":"\\udfff"}',
                                    headers={"Content-Type": "application/json"})
         assert response.status_code == 422, response.text
+
+
+def test_the_pages_make_text_only_through_the_layer_that_writes_out_unseen_characters() -> None:
+    """Evidence text reaches the page as text nodes made by compiled JSX, which goes
+    through ``frontend/src/shown``. Anything that makes an element or sets markup another
+    way would pass that by (and markup from a string would be worse than that)."""
+    source = Path(__file__).resolve().parents[2] / "frontend"
+    for settings in ("tsconfig.json", "vite.config.ts"):
+        assert '"@shown"' in (source / settings).read_text(encoding="utf-8"), settings
+    forbidden = ("dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML",
+                 "document.write", "createElement(", "cloneElement(", "jsx-runtime", "createTextNode",
+                 "DOMParser", "createContextualFragment")
+    read = 0
+    for path in sorted((source / "src").rglob("*.ts*")):
+        inside = path.relative_to(source / "src").parts
+        if inside[0] in ("shown", "test"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        read += 1
+        assert [word for word in forbidden if word in text] == [], path
+    assert read > 40

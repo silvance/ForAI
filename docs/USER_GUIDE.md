@@ -174,6 +174,14 @@ responsive in large cases. Selecting a row (there, or in any search result) open
 
 Evidence text is always shown as plain text. `j`/`k` or the arrow keys move between rows.
 
+**Characters that cannot be seen are written out.** A file name stored as `gnp.exe`
+with a right-to-left override before it would be displayed as `exe.png`. Everywhere in
+the workbench such a character is shown as a small red box with its code, for example
+`[U+202E]` - control characters, characters that change the direction of text, and tag
+characters (hover over the box for its name). The stored record is not changed, and
+text you select and quote into a note or finding holds the stored character again.
+Zero-width characters and soft hyphens are left as they are.
+
 The record view also has **Bookmark**, and a section *Your notes and findings on this
 record* with **Add note** and **Draft finding** (section 9).
 

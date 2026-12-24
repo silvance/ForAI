@@ -18,6 +18,7 @@ import {
 import { formatUtc } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { buildHash } from "../lib/router";
+import { selectedText } from "../lib/unseen";
 import { useApp } from "../state/app";
 import { ErrorNote, Modal, Note } from "./common";
 import { Icon } from "./Icon";
@@ -296,7 +297,7 @@ export function RecordNotes({
   const begin = (kind: "note" | "finding") => {
     // Text selected in the record becomes the quotation; the server checks that it
     // really occurs in the record before the note is stored.
-    const selection = window.getSelection()?.toString().trim() ?? "";
+    const selection = selectedText().trim();
     setDraft({
       kind,
       title: "",

@@ -605,6 +605,16 @@ through `rag/structured.py` like the other tasks with a fixed reply structure.
 The Reports page shows the server's layout as text, block by block; it holds no report
 logic of its own.
 
+Every text reaches the page through one place. Compiled JSX does not call React
+directly but `frontend/src/shown` (`jsxImportSource`), which writes out the characters
+of `src/lib/unseen.ts` - the set `reports/render.py` writes out - in each string an
+HTML element is given as content, each in a marked element that carries the stored
+character, and as plain text in tooltips, labels and elements that can hold only text.
+A page therefore cannot forget it; what a field holds (`value`) and what a component is
+handed stay as stored. `lib/unseen.ts::selectedText` puts the characters back when a
+selection becomes a quotation. `tests/test_hardening.py` refuses any other way of making
+an element or markup in the page sources.
+
 A single-page React application with system fonts and hand-written CSS (light and dark).
 The examination views use three resizable panes: filters and navigation, records or
 analysis, and the source record with its metadata. Tables are virtualised and paginated

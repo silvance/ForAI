@@ -1997,3 +1997,19 @@ button.ent-group {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* A character that cannot be seen, written out (src/shown/shown.ts). Laid out on its own
+   and from left to right whatever surrounds it; selected as a whole. */
+.unseen {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  padding: 0 2px;
+  border: 1px dotted var(--danger);
+  border-radius: 2px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  unicode-bidi: isolate;
+  direction: ltr;
+  user-select: all;
+  white-space: nowrap;
+}

@@ -75,6 +75,13 @@ Controls
   warning wherever they are retrieved.
 * Output is rendered as plain text. No HTML, Markdown links or images are interpreted, so
   model output cannot cause the browser to fetch a URL or run script.
+* Text that would be read differently from what is stored is written out. Every string a
+  page shows - evidence, a model's output, a tooltip - passes one layer
+  (`frontend/src/shown`) that replaces control characters, every Bidi_Control character
+  and the tag characters by a marked `[U+202E]`. A record cannot make a file name, an
+  amount or a sentence in the workbench read in another order, and a model's answer
+  cannot carry a sentence in tag characters past the examiner. Zero-width characters
+  are left (`KNOWN_LIMITATIONS.md`).
 * Every run requires examiner review before it can be treated as a confirmed finding.
 * Batch tasks (names in records) put records into the prompt through the same fence and
   under the same rules, and ask for JSON of a fixed shape. What a steered model can then
