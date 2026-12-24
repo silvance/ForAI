@@ -7,6 +7,7 @@ import { Icon } from "../components/Icon";
 import { formatBytes, formatUtcSeconds } from "../lib/format";
 import { navigate } from "../lib/router";
 import { useApp } from "../state/app";
+import { useSession } from "../state/session";
 
 function CreateCaseDialog({ onClose }: { onClose: () => void }) {
   const app = useApp();
@@ -203,6 +204,7 @@ function ExportDialog({ result, onClose }: { result: ExportResult; onClose: () =
 
 export function CasesPage() {
   const app = useApp();
+  const session = useSession();
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<CaseListItem | null>(null);
   const [exported, setExported] = useState<ExportResult | null>(null);
@@ -385,7 +387,12 @@ export function CasesPage() {
                           >
                             {busy === `${item.case_uuid}:export` ? "Exporting…" : "Export"}
                           </button>
-                          <button className="btn small danger" onClick={() => setDeleting(item)}>
+                          <button
+                            className="btn small danger"
+                            disabled={!session.administrator}
+                            title={session.administrator ? undefined : "Only an administrator deletes a case."}
+                            onClick={() => setDeleting(item)}
+                          >
                             Delete…
                           </button>
                         </div>

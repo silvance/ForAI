@@ -7,13 +7,31 @@
 # Windows paths need doubled backslashes or forward slashes.
 data_dir = "forai-data"                 # example: "E:/ForAI/data"
 
-# Address the workbench itself listens on. Keep 127.0.0.1: this version has no login, so
-# anything that can reach the address can read and change case data.
+# Address the workbench itself listens on. 127.0.0.1 is this machine only. Any other
+# address is refused at start unless accounts are switched on and a certificate is set
+# (see "Use by several examiners" below and docs/DEPLOYMENT.md).
 host = "127.0.0.1"
 port = 8765
 
 # Host names a browser may use to reach the workbench (protection against DNS rebinding).
+# For use over a network, add the name or address the examiners type, for example
+# "forai.lab.example" or "192.168.10.20".
 allowed_hosts = ["127.0.0.1", "localhost", "[::1]"]
+
+# ---- Use by several examiners (off by default) -----------------------------------------
+# With accounts = true every examiner signs in, and what each does is recorded under the
+# examiner of the account. The first account is made in a browser on this machine.
+accounts = false
+
+# Certificate and private key for HTTPS, as PEM files. Both or neither. Required for any
+# host other than 127.0.0.1. The workbench does not make them: use a certificate your
+# organisation issues for the name in allowed_hosts.
+# tls_certificate = "E:/ForAI/tls/forai.pem"
+# tls_key = "E:/ForAI/tls/forai.key"
+
+# A session that is not used for this long ends; and every session ends after session_hours.
+session_idle_minutes = 30
+session_hours = 12
 
 # Inference endpoints. Loopback (this machine) is always allowed.
 # Enable the first line only for an inference server on an isolated forensic LAN.

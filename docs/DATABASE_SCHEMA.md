@@ -46,6 +46,11 @@ journalling. All writes run inside `BEGIN IMMEDIATE` transactions.
 | `cases` | UUID, case number, name, directory name and status of each known case |
 | `settings` | key → JSON value (inference settings, examiner profile) |
 | `audit_log` | hash-chained log of workbench-level actions |
+| `accounts` (version 2) | where accounts are switched on: sign-in name, examiner name and identifier, organisation, role, disabled, whether the password has to be replaced, and `password_json` (scheme, parameters, salt and hash - never a password). Rows cannot be deleted; `username` and `examiner_id` cannot be changed (triggers). The other columns are changed only by `forai/auth/accounts.py`, each change with an entry in the registry's `audit_log` (`account.created`, `account.changed`, `account.password_changed`, `account.password_reset`); `accounts.compared_with_log` replays those entries and reports a row that differs. Sessions are not stored anywhere. |
+
+The registry is at schema version 2. A registry of version 1 is migrated when the
+workbench starts; the `accounts` table then exists and stays empty unless accounts are
+switched on.
 
 ## Case database
 

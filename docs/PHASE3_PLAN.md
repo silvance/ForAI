@@ -33,7 +33,7 @@ package has to meet them:
 | 3 | Text-like importers | `ingest/importers/` | TXT, XML, HTML, EML, XLSX and SQLite files are read with the standard library, each deterministic, with limits, tested with malformed and hostile files |
 | 4 | Documents | `ingest/importers/`, `rag/` | PDF and DOCX are read into records per page or paragraph with a locator that leads back to the place; questions over a set of documents cite page or paragraph |
 | 5 | Images | `ingest/importers/`, `inference/`, a task in `rag/tasks.py` | image files are registered with their metadata; a locally hosted vision model's description is a recorded run, marked as a model's and never searched as if it were evidence text without that mark |
-| 6 | LAN use | `security.py`, `auth/`, deployment guide | **not started without answers to Q-04**: which authentication, and whether several examiners work on one case at once |
+| 6 | LAN use | `security.py`, `auth/`, deployment guide | Q-04 is answered (D-34): off unless configured; local accounts in the registry, sessions, roles; no address other than loopback without accounts and TLS; every action attributed to the signed-in examiner, the opening of a case logged, the examiners of a case listed in a report **Built** (`forai/auth/`, registry migration 2, report content format 3); tried on one machine only. |
 
 Packages 1 to 5 are built. Package 5 registers pictures as records (a picture file or a
 ZIP archive of them; what each file says about itself, read without decoding it, D-32),

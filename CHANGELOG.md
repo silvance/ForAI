@@ -151,6 +151,57 @@ Plan and order of work: `docs/PHASE3_PLAN.md`.
     files of each. The demonstration stores one report.
   * PDF is made by printing the HTML file (decision D-28, question Q-16).
 
+#### Added: use by several examiners (accounts, sign-in, use over a local network)
+
+Answer to question Q-04: local accounts; several examiners may work on one case as long
+as that is documented. Decision D-34. **Off unless configured**; without `accounts =
+true` the workbench is the single-examiner application it was.
+
+* **The workbench no longer starts on a network address without protection.** Before,
+  `host` set to anything but loopback started with a warning and no authentication at
+  all. Now it is refused, with one sentence saying what to set, unless accounts are on
+  and a TLS certificate and key are named. *If a configuration relied on the old
+  behaviour, the workbench will not start until it is changed.*
+* **Accounts** (`forai/auth/accounts.py`, registry migration 2): sign-in name, the
+  examiner's name and identifier as written into every audit entry, organisation, role
+  (administrator or examiner), password as an scrypt hash. An account is disabled, never
+  deleted, and its sign-in name and identifier never change. The first account is made
+  in a browser on the server machine, and only there; no default account or password.
+  An account an administrator makes, or whose password someone else set, first has to
+  be given a password by its owner.
+* **Sessions** (`forai/auth/sessions.py`): in memory, a random token in a cookie that
+  scripts cannot read and other sites cannot send (and, with HTTPS, that only HTTPS
+  carries); ended by sign-out, idle time, age, a password change, disabling the account
+  and a restart. Failed sign-ins are slowed per name and per address.
+* **No request to the API without a session** where accounts are on: decided in the
+  request guard before any route. Who acts is the session's account in every route.
+* **Roles.** Only an administrator makes and changes accounts, changes the model
+  settings, deletes cases and reads the workbench's own log. Every account can open
+  every case: there are no permissions per case.
+* **Documented.** Every audit entry already named its examiner; that is now the
+  signed-in account. New: `case.accessed` in a case's log the first time a session opens
+  the case; sign-ins, sign-outs, failed sign-ins and every change to an account in the
+  workbench's own log, shown under Settings → Accounts; the stored accounts are compared
+  with that log and a difference is reported.
+* **A report lists who the entries of the case's log name** (names, identifiers, number
+  of entries, first and last time). This is content format 3; reports stored in formats
+  1 and 2 are still shown and written, and say that they do not hold the list.
+* **HTTPS** with a certificate and key the site supplies (`tls_certificate`, `tls_key`).
+  The workbench makes none.
+* **A lost administrator password**: `python -m forai --reset-password NAME` on the
+  server machine, with the server stopped; the log says that it was done this way.
+* **Pages**: sign-in, the first account, choosing a password, sign-out, Settings → Your
+  account, Settings → Accounts (administrators) with the workbench's own log. Nothing of
+  the application is on the page until the server says that somebody is signed in, and
+  everything is taken off it when a session ends.
+* Tried: 82 tests of accounts in the backend (among them one that asks every route the
+  application lists without a session, and a real server process with HTTPS; 40 changes
+  made to the new code on purpose were each noticed by a test, five of them only after
+  tests were added for them), 13 page tests, and one pass with Chromium against real servers over HTTP and HTTPS on the
+  development machine. **Not tried:** a second machine, a network, Windows with a
+  browser, a real certificate authority (`docs/KNOWN_LIMITATIONS.md`, "Use by several
+  examiners").
+
 #### Fixed after an independent review of the importers
 
 A reviewer was given the six importers of package 3 with their tests and ran what it

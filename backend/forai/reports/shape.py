@@ -22,7 +22,8 @@ from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, Validatio
 
 from forai.errors import Invalid
 
-CONTENT_FORMAT = 2           # what build.assemble writes; format 1 was written before it
+CONTENT_FORMAT = 3           # what build.assemble writes; formats 1 and 2 were written before it
+MAX_EXAMINERS = 200          # names and identifiers of the audit log listed in one report
 MAX_ITEMS = 500              # findings, drafts or notes in one report
 MAX_MODEL_TEXT = 6000        # characters of a confirmed model answer that a report repeats
 MAX_LABELS = 200             # labels of one run listed with their records
@@ -379,6 +380,31 @@ class _History(_History1):
     verification: _Verification | None
 
 
+class _Examiner(_Part):
+    name: str
+    id: str
+    entries: Annotated[int, Field(ge=1, le=2 ** 63 - 1)]
+    first: Stamp
+    last: Stamp
+
+
+class _History3(_History):
+    examiners: list[_Examiner] = Field(max_length=MAX_EXAMINERS)
+    examiners_count: Count
+
+    @model_validator(mode="after")
+    def _counted(self) -> _History3:
+        """Who is listed, against the number of entries the report gives for the log."""
+        listed = sum(person.entries for person in self.examiners)
+        whole = self.examiners_count == len(self.examiners)
+        if self.examiners_count < len(self.examiners) or listed > self.audit_entries or (
+                whole and listed != self.audit_entries):
+            raise ValueError("the people of the log are not those its entries name")
+        if len({(person.name, person.id) for person in self.examiners}) != len(self.examiners):
+            raise ValueError("a person of the log listed twice")
+        return self
+
+
 class _Selection1(_Part):
     findings: Literal["chosen", "all confirmed"]
     drafts_included: bool
@@ -439,7 +465,12 @@ class _Report(_Report1):
         return self
 
 
-_SHAPES: dict[int, type[_Report1]] = {1: _Report1, 2: _Report}
+class _Report3(_Report):
+    format: Literal[3]                                                     # type: ignore[assignment]
+    history: _History3
+
+
+_SHAPES: dict[int, type[_Report1]] = {1: _Report1, 2: _Report, 3: _Report3}
 
 
 def fits(content: Any) -> bool:
@@ -456,10 +487,14 @@ def fits(content: Any) -> bool:
 
 
 def usable(content: dict[str, Any]) -> dict[str, Any]:
-    """A report that fits, as the page and the files are made from it. A report of the
-    first format is given the parts it lacks, as ``None``."""
-    if content["format"] != 1:
+    """A report that fits, as the page and the files are made from it. A report of an
+    earlier format is given the parts it lacks, as ``None``."""
+    if content["format"] == CONTENT_FORMAT:
         return content
+    # Formats 1 and 2 did not say who appears in the log.
+    history = {**content["history"], "examiners": None, "examiners_count": None}
+    if content["format"] == 2:
+        return {**content, "history": history}
     # The first format gave a time without a known zone as if it were a UTC time, and took
     # it for the earliest or latest one.
     facts = content["scope"]["facts"]
@@ -483,7 +518,7 @@ def usable(content: dict[str, Any]) -> dict[str, Any]:
                    "not_checked": None, "not_checked_count": None}
     return {**content, "scope": {**content["scope"], "facts": facts},
             "findings": items("findings"), "drafts": items("drafts"), "notes": items("notes"),
-            "history": {**content["history"], "verification": checked},
+            "history": {**history, "verification": checked},
             "selection": {**content["selection"], "notes_in_case": None}}
 
 

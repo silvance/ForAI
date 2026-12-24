@@ -1,4 +1,5 @@
-// Thin fetch wrapper. All requests are same-origin; no credentials, no external hosts.
+// Thin fetch wrapper. All requests are same-origin; no external hosts. Where accounts are
+// switched on, the browser adds the session cookie by itself: this code never sees it.
 
 export class ApiError extends Error {
   status: number;
@@ -21,6 +22,22 @@ export class ApiError extends Error {
   }
 }
 
+/** Called when the server says that there is no session (any more), or that the password
+ * has to be replaced first. Set by the part of the page that shows the sign-in. */
+let sessionListener: (() => void) | null = null;
+
+export function watchSession(listener: (() => void) | null): void {
+  sessionListener = listener;
+}
+
+function noticed(error: ApiError): ApiError {
+  const ended =
+    (error.status === 401 && error.code === "sign_in_required") ||
+    (error.status === 403 && error.code === "password_change_required");
+  if (ended) sessionListener?.();
+  return error;
+}
+
 export async function errorFromResponse(response: Response): Promise<ApiError> {
   let code = "http_error";
   let message = `Request failed (HTTP ${response.status})`;
@@ -33,7 +50,7 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   } catch {
     // Non-JSON error body: keep the generic message.
   }
-  return new ApiError(response.status, code, message);
+  return noticed(new ApiError(response.status, code, message));
 }
 
 /** Required by the server on every state-changing request (see backend/forai/security.py):
@@ -99,10 +116,12 @@ export function uploadRaw<T>(
       }
       const error = (parsed as { error?: { code?: string; message?: string } } | null)?.error;
       reject(
-        new ApiError(
-          xhr.status,
-          error?.code ?? "http_error",
-          error?.message ?? `Upload failed (HTTP ${xhr.status})`,
+        noticed(
+          new ApiError(
+            xhr.status,
+            error?.code ?? "http_error",
+            error?.message ?? `Upload failed (HTTP ${xhr.status})`,
+          ),
         ),
       );
     };

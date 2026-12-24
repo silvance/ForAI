@@ -9,11 +9,12 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from forai import __version__, audit
-from forai.api.deps import AppState, get_state
+from forai.api.deps import AppState, get_examiner, get_state, require_administrator
 from forai.audit import Actor
+from forai.auth import accounts
 from forai.cases import REGISTRY_SCOPE
 from forai.db import tx
-from forai.errors import AppError, Invalid
+from forai.errors import AppError, Conflict, Invalid
 from forai.inference.base import InferenceError
 from forai.inference.factory import build_provider
 from forai.ingest import registry
@@ -22,7 +23,6 @@ from forai.resources import snapshot
 from forai.settings import (
     ExaminerProfile,
     InferenceSettings,
-    load_examiner,
     load_inference,
     save,
 )
@@ -36,9 +36,7 @@ def _public_inference(settings: InferenceSettings) -> dict[str, Any]:
     return data
 
 
-def _actor_or_system(state: AppState) -> Actor:
-    with state.store.registry() as reg:
-        profile = load_examiner(reg)
+def _actor_or_system(profile: ExaminerProfile) -> Actor:
     return Actor(profile.name, profile.examiner_id) if profile.is_set else Actor.system()
 
 
@@ -48,10 +46,10 @@ def health() -> dict[str, str]:
 
 
 @router.get("/status")
-def status(state: AppState = Depends(get_state)) -> dict[str, Any]:
+def status(state: AppState = Depends(get_state),
+           examiner: ExaminerProfile = Depends(get_examiner)) -> dict[str, Any]:
     with state.store.registry() as reg:
         settings = load_inference(reg)
-        examiner = load_examiner(reg)
     inference: dict[str, Any] = {"provider": settings.provider, "base_url": settings.base_url,
                                  "chat_model": settings.chat_model,
                                  "embedding_model": settings.embedding_model,
@@ -73,6 +71,7 @@ def status(state: AppState = Depends(get_state)) -> dict[str, Any]:
         "version": __version__,
         "examiner": examiner.model_dump(),
         "examiner_set": examiner.is_set,
+        "accounts": state.config.accounts,
         "inference": inference,
         "jobs": state.jobs.active_summary(),
         "resources": snapshot(state.config.data_dir),
@@ -86,14 +85,20 @@ def status(state: AppState = Depends(get_state)) -> dict[str, Any]:
 
 
 @router.get("/settings")
-def get_settings(state: AppState = Depends(get_state)) -> dict[str, Any]:
+def get_settings(state: AppState = Depends(get_state),
+                 examiner: ExaminerProfile = Depends(get_examiner)) -> dict[str, Any]:
     with state.store.registry() as reg:
-        return {"examiner": load_examiner(reg).model_dump(),
+        return {"examiner": examiner.model_dump(),
                 "inference": _public_inference(load_inference(reg))}
 
 
 @router.put("/settings/examiner")
 def put_examiner(profile: ExaminerProfile, state: AppState = Depends(get_state)) -> dict[str, Any]:
+    if state.config.accounts:
+        # Who an examiner is comes from the account that is signed in, which only an
+        # administrator changes: nobody names themselves.
+        raise Conflict("with accounts switched on, the examiner's name and identifier are those of "
+                       "the account; an administrator changes them", code="examiner_from_account")
     if not profile.is_set:
         raise Invalid("examiner name and identifier are required")
     with state.store.registry() as reg, tx(reg):
@@ -107,8 +112,9 @@ class InferenceUpdate(InferenceSettings):
     api_key: str | None = Field(default=None, max_length=500)  # None keeps the stored key
 
 
-@router.put("/settings/inference")
-def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state)) -> dict[str, Any]:
+@router.put("/settings/inference", dependencies=[Depends(require_administrator)])
+def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state),
+                  examiner: ExaminerProfile = Depends(get_examiner)) -> dict[str, Any]:
     with state.store.registry() as reg:
         current = load_inference(reg)
         data = update.model_dump()
@@ -157,7 +163,7 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state))
                               code="inference_model_unsuitable")
         with tx(reg):
             save(reg, "inference", settings)
-            audit.append(reg, REGISTRY_SCOPE, _actor_or_system(state), "settings.inference_changed",
+            audit.append(reg, REGISTRY_SCOPE, _actor_or_system(examiner), "settings.inference_changed",
                          payload=_public_inference(settings))
     state.health_cache = (0.0, "", {})
     state.model_cache.clear()
@@ -169,7 +175,7 @@ class EndpointTest(BaseModel):
     base_url: str | None = Field(default=None, max_length=500)
 
 
-@router.post("/inference/test")
+@router.post("/inference/test", dependencies=[Depends(require_administrator)])
 def test_endpoint(body: EndpointTest, state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Check an endpoint against the policy and try to reach it. Nothing is saved."""
     with state.store.registry() as reg:
@@ -223,12 +229,14 @@ def importers() -> dict[str, Any]:
                            "extensions": list(i.extensions)} for i in registry.all_importers()]}
 
 
-@router.get("/audit")
-def registry_audit(after_seq: int = 0, limit: int = 200,
+@router.get("/audit", dependencies=[Depends(require_administrator)])
+def registry_audit(after_seq: int = 0, limit: int = 200, newest_first: bool = False,
                    state: AppState = Depends(get_state)) -> dict[str, Any]:
     with state.store.registry() as reg:
         rows = [dict(r) for r in reg.execute(
-            "SELECT * FROM audit_log WHERE seq > ? ORDER BY seq LIMIT ?",
-            (after_seq, max(1, min(limit, 1000))))]
+            "SELECT * FROM audit_log WHERE seq > ? ORDER BY seq " + ("DESC" if newest_first else "ASC")
+            + " LIMIT ?", (after_seq, max(1, min(limit, 1000))))]
         verification = audit.verify(reg, REGISTRY_SCOPE)
-    return {"entries": rows, "verification": verification}
+        # Where accounts are used: the accounts as stored, against what the log says.
+        compared = accounts.compared_with_log(reg) if state.config.accounts else None
+    return {"entries": rows, "verification": verification, "accounts": compared}

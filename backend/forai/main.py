@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from forai import __version__
 from forai.api import (
+    accounts,
     ai,
     annotations,
     case_data,
@@ -30,10 +31,11 @@ from forai.api import (
     triage,
 )
 from forai.api.deps import AppState
+from forai.auth.sessions import Sessions
 from forai.cases import CaseStore
 from forai.comms.derive import run_derivation
 from forai.comms.summary import run_summary
-from forai.config import AppConfig, load_config
+from forai.config import AppConfig, load_config, start_refusal
 from forai.db.core import SchemaError
 from forai.documents.analysis import run_analysis
 from forai.entities.names import run_name_suggestion
@@ -55,6 +57,9 @@ log = logging.getLogger("forai")
 
 def create_app(config: AppConfig | None = None) -> FastAPI:
     config = config or load_config()
+    refusal = start_refusal(config)
+    if refusal:
+        raise RuntimeError(refusal)
     store = CaseStore(config)
     registry.load_builtin(config.extra_importer_modules)
     jobs = JobManager(store, max_workers=config.max_concurrent_jobs)
@@ -94,7 +99,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app = FastAPI(title="ForAI Workbench", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/openapi.json",
                   telemetry={"auto_configure": False, "tracing": False, "metrics": False, "logs": False})
-    app.state.forai = AppState(config=config, store=store, jobs=jobs)
+    sessions = Sessions(config.session_idle_minutes * 60, config.session_hours * 3600) \
+        if config.accounts else None
+    app.state.forai = AppState(config=config, store=store, jobs=jobs, sessions=sessions)
 
     def error(status: int, code: str, message: str) -> JSONResponse:
         return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
@@ -132,8 +139,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return error(exc.status_code, "http_error", str(exc.detail))
 
-    for module in (system, cases, case_data, ai, annotations, timeline, entities, comms, triage, translation,
-                   reports, correlation, pictures, documents):
+    for module in (system, accounts, cases, case_data, ai, annotations, timeline, entities, comms, triage,
+                   translation, reports, correlation, pictures, documents):
         app.include_router(module.router)
 
     dist = config.frontend_dist
@@ -149,7 +156,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 return FileResponse(candidate)
             return FileResponse(root / "index.html", headers={"Cache-Control": "no-cache"})
 
-    app.add_middleware(RequestGuard, allowed_hosts=config.allowed_hosts)
+    app.add_middleware(RequestGuard, allowed_hosts=config.allowed_hosts, sessions=sessions,
+                       tls=config.tls_certificate is not None)
     return app
 
 

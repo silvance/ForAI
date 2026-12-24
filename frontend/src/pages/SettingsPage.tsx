@@ -6,7 +6,9 @@ import { ErrorNote, Note } from "../components/common";
 import { Icon } from "../components/Icon";
 import { formatBytes } from "../lib/format";
 import type { ThemeChoice } from "../lib/theme";
+import { AccountsAdmin, OwnAccount } from "../components/Accounts";
 import { useApp } from "../state/app";
+import { useSession } from "../state/session";
 
 interface SettingsPayload {
   examiner: ExaminerProfile;
@@ -560,6 +562,7 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
 
 export function SettingsPage() {
   const app = useApp();
+  const session = useSession();
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [error, setError] = useState<unknown>(null);
 
@@ -586,17 +589,30 @@ export function SettingsPage() {
 
         <section className="panel">
           <header>
-            <h2>Examiner profile</h2>
+            <h2>{session.accounts ? "Your account" : "Examiner profile"}</h2>
             {app.status && !app.status.examiner_set ? <span className="badge warn">required</span> : null}
           </header>
           <div className="body">
-            {settings ? (
+            {session.accounts ? (
+              <OwnAccount />
+            ) : settings ? (
               <ExaminerForm initial={settings.examiner} onSaved={() => void app.refreshStatus()} />
             ) : (
               <span className="muted">Loading…</span>
             )}
           </div>
         </section>
+
+        {session.accounts && session.administrator ? (
+          <section className="panel">
+            <header>
+              <h2>Accounts</h2>
+            </header>
+            <div className="body">
+              <AccountsAdmin />
+            </div>
+          </section>
+        ) : null}
 
         <section className="panel">
           <header>
@@ -608,7 +624,13 @@ export function SettingsPage() {
             ) : null}
           </header>
           <div className="body">
-            {settings ? (
+            {settings && !session.administrator ? (
+              // The server refuses a change from anyone else; the fields are shown, not offered.
+              <fieldset className="plain" disabled aria-label="Inference settings (read-only)">
+                <Note kind="info">Only an administrator changes the model settings. They are shown here as they are.</Note>
+                <InferenceForm initial={settings.inference} onSaved={() => undefined} />
+              </fieldset>
+            ) : settings ? (
               <InferenceForm initial={settings.inference} onSaved={() => void app.refreshStatus()} />
             ) : (
               <span className="muted">Loading…</span>
@@ -626,6 +648,12 @@ export function SettingsPage() {
                 <div className="kv">
                   <div className="k">Application listens on</div>
                   <div className="v mono">{policy.bind_host}</div>
+                  <div className="k">Accounts</div>
+                  <div className="v">
+                    {session.accounts
+                      ? `on: examiners sign in${session.encrypted ? ", over HTTPS" : " (no HTTPS: this machine only)"}`
+                      : "off: one examiner, on this machine"}
+                  </div>
                   <div className="k">Inference on the local network</div>
                   <div className="v">{policy.allow_lan_inference ? "allowed" : "not allowed (loopback only)"}</div>
                   <div className="k">Inference on public addresses</div>

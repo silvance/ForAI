@@ -29,6 +29,7 @@ from forai.reports import build, records, render, shape
 from forai.util import format_utc
 
 OLD = Path(__file__).parent / "data" / "report_format_1.json"
+OLD_2 = Path(__file__).parent / "data" / "report_format_2.json"
 MAPPING = {"artifact_type": "message", "timestamp_field": "when", "original_id_field": "id",
            "title_field": "text"}
 
@@ -381,7 +382,7 @@ def test_a_confirmed_list_of_contradictions_comes_with_what_its_checks_found(env
                for remark in made["outline"]["remarks"])
     checked = run_in(env, times, made["report"])["checks"]
     assert (checked["quotations_not_found_count"], checked["unknown_labels_count"]) == (3, 1)
-    assert content_of(env, times, made["report"])["format"] == 2
+    assert content_of(env, times, made["report"])["format"] == 3
     assert sum("It can miss what contradicts" in caution for caution in checked["cautions"]) == 1
 
 
@@ -692,6 +693,77 @@ def test_the_time_of_a_report_of_the_first_format_is_compared_with_its_log_entry
     conn.close()
 
 
+# --- reports of the second format, and who the log names ------------------------------------------
+
+
+def test_a_report_of_the_second_format_says_that_it_does_not_list_who_the_log_names(env, times: str) -> None:
+    """The file was written by the version before (2026-12-24, from synthetic data)."""
+    stored = OLD_2.read_text(encoding="utf-8")
+    assert json.loads(stored)["format"] == 2 and "examiners" not in json.loads(stored)["history"]
+    old = plant(env, times, stored)
+    everywhere(env, times, old, "Report of the second format", "Who the entries of the audit log name",
+               "Not held by this report, which was stored by an earlier version. The audit log of the case "
+               "names the examiner of every entry.",
+               "All 2 confirmed finding(s) in the case.", "passed at log entry",
+               '1 of the 2 note(s) in the case: only those with the tag "for court".')
+    nowhere(env, times, old, "the workbench itself", "Which entries are whose")
+    assert file_of(env, times, old, "json")[1] == stored.encode("utf-8")
+    remarks = env.ok(env.client.get(f"/api/cases/{times}/reports/{old['report_uuid']}"))["outline"]["remarks"]
+    assert remarks[0].startswith("This report was stored by an earlier version.")
+    # Given the newer number, it is not a report of the newer format.
+    renumbered = {**json.loads(stored), "format": 3}
+    refused(env, times, plant(env, times, renumbered), 422, "report_unreadable")
+
+
+def test_a_report_lists_who_the_entries_of_the_log_name(env, times: str) -> None:
+    case = env.state.store.get(times)
+    with env.state.store.open_db(case) as conn, tx(conn):
+        audit.append(conn, times, Actor.system(), "job.interrupted")
+        audit.append(conn, times, Actor("Second Examiner", "EX-002"), "case.accessed")
+        audit.append(conn, times, Actor("Second\u202e Examiner", "EX-002"), "case.accessed")
+    made = make(env, times)["report"]
+    history = content_of(env, times, made)["history"]
+    people = history["examiners"]
+    assert [(p["name"], p["id"]) for p in people] == [
+        ("Test Examiner", "EX-001"), ("system", "system"), ("Second Examiner", "EX-002"),
+        ("Second\u202e Examiner", "EX-002")]            # another name under one identifier: both, as logged
+    assert history["examiners_count"] == 4
+    assert sum(p["entries"] for p in people) == history["audit_entries"] and people[1]["entries"] == 1
+    assert people[0]["first"] == history["first_entry_at"] and people[3]["last"] == history["last_entry_at"]
+    everywhere(env, times, made, "Who the entries of the audit log name", "the workbench itself",
+               "Second Examiner", "EX-002", "Which entries are whose is in the audit log itself.")
+    # The character that turns the reading direction is written out, not obeyed.
+    texts = readable(env, times, made)
+    assert "Second[U+202E] Examiner" in texts["html"] and "Second[U+202E] Examiner" in texts["docx"]
+    assert "\u202e" not in texts["html"] and "\u202e" not in texts["docx"]
+
+
+def test_more_names_in_the_log_than_a_report_lists_are_counted(env, times: str) -> None:
+    case = env.state.store.get(times)
+    with env.state.store.open_db(case) as conn:
+        already = conn.execute("SELECT COUNT(DISTINCT actor_id) FROM audit_log").fetchone()[0]
+        with tx(conn):
+            for number in range(shape.MAX_EXAMINERS - already):
+                audit.append(conn, times, Actor(f"Examiner {number}", f"EX-N{number}"), "case.accessed")
+    assert shape.MAX_EXAMINERS == 200
+    at = make(env, times)["report"]
+    history = content_of(env, times, at)["history"]
+    assert (len(history["examiners"]), history["examiners_count"]) == (200, 200)
+    nowhere(env, times, at, "more name(s) are in the log")
+    with env.state.store.open_db(case) as conn, tx(conn):
+        audit.append(conn, times, Actor("One More", "EX-MORE"), "case.accessed")
+    over = make(env, times)["report"]
+    history = content_of(env, times, over)["history"]
+    assert (len(history["examiners"]), history["examiners_count"]) == (200, 201)
+    assert "EX-MORE" not in json.dumps(history["examiners"])
+    everywhere(env, times, over, "1 more name(s) are in the log and not listed here.")
+    # One more in the list than the limit is not a report of this software.
+    extra = {**history["examiners"][0], "name": "x", "id": "y", "entries": 1}
+    longer = changed(content_of(env, times, over), "history/examiners", [*history["examiners"], extra])
+    assert not shape.fits(longer)
+    assert verify(env, times)["ok"]
+
+
 # --- reports this software did not write ---------------------------------------------------------
 
 
@@ -726,7 +798,8 @@ def full(env, times: str, fake) -> tuple[str, dict[str, Any]]:
 
 
 ODD: list[tuple[str, Any]] = [
-    ("format", True), ("format", 1), ("format", 3), ("format", "2"), ("format", 2.0), ("format", ...),
+    ("format", True), ("format", 1), ("format", 2), ("format", 4), ("format", "3"), ("format", 3.0),
+    ("format", ...),
     ("title", {"a": [1, 2]}), ("title", "x" * 201), ("title", ""), ("extra", "unknown part"),
     ("case/name", ["x"]), ("case", ...), ("software/version", 1),
     ("evidence/datasets/0", {}), ("evidence/datasets/0/withdrawn", 0), ("evidence/items/0/extra", ""),
@@ -749,6 +822,10 @@ ODD: list[tuple[str, Any]] = [
     ("limitations/facts", "abc"), ("limitations/facts", ["x"] * 51),
     ("history/verification/ok", "no"), ("history/verification/problems", 7),
     ("history/verification/not_checked", ...), ("history/actions", None),
+    ("history/examiners", None), ("history/examiners", ...), ("history/examiners_count", ...),
+    ("history/examiners_count", 0), ("history/examiners/0/entries", 0), ("history/examiners/0/id", 7),
+    ("history/examiners/0/entries", 10 ** 6), ("history/examiners/0/entries", 1),
+    ("history/examiners/0/role", "administrator"), ("history/examiners", [{}] * 201),
     # Parts that contradict each other.
     ("methodology/facts/findings_in_case", {}), ("methodology/facts/findings_in_case/confirmed", 2),
     ("selection/drafts_included", False), ("selection/notes_included", False),
@@ -772,6 +849,7 @@ def test_a_report_of_another_structure_is_refused_everywhere(env, full) -> None:
     rejected = changed(rejected, "findings/0/references/1/model_text_chars", 22)    # as long as it says
     for odd in (rejected,
                 changed(content, "history/verification/ok", False), '{"format": 1}', '{"format": 2}',
+                '{"format": 3}', changed(content, "history/examiners", content["history"]["examiners"] * 2),
                 "[1, 2]", '"text"', "null", "", '{"format": 2, "x": ' + "[" * 200_000 + "]" * 200_000 + "}"):
         refused(env, case, plant(env, case, odd), 422, "report_unreadable")
 

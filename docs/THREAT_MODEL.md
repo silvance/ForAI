@@ -391,8 +391,8 @@ Controls
   headers and no details; the details go to the application log.
 
 Residual risk: another local user or process on the same machine can reach the port.
-Phase 1 assumes a single-user forensic workstation. Authentication arrives with LAN
-support.
+Without accounts the workbench assumes a single-user forensic workstation. With
+accounts (T10) such a process needs a session like anyone else.
 
 ### T5 Data leaving the environment through inference
 
@@ -552,15 +552,75 @@ search time budgets, regular-expression match timeouts, prompt size budgeting, i
 timeouts and cancellation. One application per data directory (a lock file), so two
 servers cannot mistake each other's running jobs for leftovers of a crash.
 
-## LAN deployment (Phase 3) – additional requirements
+### T10 Use over a local network (only where accounts are switched on)
 
-* Authentication and per-case authorisation for every request; examiner identity taken
-  from the authenticated session rather than a local profile.
-* TLS between workstations and any shared service.
-* The inference server reachable only from workstation addresses (host firewall or a
-  reverse proxy that authenticates); Ollama itself has no access control on its API.
-* Decide whether case data stays on workstations (recommended) with only inference
-  centralised, or moves to a shared server; the second option needs concurrency control.
+With `accounts = true` and a network address, anything on that network can send requests
+to the workbench, and several people act in the same cases. Who is on the network, who
+acts as whom, and what one examiner can do to another's work become questions.
+
+Controls
+* **No network address without accounts and HTTPS.** `config.start_refusal` is checked
+  by `python -m forai` and again by `create_app`; before, a network address started with
+  a warning and no authentication at all.
+* **No request to the API without a session**, decided in the request guard before any
+  route (`security.py`): a test asks every route the application lists and accepts
+  nothing but 401, apart from five that are written out (is there a session, sign in,
+  sign out, the health check, the first account). The interactive API description is
+  not served without a session either.
+* **The first account** can be made only over a loopback connection addressed to a
+  loopback name, and only while no account exists. No default account, no default
+  password.
+* **Passwords** are stored as scrypt hashes (N = 2^15, r = 8, p = 1, a salt per account;
+  standard library). A stored record with other parameters matches nothing, so an
+  edited registry cannot ask for a cheap hash or for one that holds the server. A wrong
+  name costs the same work as a wrong password and gets the same answer, as does a
+  disabled account. At most four hashes are computed at a time. Passwords are not
+  logged; what was typed as a name is logged only if it is the name of an account.
+* **Guessing** is slowed per sign-in name and per address (`auth/sessions.py::Throttle`).
+* **Sessions.** The token is 32 random bytes in a cookie that scripts cannot read
+  (`HttpOnly`), that other sites cannot cause to be sent (`SameSite=Strict`, in addition
+  to the Origin and custom-header checks of T4), and that with HTTPS only HTTPS carries
+  and no other host name can set (`Secure`, the `__Host-` name). The server keeps only
+  the SHA-256 of a token, in memory. A cookie sent twice is not taken. A session ends by
+  idle time, by age, at sign-out, at a password change, when the account is disabled -
+  at once, not at the next sign-in - and at a restart. With HTTPS the server sends
+  `Strict-Transport-Security`.
+* **Who acts** is the session's account, in every route (`api/deps.py::get_examiner`);
+  the examiner profile of a workbench without accounts cannot be set and is not read.
+  The examiner identifier and the sign-in name of an account cannot be changed (a
+  trigger refuses it), and an account cannot be deleted.
+* **A password someone else set** (an administrator, or the command on the server
+  machine) has to be replaced by its owner before the account can do anything else.
+* **The accounts are compared with the log**: a role, a state or a password record that
+  the log does not account for is reported to administrators (the log holds the SHA-256
+  of what is stored about a password, not the password and not its hash).
+* **Two examiners, one record**: a change to a note, finding, decision, translation or
+  group names the version it changes, and is refused when another examiner changed it
+  first (`stale_version`); both versions and their authors stay.
+
+Residual risk
+* **Every account can read and change every case.** There are no permissions per case
+  and no read-only role. Separation between cases that some examiners must not see
+  needs separate workbenches (separate data directories on separate machines).
+* **An administrator can act as anyone**: set an examiner's password, sign in under
+  that name, and act. The log shows the reset, by whom, and the sign-in that follows
+  with its address; the owner finds that their password no longer works. Nothing
+  prevents it. Whoever administers the server machine can do more (see T6).
+* **The address in a log entry** is the one the connection came from. Behind a proxy
+  that is the proxy's; no forwarded-for header is read.
+* **Someone on the network who knows a sign-in name** can keep that name closed by
+  failing on purpose. Sessions that exist go on; the log shows the address.
+* **A password is checked for its length only**: no list of common passwords, no second
+  factor, no expiry.
+* **The certificate is the site's.** A browser that was told to accept a wrong
+  certificate will send the password to whoever presented it. The protocol versions
+  and ciphers are those of the Python the workbench runs on; nothing is configured.
+* **A workstation left signed in** is usable by whoever sits down at it until the
+  session idles out. What a page had loaded is taken off the page when the session
+  ends, not before.
+* **Tried only on one machine** (`KNOWN_LIMITATIONS.md`).
+* The inference server needs its own protection: reachable only from the workbench
+  server's address (host firewall); Ollama has no access control on its API.
 
 ## Out of scope
 

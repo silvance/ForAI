@@ -23,6 +23,7 @@ import { TriagePage } from "./pages/TriagePage";
 import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { useApp } from "./state/app";
+import { useSession } from "./state/session";
 
 const NAV = [
   { path: "/", label: "Dashboard", icon: "dashboard", key: "g d" },
@@ -172,6 +173,7 @@ function HelpOverlay({ onClose }: { onClose: () => void }) {
 export function App() {
   const route = useRoute();
   const app = useApp();
+  const session = useSession();
   const [help, setHelp] = useState(false);
   const pendingG = useRef<number | null>(null);
   const routeRef = useRef(route.path);
@@ -375,10 +377,26 @@ export function App() {
           </>
         ) : null}
         <span className="spacer" />
-        <span className="muted truncate" title="Examiner recorded in the audit log">
+        <span
+          className="muted truncate"
+          title={
+            session.accounts
+              ? "Signed in. What you do is recorded in the audit log under this examiner."
+              : "Examiner recorded in the audit log"
+          }
+        >
           <Icon name="user" />{" "}
           {app.status?.examiner_set ? `${app.status.examiner.name} (${app.status.examiner.examiner_id})` : "No examiner profile"}
         </span>
+        {session.accounts ? (
+          <button
+            className="btn ghost small"
+            onClick={() => void session.signOut()}
+            title={`Sign out ${session.account?.username ?? ""}`}
+          >
+            Sign out
+          </button>
+        ) : null}
         <button className="btn ghost small" onClick={() => setHelp(true)} aria-label="Keyboard shortcuts">
           <Icon name="help" />
         </button>

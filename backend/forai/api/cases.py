@@ -11,11 +11,18 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from forai.api.deps import AppState, get_actor, get_case, get_state
+from forai.api.deps import (
+    AppState,
+    get_actor,
+    get_case,
+    get_examiner,
+    get_state,
+    require_administrator,
+)
 from forai.audit import Actor
 from forai.cases import CaseRef
 from forai.errors import Conflict, Invalid, NotFound
-from forai.settings import load_examiner
+from forai.settings import ExaminerProfile
 
 router = APIRouter(prefix="/api")
 
@@ -42,9 +49,8 @@ def list_cases(state: AppState = Depends(get_state)) -> dict[str, Any]:
 
 @router.post("/cases", status_code=201)
 def create_case(body: CaseCreate, state: AppState = Depends(get_state),
-                actor: Actor = Depends(get_actor)) -> dict[str, Any]:
-    with state.store.registry() as reg:
-        examiner = load_examiner(reg)
+                actor: Actor = Depends(get_actor),
+                examiner: ExaminerProfile = Depends(get_examiner)) -> dict[str, Any]:
     return state.store.create(actor, examiner, case_number=body.case_number, name=body.name,
                               description=body.description)
 
@@ -101,7 +107,7 @@ def download_export(file_name: str, state: AppState = Depends(get_state)) -> Fil
     return FileResponse(path, media_type=media, filename=file_name)
 
 
-@router.delete("/cases/{case_uuid}")
+@router.delete("/cases/{case_uuid}", dependencies=[Depends(require_administrator)])
 def delete_case(body: CaseDelete, case: CaseRef = Depends(get_case),
                 state: AppState = Depends(get_state),
                 actor: Actor = Depends(get_actor)) -> dict[str, Any]:

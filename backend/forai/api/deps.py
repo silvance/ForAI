@@ -7,12 +7,16 @@ from typing import Any
 
 from fastapi import Depends, Request
 
+from forai import audit
 from forai.audit import Actor
+from forai.auth.sessions import Session, Sessions, Throttle
 from forai.cases import CaseRef, CaseStore
 from forai.config import AppConfig
+from forai.db import tx
 from forai.errors import AppError, Conflict
 from forai.jobs import JobManager
-from forai.settings import load_examiner
+from forai.security import SESSION_SCOPE
+from forai.settings import ExaminerProfile, load_examiner
 
 
 @dataclass
@@ -25,6 +29,9 @@ class AppState:
     health_cache: tuple[float, str, dict[str, Any]] = (0.0, "", {})
     # (provider, endpoint, model) -> (time, ModelInfo or error text); for status polling only.
     model_cache: dict[tuple[str, str, str], tuple[float, Any]] = field(default_factory=dict)
+    # With accounts switched on (config.accounts); None without.
+    sessions: Sessions | None = None
+    throttle: Throttle = field(default_factory=Throttle)
 
     def busy(self, case_uuid: str) -> str | None:
         """Why the case cannot be archived, exported or deleted right now, if it cannot."""
@@ -45,19 +52,62 @@ def get_state(request: Request) -> AppState:
     return request.app.state.forai
 
 
-def get_actor(state: AppState = Depends(get_state)) -> Actor:
-    """The examiner performing the action. Actions that change or analyse case data are
-    refused until an examiner profile exists, so that every audit entry is attributable."""
+def get_session(request: Request) -> Session | None:
+    """The session of the request; None when accounts are off."""
+    return request.scope.get(SESSION_SCOPE)
+
+
+def _signed_in(request: Request) -> Session:
+    session = get_session(request)
+    if session is None:        # the request guard refuses these before any route; not relied on
+        raise AppError("sign in first", code="sign_in_required", status_code=401)
+    return session
+
+
+def get_examiner(request: Request, state: AppState = Depends(get_state)) -> ExaminerProfile:
+    """Who is acting: the account that is signed in, or without accounts the one examiner
+    profile of this workbench."""
+    if state.config.accounts:
+        session = _signed_in(request)
+        return ExaminerProfile(name=session.examiner_name, examiner_id=session.examiner_id,
+                               organization=session.organization)
     with state.store.registry() as reg:
-        profile = load_examiner(reg)
+        return load_examiner(reg)
+
+
+def get_actor(profile: ExaminerProfile = Depends(get_examiner)) -> Actor:
+    """The examiner performing the action. Actions that change or analyse case data are
+    refused until it is known who that is, so that every audit entry is attributable."""
     if not profile.is_set:
         raise AppError("set the examiner name and identifier in Settings first",
                        code="examiner_required", status_code=428)
     return Actor(name=profile.name, id=profile.examiner_id)
 
 
-def get_case(case_uuid: str, state: AppState = Depends(get_state)) -> CaseRef:
-    return state.store.get(case_uuid)
+def require_administrator(request: Request, state: AppState = Depends(get_state)) -> None:
+    """With accounts: only for an administrator. Without: the one examiner may do it."""
+    if state.config.accounts and _signed_in(request).role != "administrator":
+        raise AppError("only an administrator can do this", code="administrator_required",
+                       status_code=403)
+
+
+def get_case(case_uuid: str, request: Request, state: AppState = Depends(get_state)) -> CaseRef:
+    case = state.store.get(case_uuid)
+    session = get_session(request)
+    if session is not None and state.sessions is not None and state.sessions.first_time(
+            session, case.case_uuid):
+        # Several examiners work on a case as long as that is documented: the first time
+        # in a session that an examiner opens a case goes into the case's own log, before
+        # anything of the case is given.
+        try:
+            with state.store.open_db(case) as conn, tx(conn):
+                audit.append(conn, case.case_uuid, Actor(session.examiner_name, session.examiner_id),
+                             "case.accessed", object_type="case", object_id=case.case_uuid,
+                             payload={"address": session.address, "username": session.username})
+        except Exception:
+            state.sessions.forget_case(session, case.case_uuid)
+            raise
+    return case
 
 
 def get_open_case(case: CaseRef = Depends(get_case)) -> CaseRef:

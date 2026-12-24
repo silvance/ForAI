@@ -243,6 +243,26 @@ def _verification(checked: dict[str, Any] | None) -> list[tuple[str, str]]:
     return lines
 
 
+def _examiners(history: dict[str, Any]) -> list[Any]:
+    """Who the entries of the log name. The log is what says who did what; this is the list
+    of the people in it."""
+    label = ("label", "Who the entries of the audit log name")
+    people = history["examiners"]
+    if people is None:
+        return [label, ("p", "Not held by this report, which was stored by an earlier version. The audit "
+                             "log of the case names the examiner of every entry.")]
+    more = history["examiners_count"] - len(people)
+    rest = [("p", f"{more} more name(s) are in the log and not listed here.")] if more > 0 else []
+    return [label,
+            ("table", ["Name", "Identifier", "Entries", "First", "Last"],
+             [["the workbench itself" if (p["name"], p["id"]) == ("system", "system") else p["name"],
+               p["id"], p["entries"], p["first"], p["last"]] for p in people]),
+            *rest,
+            ("p", "A name and an identifier are those the workbench recorded with each entry: of the "
+                  "account that was signed in, or of the examiner profile of a workbench without "
+                  "accounts. Which entries are whose is in the audit log itself.")]
+
+
 def sections(content: dict[str, Any]) -> list[tuple[str, list[Any]]]:
     """The report as headed sections of blocks, the same for HTML and DOCX.
 
@@ -345,7 +365,8 @@ def sections(content: dict[str, Any]) -> list[tuple[str, list[Any]]]:
                  f"entry {history['audit_head_seq']}, hash {history['audit_head_hash']}"),
                 *_verification(history["verification"])]),
         ("table", ["Action", "Entries", "First", "Last"],
-         [[a["action"], a["entries"], a["first"], a["last"]] for a in history["actions"]])]))
+         [[a["action"], a["entries"], a["first"], a["last"]] for a in history["actions"]]),
+        *_examiners(history)]))
     return out
 
 

@@ -1,6 +1,13 @@
 # Deployment and configuration
 
-## Supported arrangement (Phase 1)
+## Supported arrangements
+
+Two: one examiner on one workstation (the default, described first), and several
+examiners who use one running workbench from their own machines over a local network
+(switched on in the configuration file, see "Use by several examiners over a local
+network" below).
+
+### One examiner, one workstation
 
 One examiner, one workstation. The workbench backend, the browser and Ollama all run on
 the same machine and talk over loopback:
@@ -11,8 +18,9 @@ browser ──127.0.0.1:8765──▶ ForAI backend ──127.0.0.1:11434──�
                                └── data_dir (case databases, vectors, staged sources)
 ```
 
-There is no login in this version. The protection is that nothing listens on a network
-interface, plus Host, Origin and request-header checks that stop other web pages in the
+There is no login in this arrangement. The protection is that nothing listens on a network
+interface (the workbench refuses to start on any other address without accounts and
+HTTPS), plus Host, Origin and request-header checks that stop other web pages in the
 same browser from driving the API. Anyone who can log on to the workstation as the same
 Windows user can open every case; rely on operating-system accounts and disk encryption
 for that.
@@ -233,9 +241,107 @@ Not supported yet, but the design leaves room for it:
    isolated network.
 
 Several workstations sharing one inference server is therefore a configuration matter.
-Several examiners sharing one *case* needs authentication, authorisation and a
-multi-user data layer; that is planned with LAN deployment (Phase 3 in `ROADMAP.md`) and
-nothing in Phase 1 pretends otherwise.
+Several examiners sharing one *case* is the arrangement of the next section.
+
+## Use by several examiners over a local network
+
+Off unless configured. What it is: **one** workbench server, on the machine that holds
+the data directory, and several examiners who open it in a browser from their own
+machines and sign in. It is not several workbenches sharing a folder: two servers on one
+data directory are refused, and a data directory on a network share is not supported.
+
+```
+examiner A's browser ─┐
+examiner B's browser ─┼─ HTTPS ──▶ ForAI backend (one process) ──▶ Ollama
+browser on the server ┘                 │
+                                        └── data_dir
+```
+
+**What has been tried:** the automated tests (two and more signed-in browsers against
+one application; a real server process with HTTPS and a certificate made for the tests),
+and one pass with a real browser on the same Linux machine, over HTTP and over HTTPS.
+**What has not:** a second machine, a real network, Windows, a certificate from a real
+certificate authority, more than a handful of sessions. Treat this section as how it is
+built, to be confirmed on the isolated network before casework.
+
+### Setting it up
+
+1. Decide the name or address the examiners will type (for example `forai.lab.example`
+   or `192.168.10.20`) and have your organisation issue a certificate for it, with its
+   private key, as PEM files. The workbench does not make certificates. A self-signed
+   one works, but every browser will warn until the certificate is trusted on each
+   workstation; do not teach examiners to click through that warning.
+2. In `forai.toml`:
+
+   ```toml
+   host = "192.168.10.20"            # the server's address on the forensic LAN, or "0.0.0.0"
+   allowed_hosts = ["127.0.0.1", "localhost", "[::1]", "forai.lab.example", "192.168.10.20"]
+   accounts = true
+   tls_certificate = "E:/ForAI/tls/forai.pem"
+   tls_key = "E:/ForAI/tls/forai.key"
+   ```
+
+   The start is refused, with one sentence saying why, when `host` is not this machine
+   itself and `accounts` or the certificate is missing. Keep the key file readable only
+   by the Windows account that runs the workbench.
+3. Start the workbench. On the server machine itself open `https://127.0.0.1:8765/` (the
+   certificate is for another name, so this one browser warns; it is the machine itself)
+   and make the **first account**. It is an administrator. This can be done only from
+   the server machine and only while no account exists; from anywhere else the page says
+   so. There is no default account and no default password.
+4. Signed in as that administrator, make the examiners' accounts under **Settings →
+   Accounts**. Give each password to its owner in person: it has to be replaced at the
+   first sign-in, so that nobody else knows the password an examiner acts under.
+5. Allow the port through the server's firewall for the workstations' addresses only.
+   The inference server stays reachable from the workbench server alone; examiners'
+   browsers never talk to it.
+
+`accounts = true` with `host = "127.0.0.1"` is also allowed (several people who take
+turns at one workstation, each under their own name); no certificate is needed then.
+
+### What an account is
+
+* A sign-in name, the examiner's name and identifier as they are written into every
+  audit entry, an organisation, a role, and a password of at least 12 characters (stored
+  as an scrypt hash with its own salt; never logged, never shown).
+* The sign-in name and the examiner identifier never change, and an account is never
+  deleted, only disabled: old audit entries keep naming a person who existed.
+* Two roles. An **administrator** makes and changes accounts, sets the model settings,
+  deletes cases and reads the workbench's own log. An **examiner** does everything else.
+  **Every account can open every case**: there are no permissions per case.
+* A session ends when the examiner signs out, after `session_idle_minutes` without use
+  (an open page that only refreshes its status line does not count as use), after
+  `session_hours` in any case, when the password is changed, when the account is
+  disabled, and when the server is restarted. What was typed and not saved is lost then.
+* Six wrong passwords for one sign-in name, or from one address, within a quarter of an
+  hour close that name and that address for 30 seconds, then twice as long each time, up
+  to a quarter of an hour. Sessions that exist go on.
+
+### What is recorded
+
+* Every action in a case, under the examiner of the account that was signed in - as
+  before, except that the name is no longer self-declared.
+* The first time in a session that an examiner opens a case, as `case.accessed` in that
+  case's log, with the address the connection came from.
+* In the workbench's own log (Settings → Accounts, administrators): sign-ins, sign-outs,
+  failed sign-ins (the name only when it is an account's: people type passwords into the
+  wrong field), and every change to an account. That page also compares the accounts as
+  stored with what the log says was done to them and says when they differ.
+* A report lists who the entries of the case's log name (`USER_GUIDE.md` §17).
+
+### A lost password
+
+An administrator sets a new one under Settings → Accounts; its owner replaces it at the
+next sign-in. If no administrator can sign in: stop the server and run, on the server
+machine,
+
+```
+.venv\Scripts\python.exe -m forai --config forai.toml --reset-password SIGN-IN-NAME
+```
+
+It asks for the new password twice, refuses while the server runs, and the workbench's
+log then says that the password was set by a command on the server machine. Whoever can
+run this can already read the data directory.
 
 ## Running as a service
 

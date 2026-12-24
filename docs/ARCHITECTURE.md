@@ -613,7 +613,44 @@ through `rag/structured.py` like the other tasks with a fixed reply structure.
   alone. A document cannot be read that way, so the record is given with the others
   (fenced, lines marked) and the result as a whole carries the warning.
 
-### 3.17 User interface
+### 3.17 Accounts and sessions (off unless configured)
+
+`forai/auth/`, `forai/api/accounts.py`, and one branch in `forai/security.py`. Decision
+D-34; how to set it up is in `DEPLOYMENT.md`, what it does not protect against in
+`THREAT_MODEL.md` T10.
+
+* **One switch, read at start.** `config.accounts`. Without it nothing below exists for
+  a request: the account routes answer 404 and the examiner is the one profile in the
+  registry. `config.start_refusal` refuses a listening address other than loopback
+  unless accounts are on and a certificate and key are named; it is asked by
+  `python -m forai` (one sentence, exit code 4) and again inside `create_app`.
+* **Accounts** are rows of the registry (`accounts`, registry migration 2), changed
+  only by `auth/accounts.py`, each change with an entry of the registry's log in the
+  same transaction. Passwords are scrypt hashes (standard library; no dependency was
+  added).
+* **Sessions** are objects in memory (`auth/sessions.py`), found by the SHA-256 of a
+  random token that travels in a cookie. Nothing about a session is written to a disk.
+* **Enforcement is in the request guard**, before routing: with accounts on, a request
+  to `/api/` without a live session is answered 401 there, unless method and path are
+  one of five written out in `security.py`. A route therefore cannot be added without
+  it. The guard puts the session into the request's scope; `api/deps.py` reads it from
+  there: `get_examiner` (who acts - the account, or without accounts the profile),
+  `get_actor` (the same as the audit log's `Actor`), `require_administrator`, and
+  `get_case`, which writes `case.accessed` into the case's log the first time a
+  session opens that case.
+* **Nothing else changed for several examiners.** There is still one server process
+  per data directory (`instance.py`), every write is a `BEGIN IMMEDIATE` transaction
+  on one case's database, and the records examiners write are versions that name the
+  version they replace - which is what makes two people on one record a refusal
+  (`stale_version`) and not a lost change. Background jobs carry the `Actor` of whoever
+  started them and run on after that examiner signs out.
+* **The page** asks `/api/session` before anything else (`state/session.tsx`). Until
+  the answer says that somebody is signed in, nothing of the application is mounted;
+  when any request is answered `sign_in_required`, everything is unmounted again.
+* **A report** lists the names and identifiers of the case's log with their number of
+  entries (`reports/build.py::_history`, content format 3).
+
+### 3.18 User interface
 
 The Reports page shows the server's layout as text, block by block; it holds no report
 logic of its own.

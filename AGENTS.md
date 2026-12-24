@@ -67,6 +67,9 @@ backend/forai/
   audit.py                  hash-chained append-only log
   integrity.py              whole-case verification: the log plus the records it vouches for
   instance.py               one running server per data directory (OS file lock)
+  auth/                     only where accounts are switched on: accounts in the registry
+                            (accounts.py), sessions in memory and the slowing of failed
+                            sign-ins (sessions.py)
   cases.py                  case lifecycle, export/import archives
   annotations.py            the examiner's bookmarks, notes and findings (versions, never updates)
   timeline.py               every placed timestamp value in order; what is not placed, counted and listed
@@ -308,6 +311,18 @@ runtime lock, or if a non-loopback URL appears in the backend source.
 * Errors returned by the API use `{"error": {"code", "message"}}` with a stable `code`.
   Malformed input is a 4xx, never a 500; add a case to
   `tests/test_hardening.py::test_malformed_input_is_a_client_error` for new endpoints.
+* Accounts are off unless `config.accounts` (`docs/DECISIONS.md` D-34). Who acts in a
+  route is `Depends(get_actor)` / `Depends(get_examiner)` from `api/deps.py`, never
+  `load_examiner` read by the route itself: with accounts it is the signed-in account.
+  Which requests need no session is one written-out set in `forai/security.py`, and
+  `tests/test_accounts.py` asks every route the application lists; a new route is
+  covered without doing anything, and a new entry in that set needs a reason in the
+  test. What only an administrator may do takes `Depends(require_administrator)` and a
+  line in `test_what_only_an_administrator_can_do`. A case is reached through
+  `Depends(get_case)` (it logs the first opening in a session). Passwords, tokens and
+  what is stored about them go into no log, no answer and no error message; a change to
+  an account is made in `auth/accounts.py` with its log entry, so that
+  `compared_with_log` still agrees. Do not weaken `config.start_refusal`.
 * Every state-changing request must carry the `X-ForAI-Request` header
   (`forai/security.py`). The UI adds it in `frontend/src/api/client.ts`; anything else that
   calls the API (tests, scripts) must add it too. Do not exempt an endpoint.

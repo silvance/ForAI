@@ -34,6 +34,33 @@ the importers read file formats (§4 lists them), not the layout of any tool.
 3. The status bar at the bottom shows the server state, the selected models, how much of
    the open case is embedded, and any running job.
 
+### Where several examiners use one workbench
+
+If your workbench was set up with accounts (`DEPLOYMENT.md`), the first thing you see is
+**Sign in**. Then:
+
+* **Who you are comes from your account.** The name and identifier at the top right are
+  written into every audit entry you cause; you cannot change them (an administrator
+  changes the name; the identifier never changes). **Settings → Your account** shows
+  them and lets you change your password. There is no examiner profile to fill in.
+* **A password you were given has to be replaced** before anything else, so that nobody
+  else knows the password your work is recorded under. At least 12 characters.
+* **Sign out** (top right) when you leave the machine. A session that is not used for a
+  while ends by itself (30 minutes unless your administrator changed it), and every
+  session ends after some hours and when the server is restarted. When a session ends,
+  everything is taken off the page, and **text you had typed and not saved is lost**.
+* **Every examiner with an account can open every case** and change it. What each did is
+  in the case's audit log under their name; the first time you open a case in a session
+  is an entry of its own (`case.accessed`).
+* **Two of you on one note**: when someone else saved a change to a note, finding,
+  decision, translation or group after you opened it, your change is refused with a
+  message to reload. Both versions stay, each with its author; nothing is merged.
+* **Only an administrator** changes the model settings, makes and disables accounts,
+  sets a password for someone who lost theirs, and deletes cases. **Settings →
+  Accounts** (administrators) also shows the workbench's own log: sign-ins, failed
+  sign-ins, changes to accounts.
+* A job you started (an import, a batch for a model) runs on when you sign out.
+
 ## 3. Cases
 
 **Cases** (`g c`) lists every case on this workstation.
@@ -837,7 +864,7 @@ itself records, stores it, and writes it as files.
 | 6. Examiner notes | your notes, if you include them | |
 | 7. Model and software information | | every model used, with digest, number of runs and what for |
 | 8. Limitations | your statement | what the case itself shows: unreviewed model runs, records without a placed time, withdrawn or unfinished datasets, records with instruction-like text |
-| 9. Analysis history | | the audit log by action, its head hash, and the result of case verification |
+| 9. Analysis history | | the audit log by action, its head hash, the result of case verification, and **who the entries of the log name**: every name and identifier with the number of entries and the first and last time. Which entries are whose is in the log itself |
 
 The workbench writes no finding and no conclusion. It does not know which records you
 read: section 3 says what the case holds, and your statement says what you examined.
@@ -910,6 +937,10 @@ an invisible extra character. The stored record itself is unchanged; open it fro
 passage list to see it as imported.
 
 * Entries are chained by hash; they cannot be edited or removed through the application.
+* Every entry names the examiner who caused it. Where examiners sign in, that is the
+  account that was signed in, and `case.accessed` entries show when each examiner first
+  opened the case in a session and from which address. Without accounts it is the
+  examiner profile of the workbench, which is a declaration.
 * **Verify log and records** rechecks the chain, every AI run record, every stored
   record against the hash logged when its import finished, every version of your notes,
   bookmarks, findings, identity groups, conversation profiles, triage criteria and

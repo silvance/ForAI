@@ -67,7 +67,11 @@ In progress; plan, order and decisions in [PHASE3_PLAN.md](PHASE3_PLAN.md). Buil
 **reporting** (item 5: stored reports written as HTML, DOCX, CSV and JSON; PDF by
 printing the HTML file) and **cross-evidence correlation** (item 4: identifiers in more
 than one evidence item, and values of other items near a record's in time; both lists
-state what they do not show, and nothing is merged).
+state what they do not show, and nothing is merged), and **use by several examiners over
+a local network** (item 6, decision D-34: local accounts and sign-in, off unless
+configured; no network address without accounts and HTTPS; every action recorded under
+the signed-in examiner; central inference was already a setting). It has been tried on
+one machine only (`KNOWN_LIMITATIONS.md`).
 
 1. **More importers** – *built:* plain text, SQLite (one table), XLSX (one sheet), XML,
    HTML, e-mail (`.eml`, mbox), each read with the standard library and tested with

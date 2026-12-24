@@ -46,7 +46,8 @@ lock file enforces it (`forai/instance.py`).
 ### D-05 No authentication in Phase 1
 Loopback binding, Host/Origin checks, a required custom header on state-changing
 requests, and an examiner profile recorded on every action.
-Real authentication is part of LAN support (see Q-04).
+Real authentication is part of LAN support (see Q-04). **Still the default; where
+accounts are switched on, D-34 replaces the examiner profile by the signed-in account.**
 
 ### D-06 The model gets no tools
 A fixed retrieve-then-answer pipeline. No function calling, no agent loop.
@@ -344,6 +345,48 @@ vision in a request that also carried `"shift": false` - which every request of 
 software carries. An OpenAI-compatible endpoint does not say what its models can do, so
 no picture is sent through one.
 
+### D-34 Use over a local network: local accounts, one server, every action attributed
+Answer to Q-04: local accounts; several examiners may work on one case at the same
+time, as long as what each does is documented.
+
+* **Off unless configured.** `accounts = true` in the start-up configuration switches
+  accounts on; nothing in the UI can. Without accounts the workbench is the
+  single-examiner application it was, and it now **refuses to start** on an address
+  that is not loopback (before, it warned and started without any authentication).
+  With accounts, an address that is not loopback also needs a TLS certificate and key
+  (`tls_certificate`, `tls_key`): a password is not sent over a network in the clear.
+  The workbench does not make a certificate (the standard library cannot, and a
+  cryptography dependency for that alone was not added); the site provides one.
+* **One server, many browsers.** Examiners use the one running server from their
+  workstations. Nothing is synchronised between machines; the one-server-per-data-
+  directory lock (D-04) stays. Concurrent work is what SQLite and the versioned,
+  append-only records already allow: two edits of one note are two versions, each with
+  its author.
+* **Accounts** live in the registry (`accounts`): a sign-in name, the examiner's name
+  and identifier as they are written into every log entry, a role (administrator or
+  examiner), a password hash (scrypt from the standard library, per-account salt). An
+  account is never deleted, only disabled, so that old log entries keep their person.
+  The examiner identifier of an account never changes. Every change to an account is
+  in the registry's log.
+* **The first account** can be created only from the server machine itself (a loopback
+  connection) and only while no account exists. No default password exists anywhere.
+* **Sessions** are held in memory (a restart signs everyone out): a random token in an
+  HttpOnly, SameSite=Strict cookie, an idle limit and an absolute limit, ended at
+  sign-out, at a password change and when the account is disabled. Failed sign-ins are
+  slowed per name and per address, and logged.
+* **Enforced in one place.** With accounts on, the request guard refuses every `/api/`
+  request without a session except the few that make one. A route cannot forget it.
+  The examiner of an action is the session's account, not the profile in Settings.
+* **Roles.** An administrator manages accounts, changes the model settings and deletes
+  cases; an examiner does everything else. Every account can open every case: access
+  per case is not built (`KNOWN_LIMITATIONS.md`).
+* **Documented.** Besides the examiner on every log entry: the first time in a session
+  that an examiner opens a case is written into that case's log (`case.accessed`), and
+  a report lists every examiner who appears in the case's log.
+* Not chosen: Windows/Active Directory sign-in and client certificates (Q-04), a
+  second server process, per-case permissions, single sign-on, password recovery by
+  mail (an administrator sets a new password).
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |
@@ -351,7 +394,7 @@ no picture is sent through one.
 | Q-01 | What is the exact Ollama tag and quantisation of the initial model ("Qwen4-35B-A3B")? A model of that size will not fit in the RTX 3060's 12 GB; Ollama will split it between GPU and CPU, so expect slow generation and choose the context window accordingly. | No model is hard-coded; the examiner picks from the models Ollama reports. |
 | Q-02 | Which embedding model will be staged offline? Multilingual case content argues for a multilingual model. Some models need query/document prefixes. | None preselected; prefixes are configurable and recorded with the index. |
 | Q-03 | Is exact vector search (D-03) acceptable, or is FAISS a firm requirement? | Exact search. |
-| Q-04 | For the LAN phase: which authentication method (local accounts, Windows/AD, client certificates)? Will several examiners work on the same case at once? | Deferred to Phase 3; nothing in Phase 1 blocks either answer. |
+| Q-04 | For the LAN phase: which authentication method (local accounts, Windows/AD, client certificates)? Will several examiners work on the same case at once? | **Answered:** local accounts; several examiners may work on one case as long as that is documented. See D-34. |
 | Q-05 | Should source export files be copied into the case directory? Copying makes the case self-contained but doubles disk use for large exports. | Uploads are copied; path imports are referenced in place, with a per-import option to copy. |
 | Q-06 | Is encryption at rest required inside the application, or is full-disk encryption (BitLocker) the control? | Full-disk encryption assumed. |
 | Q-07 | Default time zone to propose for timestamps that carry none? | The mapping's time zone defaults to "unknown" and an import can proceed with it without a further prompt: such timestamps get status `unknown_tz`, are ordered as written and are flagged in date-filtered searches. The examiner can set a zone per dataset in the mapping. |

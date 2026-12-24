@@ -6,6 +6,7 @@ here on purpose: they cannot be changed through the API or the UI.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -38,6 +39,14 @@ class AppConfig:
     max_upload_bytes: int = 64 * 1024**3
     frontend_dist: Path | None = None
     extra_importer_modules: tuple[str, ...] = field(default_factory=tuple)
+    # Use by several examiners (DECISIONS.md D-34). Off: one examiner, on this machine.
+    accounts: bool = False
+    # Certificate and private key (PEM files) for HTTPS. Required to listen on an address
+    # that is not loopback. The workbench does not make them.
+    tls_certificate: Path | None = None
+    tls_key: Path | None = None
+    session_idle_minutes: int = 30       # a session unused for this long has ended
+    session_hours: int = 12              # and any session after this long
 
     @property
     def registry_path(self) -> Path:
@@ -54,6 +63,42 @@ class AppConfig:
     @property
     def tmp_dir(self) -> Path:
         return self.data_dir / "tmp"
+
+
+def is_loopback(host: str) -> bool:
+    """Whether a listening address or a client's address is this machine itself."""
+    name = host.strip().lower().strip("[]")
+    if name == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return bool((mapped or address).is_loopback)
+
+
+def start_refusal(config: AppConfig) -> str | None:
+    """Why the server must not start with this configuration: one sentence for the person
+    starting it, or None. Checked by ``python -m forai`` and again by ``create_app``, so
+    that no other way of starting the application passes it by."""
+    tls = (config.tls_certificate, config.tls_key)
+    if (tls[0] is None) != (tls[1] is None):
+        return "tls_certificate and tls_key belong together: set both, or neither."
+    for path in tls:
+        if path is not None and not path.is_file():
+            return f"The file {path} named for HTTPS does not exist."
+    if is_loopback(config.host):
+        return None
+    if not config.accounts:
+        return (f"The address {config.host} can be reached from other machines, and without accounts "
+                "anyone who reaches it could read and change every case. Set host to 127.0.0.1, or "
+                "switch accounts on (accounts = true) and set tls_certificate and tls_key.")
+    if tls[0] is None:
+        return (f"The address {config.host} can be reached from other machines, and without HTTPS "
+                "passwords and case data would cross the network unprotected. Set tls_certificate and "
+                "tls_key to a certificate and its private key (PEM files).")
+    return None
 
 
 def _as_bool(value: object) -> bool:
@@ -84,6 +129,9 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
             return [p for p in value.split(os.pathsep) if p]
         return [str(v) for v in (value or [])]  # type: ignore[union-attr]
 
+    def as_path(value: object) -> Path | None:
+        return Path(str(value)).expanduser().resolve() if value else None
+
     data_dir = Path(str(pick("data_dir", "forai-data"))).expanduser().resolve()
     dist = pick("frontend_dist", "")
     default_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -104,4 +152,9 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
         max_upload_bytes=int(str(pick("max_upload_bytes", 64 * 1024**3))),
         frontend_dist=frontend_dist if frontend_dist.is_dir() else None,
         extra_importer_modules=tuple(as_list(pick("extra_importer_modules", []))),
+        accounts=_as_bool(pick("accounts", False)),
+        tls_certificate=as_path(pick("tls_certificate", "")),
+        tls_key=as_path(pick("tls_key", "")),
+        session_idle_minutes=min(24 * 60, max(1, int(str(pick("session_idle_minutes", 30))))),
+        session_hours=min(7 * 24, max(1, int(str(pick("session_hours", 12))))),
     )

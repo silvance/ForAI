@@ -1505,3 +1505,36 @@ export interface PictureRecord {
   not_given: string;
   descriptions: PictureDescription[];
 }
+
+// ---- accounts (only where they are switched on in the start-up configuration) ----------
+
+export type AccountRole = "administrator" | "examiner";
+
+export interface SignedIn {
+  id: number;
+  username: string;
+  examiner_name: string;
+  examiner_id: string;
+  organization: string;
+  role: AccountRole;
+}
+
+export interface SessionInfo {
+  accounts: boolean;
+  signed_in: boolean;
+  account: SignedIn | null;
+  must_change_password: boolean;
+  /** "here": the first account can be made in this browser; "elsewhere": only on the
+   * server machine; false: accounts exist. */
+  first_account: "here" | "elsewhere" | false;
+  encrypted: boolean;
+  idle_minutes?: number;
+}
+
+export interface Account extends SignedIn {
+  disabled: boolean;
+  must_change_password: boolean;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+}

@@ -33,6 +33,7 @@ from forai.reports.shape import (
     CONTENT_FORMAT,
     MAX_CHECKED,
     MAX_CHECKED_CHARS,
+    MAX_EXAMINERS,
     MAX_ITEMS,
     MAX_LABELS,
     MAX_MODEL_TEXT,
@@ -459,8 +460,18 @@ def _history(conn: sqlite3.Connection, case_uuid: str,
                    "problems_at_least": len(problems) >= PROBLEMS_LISTED,
                    "not_checked": not_checked[:MAX_NOT_CHECKED], "not_checked_count": len(not_checked),
                    "audit_head_seq": verification["head_seq"], "audit_head_hash": verification["head_hash"]}
+    # Who appears in the log, by the name and identifier each entry carries: with several
+    # examiners on one case, a report says whose work the case holds. In the order of
+    # their first entry. "system" is the workbench itself (a job found interrupted).
+    examiners = [dict(row) for row in conn.execute(
+        "SELECT actor_name AS name, actor_id AS id, COUNT(*) AS entries, MIN(ts) AS first,"
+        " MAX(ts) AS last FROM audit_log GROUP BY actor_id, actor_name ORDER BY MIN(seq) LIMIT ?",
+        (MAX_EXAMINERS,))]
+    examiners_count = conn.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM audit_log GROUP BY actor_id, actor_name)").fetchone()[0]
     return {"audit_entries": seq, "audit_head_seq": seq, "audit_head_hash": digest,
             "first_entry_at": span["first"], "last_entry_at": span["last"], "actions": actions,
+            "examiners": examiners, "examiners_count": examiners_count,
             "verification": checked}
 
 
@@ -531,7 +542,7 @@ def outline(content: dict[str, Any], stored: bool = True) -> dict[str, Any]:
     references = [ref for item in [*findings, *drafts, *notes] for ref in item["references"]]
     selection, held = content["selection"], content["methodology"]["facts"]["findings_in_case"]
     remarks = []
-    if content["format"] == 1:
+    if content["format"] != CONTENT_FORMAT:
         remarks.append("This report was stored by an earlier version. Where it does not hold what "
                        "a report stored now would say, it says so.")
     if not findings:

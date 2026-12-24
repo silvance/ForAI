@@ -273,9 +273,10 @@ Not shown by any of this: anything listed in the table above.
 
 ## Security
 
-* **No authentication or user accounts.** Anyone who can use the workstation as the same
-  operating-system user can open, change and delete every case. The examiner name in the
-  audit log is a self-declared profile, not a verified identity.
+* **Without accounts (the default) there is no authentication.** Anyone who can use the
+  workstation as the same operating-system user can open, change and delete every case.
+  The examiner name in the audit log is then a self-declared profile, not a verified
+  identity. With accounts switched on, see "Use by several examiners" below.
 * **No encryption at rest.** Case databases, staged source copies, vectors and exports are
   plain files. Use full-disk encryption.
 * **The audit log is tamper-evident, not tamper-proof.** Someone with write access to the
@@ -366,6 +367,60 @@ Not shown by any of this: anything listed in the table above.
 * **Staged copies.** Files uploaded through the browser are copied into the case folder
   (and hashed). Deleting a case deletes those copies using ordinary file deletion, not
   secure erasure.
+
+## Use by several examiners
+
+Accounts, sign-in and use over a local network (`DEPLOYMENT.md`, decision D-34) are off
+unless configured.
+
+* **Tried on one machine only.** The automated tests (several signed-in browsers against
+  one application; a real server process with HTTPS and a certificate made for the
+  tests, on Linux and on the hosted Windows machine) and one pass with Chromium on the
+  same Linux machine, over HTTP and HTTPS. **Never tried:** a second machine, a real
+  network, a Windows workstation or a browser on Windows, a certificate from a real
+  certificate authority, more than a handful of sessions at once, a slow or lossy
+  network. Nobody has attacked it but its author and the reviews recorded in the
+  changelog.
+* **No permissions per case.** Every account can open, change and export every case,
+  and there is no read-only role. Cases that some examiners must not see need a
+  workbench of their own.
+* **An administrator can act under anyone's name** by setting that account's password
+  and signing in. The workbench's log shows the reset and the sign-in; nothing prevents
+  it. Whoever can run commands on the server machine can do the same with
+  `--reset-password`, and can read every case file directly.
+* **Looking is not logged.** The first time in a session that an examiner opens a case
+  is logged; which records were then read, searched for or shown is not. Changes, model
+  runs, exports and reports are.
+* **A password is checked for its length only** (12 characters). No list of common
+  passwords, no second factor, no expiry, no history. A lost password is set anew by an
+  administrator; there is no recovery by the examiner alone.
+* **Sessions are kept in memory.** Restarting the server signs everyone out. When a
+  session ends - by sign-out, idle time, age or restart - the page is cleared and text
+  that was typed and not saved is lost; nothing warns before the idle time runs out.
+* **A page that polls keeps a session in use.** The status line does not, but a page
+  left open on a running job asks for its progress and counts as use until the job ends.
+* **A known sign-in name can be kept closed** by someone on the network who fails on
+  purpose (30 seconds, doubling to a quarter of an hour). The address is in the log.
+* **The address in the log is the connection's.** Behind a reverse proxy it is the
+  proxy's address; forwarded-for headers are not read, and a proxy on the server machine
+  itself would make every examiner look local (the first account could then be made from
+  the network if the proxy also rewrote the Host name to a loopback one - do not put
+  such a proxy in front before the first account exists).
+* **HTTPS is whatever the Python it runs on offers** with the certificate the site
+  supplies: no protocol or cipher settings, no client certificates, no automatic renewal
+  (replace the files and restart). The workbench makes no certificate.
+* **One server process.** All examiners share its job limit (`max_concurrent_jobs`), its
+  one model server and its one set of model settings. A long import by one examiner
+  slows the others; a request that is with the model holds the model for everyone.
+* **Concurrent work is refused, not merged.** A change based on a version that someone
+  else has replaced is refused and has to be repeated; nothing shows that another
+  examiner has the same record open.
+* **Accounts are compared with the log, not protected from the machine's owner.** A
+  role or password changed in the registry file beside the log is reported to
+  administrators; someone who rewrites the registry and its log together is not caught
+  (as for a case, see Security above).
+* **Windows or directory accounts, single sign-on and client certificates are not
+  built** (question Q-04 was answered with local accounts).
 
 ## Ingestion
 
@@ -1221,6 +1276,10 @@ Not shown by any of this: anything listed in the table above.
 
 ## Reports
 
+* **Who the log names is a list of names, not of work.** A report says which names and
+  identifiers the entries of the case's log carry and how many entries each has. It does
+  not say who read what, and a report stored before this was added says that it does not
+  hold the list. At most 200 names are listed; more are counted.
 * **No PDF is written by the application.** The HTML file of a report has a print layout;
   a PDF is made by printing it from a browser (decision D-28, question Q-16). How the
   printed pages look depends on that browser. Printed from Chromium on Linux only.
