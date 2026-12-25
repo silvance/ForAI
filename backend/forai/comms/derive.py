@@ -133,7 +133,11 @@ def _work(conn: sqlite3.Connection) -> list[tuple[dict[str, Any], str]]:
 
 def run_derivation(ctx: JobContext) -> None:
     """Job handler: bring the conversations of every profiled dataset up to date."""
-    with ctx.store.open_db(ctx.case) as conn:
+    # Opened as an import's connection is: every batch writes into indexes at places spread
+    # over the whole database, and with SQLite's own small write-ahead log each commit
+    # also moved those pages into the database and flushed it. What is written here can
+    # be built again, and a batch is in one transaction with the place the job got to.
+    with ctx.store.open_db(ctx.case, bulk=True) as conn:
         todo = _work(conn)
         total = 0
         for profile, action in todo:

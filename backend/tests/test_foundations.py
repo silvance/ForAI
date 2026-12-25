@@ -315,6 +315,59 @@ def test_an_import_lets_the_log_grow_and_moves_it_into_the_database_when_done(en
         other.close()
 
 
+def test_the_jobs_that_write_all_over_an_index_let_the_log_grow_as_an_import_does(
+        env, synthetic_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured on the hosted Windows machine with a case of a million records: with SQLite's
+    own log of 4 MB every batch of the job that builds conversations also moved its pages
+    into the database and flushed it, and 420,000 messages took 32 minutes (CHANGELOG.md).
+    The job that counts letters writes in the order of the records and was not slow."""
+    import threading
+
+    from forai.cases import CaseStore
+    uuid = env.make_case()
+    dataset = env.ingest(uuid, synthetic_dir / "messages.csv")
+    running = threading.local()
+    seen: dict[str, set[int]] = {}
+    for kind, handler in list(env.state.jobs._handlers.items()):
+        def marked(ctx, _kind: str = kind, _handler=handler) -> None:
+            running.kind = _kind
+            try:
+                _handler(ctx)
+            finally:
+                running.kind = None
+        env.state.jobs._handlers[kind] = marked
+    plain = CaseStore.open_db
+
+    def watched(self, case, *, bulk: bool = False):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def opened():
+            with plain(self, case, bulk=bulk) as conn:
+                if getattr(running, "kind", None):
+                    seen.setdefault(running.kind, set()).add(
+                        conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0])
+                yield conn
+        return opened()
+
+    monkeypatch.setattr(CaseStore, "open_db", watched)
+    base = f"/api/cases/{uuid}"
+    env.ok(env.client.post(f"{base}/entities/extract"), 202)
+    env.ok(env.client.put(f"{base}/comms/datasets/{dataset['id']}/profile", json={
+        "expected_version": 0, "sender_field": "From", "recipients_field": "To", "thread_field": "Thread",
+        "body_field": "Body", "attachment_field": "Attachment"}))
+    env.ok(env.client.post(f"{base}/translation/scripts/detect"), 202)
+    jobs = {job["kind"]: job["status"] for job in env.wait_jobs(uuid)}
+    assert {jobs[kind] for kind in ("entities", "comms", "scripts")} == {"complete"}, jobs
+    with plain(env.state.store, env.state.store.get(uuid)) as conn:
+        page = conn.execute("PRAGMA page_size").fetchone()[0]
+        assert conn.execute("SELECT COUNT(*) FROM comm_messages").fetchone()[0] == dataset["record_count"]
+        assert conn.execute("SELECT COUNT(*) FROM entity_mentions").fetchone()[0] > 0
+    grown = 256 * 2**20 // page
+    assert seen["entities"] == {grown} and seen["comms"] == {grown}
+    assert seen["scripts"] == {1000}
+
+
 def test_json_that_is_stored_is_json_whatever_number_an_endpoint_answered() -> None:
     import json
     import sqlite3

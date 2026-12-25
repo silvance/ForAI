@@ -21,8 +21,9 @@ def connect(path: Path, *, readonly: bool = False, bulk: bool = False,
             cache_mb: int = 0, wal_mb: int = 0) -> sqlite3.Connection:
     """Open a connection in autocommit mode; use :func:`tx` for transactions.
 
-    ``bulk`` relaxes fsync frequency for ingestion batches (WAL keeps the database
-    consistent; at worst the last batch is redone from its checkpoint). ``cache_mb`` is
+    ``bulk`` relaxes fsync frequency for a job that writes batch after batch (WAL keeps
+    the database consistent; what a power failure takes is the last batches, which are
+    done again from the place the job is then found at). ``cache_mb`` is
     how much memory this connection may use to keep pages of the database at hand
     (0: SQLite's own default, about 2 MB). An import writes into indexes at places spread
     over the whole file; with the small default every such place is fetched from the

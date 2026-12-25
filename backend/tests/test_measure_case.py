@@ -62,6 +62,31 @@ def test_every_step_runs_and_gives_a_number(script: Any, tmp_path: Path, monkeyp
     assert all(row["what"] in printed for row in results)
 
 
+def test_where_a_job_that_writes_spent_its_time(script: Any, tmp_path: Path,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    """--where: each job that writes says what it spent writing and committing, the setting
+    asked for is the one measured with, and the application is left as it was."""
+    from forai.comms import derive
+    from forai.db import tx
+    for name in ("work", "plain"):
+        (tmp_path / name).mkdir()
+    done = script.measure(300, tmp_path / "work", dimensions=8, repeats=1, where=True, wal_mb=8)
+    assert done["machine"]["import_wal_mb"] == 8
+    assert derive.tx is tx
+    jobs = {row["what"]: row["where"] for row in done["results"] if "where" in row}
+    for what in ("import chat_1.csv", "the job that looks for them", "the job that builds them, chat_1.csv",
+                 "the job that counts letters by writing system", "the embedding job"):
+        has = jobs[what]
+        assert has["commits"] >= 1 and has["writing_s"] > 0 and has["committing_s"] > 0, what
+        assert 0 < has["slowest_commit_s"] <= has["committing_s"]
+    printed = capsys.readouterr().out
+    assert printed.count("of that: ") == len(jobs) and "setting: import_wal_mb = 8" in printed
+    # Without it nothing is timed from the inside and nothing is said of it.
+    plain = script.measure(300, tmp_path / "plain", dimensions=8, repeats=1)
+    assert not any("where" in row for row in plain["results"]) and plain["machine"]["import_wal_mb"] == 256
+    assert "of that: " not in capsys.readouterr().out
+
+
 def test_the_records_are_the_same_each_time_and_as_described(script: Any, tmp_path: Path) -> None:
     sources = script.write_sources(tmp_path / "a", 4000)
     script.write_sources(tmp_path / "b", 4000)

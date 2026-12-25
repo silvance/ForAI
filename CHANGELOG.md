@@ -470,8 +470,38 @@ the old code ran out of its eight seconds and stopped part-way:
   from the disk.
 * Decided against, with the figures in `docs/DECISIONS.md`: a trigram index (D-35), an
   approximate vector index (D-36), a covering index for counts (D-37).
-* **Not measured**: Windows beyond what the checks print, a real model, records of
-  realistic length, a case larger than the machine's memory, several examiners at once.
+* **Not measured**: a workstation, a real model, records of realistic length, a case larger
+  than the machine's memory, several examiners at once.
+
+##### The same case on a hosted Windows machine
+
+`.github/workflows/measure-at-size.yml` runs the script with 1,000,000 records on a hosted
+Windows Server machine when asked for (it takes hours and is no part of the checks of a
+push). Its first run took 196 minutes; every request was answered. The figures are in
+`docs/KNOWN_LIMITATIONS.md`, "The same on Windows".
+
+* What is read took about what it took on Linux. What is written did not: the import
+  1,091 s (Linux 334 s) and slower from file to file, looking for identifiers 876 s
+  (131 s), building conversations 2,731 s (87 s) - 32 minutes for a chat of 420,000
+  messages.
+* **Looking for identifiers and building conversations open the case as an import does**:
+  the write-ahead log may grow to `import_wal_mb` before it is moved into the database,
+  and a commit does not wait for the disk. With SQLite's own log of 4 MB, a batch of either
+  job, which writes to places spread over whole indexes, filled it, so that every commit
+  also moved those pages into the database and flushed it. What these jobs write can be
+  built again, and each batch is in one transaction with the place the job got to. On
+  Linux at 1,000,000 records, timed from the inside before and after: conversations of
+  420,000 messages 36 to 24 s (in commits: 14.0 to 5.0 s), of 230,000 messages 18 to 13 s,
+  identifiers 78 to 69 s (in commits: 9.4 to 3.6 s). `import_cache_mb` and `import_wal_mb`
+  now hold for these two jobs as well, and the write-ahead log grows during them as
+  during an import (`docs/KNOWN_LIMITATIONS.md`).
+* `scripts/measure_case.py --where` says of each job that writes how its time divides
+  into writing, committing and the rest; `--wal-mb N` measures with another value of
+  `import_wal_mb`. The workflow can be asked for a smaller case, a part of the embedding,
+  another value of that setting and a folder on another volume.
+* Left as they are, with their figures in the limitations: the import that gets slower as
+  the case grows on that machine, and the first list of what the filters offer after a
+  start (45 s there).
 
 #### Added: the application used in a real browser by the checks (package 3b)
 

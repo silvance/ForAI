@@ -54,7 +54,9 @@ def _entity_id(conn: sqlite3.Connection, cache: dict[tuple[str, str], int], kind
 
 def run_extraction(ctx: JobContext) -> None:
     """Job handler: look for identifiers in every record not yet examined."""
-    with ctx.store.open_db(ctx.case) as conn:
+    # Opened as an import's connection is, for the reason given in comms/derive.py: the
+    # mentions of a batch go to places spread over the whole index of identifiers.
+    with ctx.store.open_db(ctx.case, bulk=True) as conn:
         state = _state(conn)
         if state is None or state["version"] != EXTRACTOR_VERSION:
             # Found by other patterns than today's: discard, so that one case never mixes

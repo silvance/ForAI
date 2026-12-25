@@ -279,7 +279,9 @@ class CaseStore:
 
     @contextmanager
     def open_db(self, case: CaseRef, *, bulk: bool = False) -> Iterator[sqlite3.Connection]:
-        """A connection to this case's database, and to nothing else."""
+        """A connection to this case's database, and to nothing else. ``bulk`` is for a job
+        that writes batch after batch what can be written again (an import, the building
+        of identifiers and of conversations): see :func:`forai.db.connect`."""
         if not case.db_path.is_file():
             raise NotFound("case database is missing")
         conn = connect(case.db_path, bulk=bulk, cache_mb=self.config.import_cache_mb if bulk else 0,
@@ -292,7 +294,7 @@ class CaseStore:
             yield conn
         finally:
             if bulk and not conn.in_transaction:
-                # An import lets the log grow; it is moved here, by the import, and not by
+                # Such a job lets the log grow; it is moved here, by the job, and not by
                 # whichever request happens to write next.
                 checkpoint(conn)
             conn.close()

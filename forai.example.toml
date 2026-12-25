@@ -54,16 +54,18 @@ import_roots = []                        # example: ["E:/Exports", "F:/CaseExpor
 # of all cases together.
 max_concurrent_jobs = 2
 
-# Memory, in MiB, that an import may use to keep pages of the case database at hand
-# (used as needed, not reserved). 0 leaves SQLite's own default of about 2 MB.
+# Memory, in MiB, that an import, and each of the two jobs that look for identifiers and
+# build conversations, may use to keep pages of the case database at hand (used as
+# needed, not reserved). 0 leaves SQLite's own default of about 2 MB.
 # scripts/measure_import.py --compare-cache shows what it changes on this machine
 # (nothing measurable on the machines it has been tried on, see KNOWN_LIMITATIONS.md).
 import_cache_mb = 256
 
-# How large the write-ahead log of a case database may grow during an import before it
-# is moved into the database, in MiB of disk space beside the case. 0 leaves SQLite's
-# own default of about 4 MB, with which every batch of an import also flushes the
-# database to the disk. scripts/measure_import.py --compare-wal shows the difference.
+# How large the write-ahead log of a case database may grow during an import, and during
+# the two jobs that look for identifiers and build conversations, before it is moved
+# into the database, in MiB of disk space beside the case. 0 leaves SQLite's own default
+# of about 4 MB, with which every batch of such a job also flushes the database to the
+# disk. scripts/measure_import.py --compare-wal shows the difference for an import.
 import_wal_mb = 256
 
 # Largest single file accepted by browser upload, in bytes (default 64 GiB).

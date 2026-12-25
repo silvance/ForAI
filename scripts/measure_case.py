@@ -25,6 +25,12 @@ written to a new folder inside --data-dir (default: the system's temporary folde
 removed afterwards unless --keep is given; a case of 1,000,000 records needs about 20 GB
 for a while.
 
+With --where each job that writes also says how its time divides: writing inside its
+transactions, committing them (where SQLite flushes its write-ahead log and, when that is
+full, moves it into the database - the part that depends most on the disk), and the rest.
+--wal-mb sets import_wal_mb for the measurement, to see what another value of that
+setting does on this volume.
+
 The numbers describe one machine at one moment and one mixture of records.
 """
 
@@ -32,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import csv
 import json
 import os
@@ -420,11 +427,73 @@ def _shown(seconds: float) -> str:
     return f"{seconds * 1000:,.1f} ms" if seconds < 1 else f"{seconds:,.2f} s"
 
 
+class Commits:
+    """While attached, the transactions of the jobs that write are timed: what a job spent
+    writing inside them, and what it spent committing them. One job runs at a time here."""
+
+    WRITERS = ("forai.ingest.pipeline", "forai.entities.service", "forai.comms.derive",
+               "forai.translation.work", "forai.search.embedding")
+
+    def __init__(self) -> None:
+        self.commits: list[float] = []
+        self.writing = 0.0
+        self._plain: dict[Any, Any] = {}
+
+    def begin(self) -> None:
+        self.commits, self.writing = [], 0.0
+
+    def __enter__(self) -> Commits:
+        import contextlib
+        import importlib
+
+        for name in self.WRITERS:
+            module = importlib.import_module(name)
+            plain = module.tx
+
+            @contextlib.contextmanager
+            def timed(conn: Any, _plain: Any = plain) -> Iterator[Any]:
+                started = written = time.perf_counter()
+                try:
+                    with _plain(conn) as held:
+                        yield held
+                        written = time.perf_counter()
+                finally:
+                    if written > started:           # a transaction given up is not counted
+                        self.writing += written - started
+                        self.commits.append(time.perf_counter() - written)
+
+            self._plain[module] = plain
+            module.tx = timed
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for module, plain in self._plain.items():
+            module.tx = plain
+
+    def figures(self, seconds: float) -> dict[str, Any]:
+        quarter = max(1, len(self.commits) // 4)
+        return {"writing_s": self.writing, "committing_s": sum(self.commits), "commits": len(self.commits),
+                "slowest_commit_s": max(self.commits, default=0.0),
+                "first_quarter_commit_s": statistics.fmean(self.commits[:quarter] or [0.0]),
+                "last_quarter_commit_s": statistics.fmean(self.commits[-quarter:] or [0.0]),
+                "rest_s": max(0.0, seconds - self.writing - sum(self.commits))}
+
+    def line(self, seconds: float) -> str:
+        if not self.commits:
+            return "of that: not timed from the inside"
+        has = self.figures(seconds)
+        return (f"of that: {has['writing_s'] / seconds:.0%} writing, {has['committing_s'] / seconds:.0%}"
+                f" in {has['commits']:,} commits ({has['first_quarter_commit_s'] * 1000:,.1f} ms each in"
+                f" the first quarter of them, {has['last_quarter_commit_s'] * 1000:,.1f} ms in the last,"
+                f" the slowest {has['slowest_commit_s'] * 1000:,.0f} ms), {has['rest_s'] / seconds:.0%}"
+                " reading, working and the rest")
+
+
 class Case:
     """One case in the workbench, asked as its pages ask."""
 
-    def __init__(self, client: TestClient, figures: Figures, base: str = ""):
-        self.client, self.figures, self.base = client, figures, base
+    def __init__(self, client: TestClient, figures: Figures, base: str = "", where: Commits | None = None):
+        self.client, self.figures, self.base, self.where = client, figures, base, where
         self.repeats, self.patience = figures.repeats, 10.0
 
     def send(self, method: str, path: str, body: Any = None) -> tuple[Any, float]:
@@ -462,6 +531,8 @@ class Case:
     def job(self, what: str, start: Callable[[], Any], *, stop_at: int | None = None,
             say: Callable[[dict[str, Any], float], str] | None = None) -> dict[str, Any]:
         """A background job from its beginning to its end, as the job itself records them."""
+        if self.where:
+            self.where.begin()
         job_id = start()["job_id"]
         pause = 0.02
         stopped = False
@@ -480,7 +551,10 @@ class Case:
                         for key in ("started_at", "finished_at"))
         seconds = max(1e-6, (ended - begun).total_seconds())
         detail = say(row, seconds) if say else f"{rate(self.figures.records, seconds)} records/s"
-        self.figures.add(what, [seconds], detail)
+        self.figures.add(what, [seconds], detail, **({"where": self.where.figures(seconds)}
+                                                     if self.where else {}))
+        if self.where:
+            print(f"      {self.where.line(seconds)}", flush=True)
         return row
 
 
@@ -953,7 +1027,8 @@ class ScriptedModel:
 
 
 def measure(records: int, work: Path, *, dimensions: int = 768, embed: int | None = None,
-            indexes: list[str] | None = None, repeats: int = 5) -> dict[str, Any]:
+            indexes: list[str] | None = None, repeats: int = 5, where: bool = False,
+            wal_mb: int | None = None) -> dict[str, Any]:
     """Everything, in order, in the folder ``work``."""
     figures = Figures(records=records, repeats=repeats)
     folder = work / "sources"
@@ -970,9 +1045,15 @@ def measure(records: int, work: Path, *, dimensions: int = 768, embed: int | Non
           f" {time.perf_counter() - started:.0f} s")
     print(f"\n  {'(what)':<66} {'(median)':>9} {'(slowest)':>9}  (times)")
 
-    config = load_config(env={"FORAI_DATA_DIR": str(work / "data"), "FORAI_IMPORT_ROOTS": str(folder)})
-    with ScriptedModel(dimensions) as url, new_client(config) as client:
-        case = Case(client, figures)
+    config = load_config(env={"FORAI_DATA_DIR": str(work / "data"), "FORAI_IMPORT_ROOTS": str(folder),
+                              **({} if wal_mb is None else {"FORAI_IMPORT_WAL_MB": str(wal_mb)})})
+    machine["import_wal_mb"] = config.import_wal_mb
+    if wal_mb is not None:
+        print(f"  setting: import_wal_mb = {config.import_wal_mb}")
+    with contextlib.ExitStack() as stack:
+        url = stack.enter_context(ScriptedModel(dimensions))
+        client = stack.enter_context(new_client(config))
+        case = Case(client, figures, where=stack.enter_context(Commits()) if where else None)
         case.send("PUT", "/api/settings/examiner", {"name": "Measurement", "examiner_id": "MEASURE"})
         case.send("PUT", "/api/settings/inference", {
             "provider": "ollama", "base_url": url, "chat_model": "fake-chat:latest",
@@ -1027,6 +1108,10 @@ def main() -> int:
                         help="how often each request is timed (fewer when it is slow)")
     parser.add_argument("--try-index", action="append", metavar="SQL", default=[],
                         help="make this index on a copy of the database and time it (can be repeated)")
+    parser.add_argument("--where", action="store_true",
+                        help="also say how the time of each job that writes divides (writing, committing)")
+    parser.add_argument("--wal-mb", type=int, metavar="MIB",
+                        help="import_wal_mb for this measurement (default: that setting's own default)")
     args = parser.parse_args()
     if args.records < 100:
         parser.error("--records must be at least 100")
@@ -1036,6 +1121,8 @@ def main() -> int:
         parser.error("--repeats must be at least 1")
     if args.embed is not None and args.embed < 1:
         parser.error("--embed must be at least 1")
+    if args.wal_mb is not None and not 0 <= args.wal_mb <= 65_536:
+        parser.error("--wal-mb must be between 0 and 65536")
 
     parent = args.data_dir or Path(tempfile.gettempdir())
     parent.mkdir(parents=True, exist_ok=True)
@@ -1045,7 +1132,7 @@ def main() -> int:
     started = time.perf_counter()
     try:
         done = measure(args.records, work, dimensions=args.dimensions, embed=args.embed,
-                       indexes=args.try_index, repeats=args.repeats)
+                       indexes=args.try_index, repeats=args.repeats, where=args.where, wal_mb=args.wal_mb)
         done["seconds"] = time.perf_counter() - started
         print(f"  took:    {done['seconds'] / 60:.1f} minutes")
         if args.json:

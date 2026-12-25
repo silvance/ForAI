@@ -33,7 +33,7 @@ something that belongs here and is missing, that is a defect in this document.
 | Windows, the platform this is meant for | **run on a hosted Windows Server 2025 machine, never on a workstation.** On every push a GitHub Actions workflow runs, on that machine: the backend test suite (Python 3.12); the frontend type check, tests and build; and `.github/scripts/windows-install-check.ps1`, which follows the numbered steps of `docs/OFFLINE_INSTALL.md` with a bundle built twice (the two must be equal) into a folder with a space in its name: checks it with `check-bundle.bat` before anything is installed, installs it with `install-offline.bat` (through the Python launcher and with `-Python`) and looks at the record that writes, runs the installer again over the existing environment, starts the workbench with `start-forai.ps1` and with `start-forai.bat`, checks that a second copy on the same data directory, a port held by another program and a misspelled key of the configuration are each refused in one sentence and that a stopped copy leaves no lock behind, runs `validate-forai.bat` from the installed folder, runs `scripts/demo.py` to a case that passes verification, and updates into a new folder in which the case opens and verifies; the browser tests run there too, with Chromium without a window. The first runs found defects that Linux could not show (see `CHANGELOG.md`, "Fixed"); they are fixed. **Not run on Windows:** Windows 10 or 11; the target workstation; a GPU; Ollama, with any model; a browser with a window (the browser tests use Chromium without one, see "Real browsers" below); security software other than what the hosted image carries; a data directory on another volume, a removable drive or a network share; installation paths that are very long or contain non-ASCII characters; an installation on a machine with no network at all (the hosted machine has one; pip ran with the package index disabled) | on the workstation: install from the bundle, run `pwsh .github\scripts\windows-install-check.ps1 -Bundle <bundle folder>` from a copy of the repository, run `scripts\smoke_ollama.py` with the models you will use, and walk through the user guide in the browser you will use |
 | Offline installation | a Linux bundle and a Windows bundle were each built, verified, installed with the package index disabled and run (demo data, fake model) on the machine that built them. Neither machine was physically air-gapped, and no bundle was carried to another machine. See "The offline bundle and its installation" below | go through the steps of `docs/OFFLINE_INSTALL.md` on the target machine; watch for any outbound connection attempt |
 | Apple Silicon inference server on a LAN | future arrangement; only the endpoint policy that would permit it is implemented and tested | a later phase (see `docs/ROADMAP.md`) |
-| Performance at case scale | a generated case of 1,000,000 short records was used on one Linux machine ("At the size of a case" below), never one of long records, of several gigabytes of exports, or of more than a million. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **Beyond 120,000 records nothing has been measured on Windows** (the checks also print the times of a case of 50,000 records there); each move of a full log took 1 to 3 s there, and how that grows with a case of millions of records is not known. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. `scripts\measure_case.py --records N` does the same for nearly every request of the pages. Compare with the figures here before planning an import of millions of records |
+| Performance at case scale | a generated case of 1,000,000 short records was used on one Linux machine and on one hosted Windows Server machine ("At the size of a case" below), never on a workstation, and never one of long records, of several gigabytes of exports, or of more than a million. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **A case of 1,000,000 records was measured on Windows once**, on a hosted machine ("The same on Windows" below; the checks also print the times of a case of 50,000 records there on every push): the import of its six files fell from 2,180 records a second for the first to 380 for the last. Each move of a full log took 1 to 3 s there at 120,000 records; what it takes in a case of a million was not timed. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. `scripts\measure_case.py --records N` does the same for nearly every request of the pages. Compare with the figures here before planning an import of millions of records |
 | GPU memory behaviour | out-of-memory handling is tested only by simulating the server's error message | observe with the real model and context size |
 | A vision model of useful size, pictures from a camera or a phone | one model of 1.4 billion parameters was run on a CPU with generated pictures; the importer has read pictures written by this project and by one imaging library | describe pictures of known content with the model that will be used and compare; import sanitised pictures from the devices of interest and compare the record with what an Exif tool reports |
 | Real browsers | the UI was exercised in headless Chromium only: by hand-written passes on Linux, and by the browser tests (`frontend/e2e`), which use the built interface against the real server with generated data and a scripted model, on hosted Linux and Windows Server machines on every push. That model is a script: the tests show how answers are displayed and recorded, not what a model writes | check current Edge/Chrome/Firefox on the workstation |
@@ -68,8 +68,8 @@ changelog and are given only where nothing of the request was changed.
 
 * **What these figures do not show.** The records are short: 195 characters of text on
   average, 1.6 GB of database for a million. Everything fitted in memory. The same request
-  took up to about twice as long at another time on this machine. Nothing here was
-  measured on Windows, where writing is slower.
+  took up to about twice as long at another time on this machine. Windows has its own
+  table below.
 * **After a start** the file has to come from the disk: what the filters offer took 6 to 7
   seconds the first time at a million records, and 0.01 after that.
 * **Verification, export and the import of an archive** take minutes, not seconds, for a case
@@ -89,15 +89,63 @@ changelog and are given only where nothing of the request was changed.
   regular expression about 45 million; a case with more text than eight seconds hold is
   answered in several requests, and each says how far it got.
 
-**On Windows only a case of 50,000 records has been measured**, by the checks, on a hosted
-Windows Server machine (4 cores, Python 3.12, SQLite 3.49, a disk that flushes in 3 ms): the
-import of six files took 26 s (1,900 records a second; the small files far fewer, because
-each import has a fixed cost of about 4 s there), verification 1.1 s, an export of 86 MiB
-2.3 s, a first page of the record list 10 to 75 ms with a count, a search in the text for a
-word in most records 80 to 150 ms, the first page of the triage queue 70 ms. The job that
-makes the vectors took 114 s for 20,000 passages, of which 92% was waiting for the scripted
-endpoint of the measurement and reading its answers - that says nothing about a model. No
-figure of a larger case exists for Windows: the table above is not a forecast for it.
+### The same on Windows
+
+The same script, once, with 1,000,000 records on a hosted Windows Server 2025 machine
+(`.github/workflows/measure-at-size.yml`): 4 logical processors, 16 GiB of memory, Python
+3.12, SQLite 3.49, the case on the system's volume, where 4 KiB were flushed in 3 ms. The
+run took 196 minutes and every request was answered. Median seconds, the Linux figure of
+the table above beside it:
+
+| | Windows | Linux |
+|---|---|---|
+| import, all datasets | 1,091 | 334 |
+| a page of the record list, first or far in, any order | 0.01 to 0.08 | 0.01 to 0.09 |
+| the same with a date range or a field of the original, with count | 0.55 to 2.0 | 0.5 to 2.1 |
+| "exclude duplicates": list with count | 0.57 to 1.3 | 0.5 to 1.1 |
+| full text: a rare word / a word in most records | 0.08 / 1.3 | 0.09 / 1.3 |
+| exact text, the whole case read | 1.2 to 2.5 | 1.9 to 2.7 |
+| a regular expression, the whole case read | 1.5 to 2.8 | 4.0 to 6.4 |
+| open a record, dashboard, index status, jobs | 0.01 to 0.02 | 0.01 to 0.02 |
+| timeline: page / summary | 0.01 / 2.4 | 0.02 / 3.8 |
+| identifiers: job / list | 876 / 3.0 | 131 / 2.5 |
+| conversations: job (65 % of the records) / list | 2,731 / 1.5 | 87 / 1.6 |
+| triage queue: first after a start / after that | 1.1 / 0.08 to 0.6 | 2.0 / 0.1 to 0.7 |
+| comparison across evidence | 2.1 to 3.0 | 2.0 to 5.2 |
+| semantic search: no filter / with filters | 1.7 / 2.9 to 4.5 | 0.9 / 2.7 to 4.8 |
+| embedding (the workbench's side only, no real model) | 6,162 | 971 |
+| **verification** | 20 | 37 |
+| **export** / **import of the archive** | 53 / 93 | 74 / 148 |
+
+* **What is read is as fast there as on Linux; what is written is not.** Every list,
+  search, summary, verification and export took about what it took on Linux (the two
+  machines are not the same, so a difference of a half says nothing). The jobs that write
+  took 3 to 30 times as long.
+* **An import got slower as the case grew**: 2,180 records a second for the first file
+  (420,000 records) and 380 for the last (40,000 records into a case of 960,000). On Linux
+  the six files were imported at about the same speed. The fixed cost of an import that
+  the smaller run showed (about 4 s) does not explain it.
+* **Building conversations took 32 minutes for a chat of 420,000 messages and 14 for one
+  of 230,000** (219 and 283 messages a second; with 50,000 records on the same kind of
+  machine it was 9,500 a second), **and looking for identifiers 15 minutes** (1,140
+  records a second; 9,400 with 50,000). Both jobs write each batch to places spread
+  over the whole database, and were measured before they let the write-ahead log grow
+  as an import does (changelog, "Performance at the size of a case"). The job that counts
+  letters by writing system writes in the order of the records and took 59 s there.
+* **The embedding job** took 103 minutes for 1,015,733 passages (165 a second), of which
+  87% was waiting for the scripted endpoint of the measurement and reading its answers:
+  that says nothing about a model, and little about the workbench.
+* **After a start**, with the file no longer in the system's memory, what the filters offer
+  took 45 s the first time (Linux: 6 to 7 s) and under 0.01 s after that; the first list
+  took 1.7 s, the first full-text search 0.8 s.
+* The timeline's summary with "exclude duplicates" took 8.0 s (Linux: 6.8 s), the slowest
+  answer of a page in the run.
+* Most memory held: 389 MiB until the vectors were searched, 3.2 GiB with them. The case
+  took 4.7 GiB on the disk, of which 3.0 GiB were vectors.
+* **Not known**: how much of this is that machine's disk. Its volume is a virtual one; a
+  workstation's own disk was never measured. `scripts\measure_case.py --where` says for
+  each of these jobs how much of its time went into committing, which is the part that
+  waits for the disk.
 
 ## What was run against a real server
 
@@ -1550,12 +1598,16 @@ unless configured.
   ends at its next step, an answer at its next piece. A request that is with a model at
   that moment is finished and recorded, so entries under the account's name can follow the
   disabling by as long as one request takes.
-* While an import runs, the case database's write-ahead log (`case.db-wal`, beside the
+* While an import runs, or the job that looks for identifiers or the one that builds
+  conversations, the case database's write-ahead log (`case.db-wal`, beside the
   database) grows to `import_wal_mb` (default 256 MiB) and a little beyond before it is
   moved into the database; that much disk space is needed beside the case. Each move
-  pauses the import for as long as the disk takes (seconds on the machines measured).
-  Something you save in the same case during an import (a note, a decision) can set off
-  such a move and then takes that long once. A verification or an audit export started
+  pauses the job for as long as the disk takes (seconds on the machines measured).
+  Something you save in the same case during such a job (a note, a decision) can set off
+  such a move and then takes that long once. What such a job has written is safe from a
+  failure of the workbench at once, and from a failure of the power or of Windows only
+  when the log was last moved or something else was saved in the case: the job then
+  goes on from an earlier place. A verification or an audit export started
   during an import holds the log as it was until it has finished, so the log grows past
   the limit for that time. If the workbench is stopped hard during an import, the next
   start reads the log back, and the import goes on from its last batch as before.

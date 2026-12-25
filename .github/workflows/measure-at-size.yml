@@ -1,8 +1,10 @@
 # The measurement of a case of a million records on a hosted Windows machine
 # (docs/PHASE4_PLAN.md, package 2): scripts/measure_case.py, generated fictional records and
 # the scripted model only. It takes hours, so it is no part of the checks of every push: it
-# runs when asked for, and when this file or the script it runs is changed. No time fails it;
-# a request that fails does. The figures are in the job's output and in the file it keeps.
+# runs when asked for, and when this file is changed. No time fails it; a request that fails
+# does. The figures are in the job's output and in the file it keeps. Asked for by hand it
+# can be given a smaller case, a part of the embedding, another value of import_wal_mb and a
+# folder on another volume of the machine, to see what each of them changes there.
 name: measure at size
 
 on:
@@ -11,6 +13,15 @@ on:
       records:
         description: about how many records
         default: "1000000"
+      embed:
+        description: stop the embedding job after about this many passages (empty - all of them)
+        default: ""
+      wal_mb:
+        description: import_wal_mb for the measurement (empty - the default of the setting)
+        default: ""
+      folder:
+        description: a folder on the volume to measure (empty - the temporary folder of the system)
+        default: ""
   push:
     paths:
       - .github/workflows/measure-at-size.yml
@@ -18,8 +29,9 @@ on:
 permissions:
   contents: read
 
+# One run for a change of this file at a time; runs asked for by hand side by side.
 concurrency:
-  group: measure-at-size
+  group: measure-at-size-${{ github.event_name == 'push' && 'push' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -45,9 +57,18 @@ jobs:
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n="Free GiB";e={[math]::Round($_.Free / 1GB, 1)}}
           python -c "import sqlite3, sys; print(sys.version); print('SQLite', sqlite3.sqlite_version)"
       - name: Measure
+        shell: pwsh
         env:
           RECORDS: ${{ inputs.records || '1000000' }}
-        run: python ../scripts/measure_case.py --records $env:RECORDS --repeats 3 --json "${{ runner.temp }}\figures.json"
+          EMBED: ${{ inputs.embed }}
+          WAL_MB: ${{ inputs.wal_mb }}
+          FOLDER: ${{ inputs.folder }}
+        run: |
+          $more = @()
+          if ($env:EMBED) { $more += "--embed", $env:EMBED }
+          if ($env:WAL_MB) { $more += "--wal-mb", $env:WAL_MB }
+          if ($env:FOLDER) { $more += "--data-dir", $env:FOLDER }
+          python ../scripts/measure_case.py --records $env:RECORDS --repeats 3 --where --json "${{ runner.temp }}\figures.json" @more
       - name: Keep the figures
         if: always()
         uses: actions/upload-artifact@v4
