@@ -125,6 +125,7 @@ def check_files(root: Path) -> tuple[int, list[str]]:
             name = path.relative_to(root).as_posix()
             if path.is_file() and name not in names:
                 added.append(name)
+    added.sort()        # sorted paths are in another order on Windows than sorted names
     problems = []
     for word, group in (("missing", missing), ("not as listed", changed), ("not in the list", added)):
         if group:

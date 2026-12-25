@@ -538,7 +538,10 @@ is not finished because it works on Linux.
   records of an import) is where the time goes - measure with `--where` before guessing;
   and a connection that was opened and then failed at its first statement (a file that
   is no database) has to be closed by whoever opened it, or the file cannot be deleted
-  there (`forai.db.connect` does; open a database through it); and the hosted machine's
+  there (`forai.db.connect` does; open a database through it); and sorted `Path`s are in
+  another order there than sorted names, because a Windows path is compared without
+  regard to upper and lower case (`ForAI.exe` stood behind `docs` in the list of the
+  program's folder): what must be the same on both is sorted as text; and the hosted machine's
   system volume, where the temporary folder is, flushes ten or more times slower than
   its other volume: a job that writes batch after batch to places all over an index
   took 7 to 22 times as long there with SQLite's small log (open the case with

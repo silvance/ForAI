@@ -39,6 +39,12 @@ Two things an examiner asked for. Neither was started by a person on a workstati
   First run on Windows: 928 files, 65 MiB (29 MiB as an archive), built with Python
   3.12.10 and PyInstaller 6.22.3; every step passed, the validation run with 676
   comparisons that all agreed.
+* **Found by the backend suite on Windows:** the list `files.sha256` and the archive were
+  written in the order of sorted paths, and a Windows path is compared without regard to
+  upper and lower case: `ForAI.exe` stood behind `docs` there and before `_internal` on
+  Linux. The program compared the files correctly either way, but the same folder gave
+  another list and another archive on the two. Both are now in the order of the names as
+  text, with a test of each.
 
 #### Added: the structured export of LITMUS as a format
 

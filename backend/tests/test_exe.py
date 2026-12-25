@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import re
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -101,10 +102,30 @@ def _folder(tmp_path: Path) -> Path:
     return root
 
 
+def test_the_archive_of_a_folder_says_nothing_of_the_machine(tmp_path: Path) -> None:
+    root = _folder(tmp_path)
+    build.archive(root, tmp_path / "a.zip")
+    with zipfile.ZipFile(tmp_path / "a.zip") as held:
+        members = held.infolist()
+        assert held.read("ForAI/ForAI.exe") == b"MZ"
+    # Names as text, in their order (the same on Windows, where sorted paths are in another), one date.
+    assert [member.filename for member in members] == [
+        "ForAI/ForAI.exe", "ForAI/_internal/forai/a.sql", "ForAI/_internal/python.dll", "ForAI/docs/GUIDE.md",
+        "ForAI/files.sha256"]
+    assert {member.date_time for member in members} == {(1980, 1, 1, 0, 0, 0)}
+    first = (tmp_path / "a.zip").read_bytes()
+    build.archive(root, tmp_path / "b.zip")
+    assert (tmp_path / "b.zip").read_bytes() == first
+
+
 def test_a_folder_as_its_list_says(tmp_path: Path) -> None:
     root = _folder(tmp_path)
     lines = (root / "files.sha256").read_text(encoding="utf-8").splitlines()
     assert lines == sorted(lines, key=lambda line: line[66:])
+    # In the order of the names as text, on every machine: sorted paths gave another order
+    # on Windows (first run there), where "ForAI.exe" stands behind "docs".
+    assert [line[66:] for line in lines] == ["ForAI.exe", "_internal/forai/a.sql", "_internal/python.dll",
+                                             "docs/GUIDE.md"]
     assert f"{hashlib.sha256(b'MZ').hexdigest()}  ForAI.exe" in lines
     code, said = entry.check_files(root)
     assert code == 0 and "All 4 files" in said[0]

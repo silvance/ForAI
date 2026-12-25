@@ -170,9 +170,15 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def files_of(folder: Path) -> list[tuple[str, Path]]:
+    """The files of a folder under their names, in the order of the names as text. Sorted
+    paths are in another order on Windows, where a path is compared without regard to
+    upper and lower case: the same folder gave another list and another archive there."""
+    return sorted((path.relative_to(folder).as_posix(), path) for path in folder.rglob("*") if path.is_file())
+
+
 def write_list(folder: Path) -> int:
-    lines = [f"{sha256(path)}  {path.relative_to(folder).as_posix()}"
-             for path in sorted(folder.rglob("*")) if path.is_file() and path.name != LIST]
+    lines = [f"{sha256(path)}  {name}" for name, path in files_of(folder) if path.name != LIST]
     (folder / LIST).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return len(lines)
 
@@ -181,11 +187,8 @@ def archive(folder: Path, target: Path) -> None:
     """The folder as one file. Members in the order of their names, with one fixed date:
     the archive says nothing about when or where it was made."""
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as out:
-        for path in sorted(folder.rglob("*")):
-            if not path.is_file():
-                continue
-            info = zipfile.ZipInfo(f"{folder.name}/{path.relative_to(folder).as_posix()}",
-                                   date_time=(1980, 1, 1, 0, 0, 0))
+        for name, path in files_of(folder):
+            info = zipfile.ZipInfo(f"{folder.name}/{name}", date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             executable = bool(path.stat().st_mode & stat.S_IXUSR)
             info.external_attr = (0o755 if executable else 0o644) << 16
