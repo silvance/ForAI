@@ -92,6 +92,16 @@ def _json(record: RawRecord, m: Any) -> dict[str, tuple[int, int]]:
     }
 
 
+def _litmus(record: RawRecord, m: Any) -> dict[str, tuple[int, int]]:
+    if record.fields.get("type") == "not read":  # kept as text: the JSON importer's limit for that
+        return {"characters of what is kept as text": (len(record.fields.get("_raw_json", "")), 100_000)}
+    return {
+        "characters of the fields": (sum(map(len, record.fields.values())), m.MAX_FIELDS),
+        "characters of a field": (max(map(len, record.fields.values())), m.MAX_TEXT),
+        "names that are not the importer's own": (len(set(record.fields) - set(m.FIELDS)), 0),
+    }
+
+
 def _text(record: RawRecord, m: Any) -> dict[str, tuple[int, int]]:
     return {"characters": (len(record.fields["text"]), m._RECORD_LIMIT)}
 
@@ -280,6 +290,21 @@ LIMITS: dict[str, tuple[str, Callable[[RawRecord, Any], dict[str, tuple[int, int
             "_image.MAX_BLOCKS": 20,
             "_image._MAX_WARNINGS": 2,
             "_MAX_LISTED": 1,
+        },
+    ),
+    "litmus_export": (
+        "litmus_export",
+        _litmus,
+        {
+            "MAX_TEXT": 40,
+            "MAX_FIELDS": 600,
+            "MAX_ITEMS": 3,
+            "MAX_ATTACHMENTS": 1,
+            "MAX_REPEATED": 10,
+            "MAX_KNOWN": 3,
+            "MAX_WAITING": 3000,
+            "MAX_ABOUT_ITSELF": 300,
+            "MAX_NOTES": 2,
         },
     ),
 }
@@ -697,6 +722,7 @@ def examine(item: Input, folder: Path, *, memory: bool = False) -> dict[str, flo
                 "text_lines",
                 "xml_generic",
                 "html_text",
+                "litmus_export",
             )
             if not first.error and first.ticks < (len(made.data) // 2**20 if streamed else 0) + (
                 # (One picture is one step.)

@@ -149,7 +149,7 @@ class Dataset:
         self.not_compared: dict[str, str] = {}
         # Whether the names in a stored record stand in the order of the file.
         self.ordered = importer in ("csv_generic", "json_generic", "text_lines", "sqlite_table", "xlsx_sheet",
-                                    "xml_generic", "email_message")
+                                    "xml_generic", "email_message", "litmus_export")
 
     def add(self, locator: str, values: dict[str, str], original: Any, *, times: dict[str, Any] | None = None,
             warnings: tuple[str, ...] = (), ids: tuple[Any, ...] = (), terms: tuple[str, ...] = (),
@@ -1030,6 +1030,181 @@ def write_pictures() -> None:
         {"png_modified": placed("2025-01-20T12:03:00Z", at("2025-01-20 12:03"), "explicit_offset")})
 
 
+# ---- a structured export of LITMUS -----------------------------------------------------------------
+
+
+def litmus_id(kind: str, *parts: Any) -> str:
+    """An identifier as the format's own description gives it ("litmus-id/1"): 32 hexadecimal
+    digits of the SHA-256 of the scheme, the kind and the parts, with U+001F between them."""
+    return sha256("\x1f".join(["litmus-id/1", kind, *map(str, parts)]).encode())[:32]
+
+
+def write_litmus() -> None:
+    """A file in the format of LITMUS's structured export, schema 1.0.0. **Written here, not
+    by LITMUS**: it shows what the importer does with such a file, and nothing about what
+    LITMUS writes."""
+    out = dataset("litmus", "Report.en.json", "litmus_export", "translated report", {},
+                  timestamp_field="timestamp_utc", actor_field="sender", recipients_field="recipients",
+                  title_field="conversation")
+    report = sha256(b"A fictional report, named in samples/validation/generate.py and never written.\n")
+    copy = sha256(b"A fictional copy with its English beside it, never written either.\n")
+    picture = sha256(b"A fictional picture, never written.\n")
+    source_id = litmus_id("source", report, 1)
+    talk_id = litmus_id("conversation", report, 1, 1)
+    model = "Fictional translator 1"
+    source = {"source_id": source_id, "file_name": "Report.html", "relative_path": "Report.html",
+              "sha256": report, "occurrence": 1, "size_bytes": 4096, "format": "html",
+              "message_boundaries": "source-info-block", "date_order": "dmy"}
+    begun = "03/03/2025 09:15:07(UTC+0)"
+    talk = {"conversation_id": talk_id, "original_conversation_id": "chat-0007", "source_id": source_id,
+            "sequence": 1, "number_in_html": 1, "title": "Quay 7", "participants": [ADA, BO],
+            "source_application": "Fictional Messenger", "start_time_original": begun,
+            "fields": [["Chat ID", "chat-0007"], ["Participants", f"{ADA}, {BO}"]],
+            "html_anchor": "litmus-c1", "message_count": 3}
+
+    def passage(anchor: str, original: str, english: str | None, language: str | None) -> dict[str, Any]:
+        return {"passage_anchor": anchor, "original_text": original, "translated_text": english,
+                "detected_language": language,
+                "translation_status": "machine_translated" if english else "not_needed",
+                "machine_translation": bool(english), "translation_model": model if english else None}
+
+    def entry(kind: str, place: int, **given: Any) -> dict[str, Any]:
+        own = litmus_id(kind, report, 1, place)
+        message = kind == "message"
+        made = {
+            "record_type": kind, "record_id": own, "message_id": own if message else None,
+            "original_message_id": None, "conversation_id": talk_id if message else None,
+            "source_id": source_id,
+            "source_locator": {"source_file": "Report.html", "record_type": kind, "sequence": place,
+                               "forensic_locator": None},
+            "sequence": place, "found_by": "source-info-block" if message else None, "sender": None,
+            "recipients": [], "direction": None, "timestamp_original": None, "timestamp_utc": None,
+            "timezone": None, "original_text": None, "translated_text": None, "detected_language": None,
+            "translation_status": "not_needed", "machine_translation": False, "translation_model": None,
+            "html_anchor": f"litmus-msg-{own}" if message else None, "passages": [], "attachments": [],
+            "warnings": []}
+        locator = given.pop("forensic_locator", None)
+        made.update(given)
+        made["source_locator"]["forensic_locator"] = locator
+        return made
+
+    key, gate = "钥匙在花盆下面", "三号门 21:30"
+    manifest = {"kind": "file", "source_reference": "files/Document/manifest.pdf",
+                "file_name": "manifest.pdf", "path_from_html": "files/Document/manifest.pdf",
+                "size_bytes": None, "sha256": None, "picture_anchor": None, "ocr": None}
+    photo = {"kind": "picture", "source_reference": "files/Image/IMG_0042.jpg", "file_name": "IMG_0042.jpg",
+             "path_from_html": "files/Image/IMG_0042.jpg", "size_bytes": 48213, "sha256": picture,
+             "picture_anchor": "litmus-pic1",
+             "ocr": {"status": "read", "problem": None, "text": gate,
+                     "passages": [passage("litmus-p3", gate, "Gate three 21:30", "zh")]}}
+    no_zone = "the time is written without a zone: it has no UTC time"
+    entries = [
+        entry("passage", 1, original_text="Extraction summary", html_anchor="litmus-p1"),
+        entry("message", 1, original_message_id="48213", forensic_locator=["Message ID: 48213"], sender=ADA,
+              recipients=[BO], timestamp_original=begun, timestamp_utc="2025-03-03T09:15:07Z",
+              timezone="UTC+0", original_text=key, translated_text="The key is under the flowerpot",
+              detected_language="zh", translation_status="machine_translated", machine_translation=True,
+              translation_model=model,
+              passages=[passage("litmus-p2", key, "The key is under the flowerpot", "zh")]),
+        # Where nothing was translated, the place of the English holds the original once more.
+        entry("message", 2, sender=BO, recipients=[ADA], timestamp_original="03/03/2025 09:16:40(UTC+0)",
+              timestamp_utc="2025-03-03T09:16:40Z", timezone="UTC+0", original_text="Понял, буду в девять",
+              translated_text="Понял, буду в девять", detected_language="ru",
+              translation_status="not_translated", attachments=[manifest]),
+        entry("message", 3, sender=ADA, recipients=[BO], timestamp_original="03/03/2025 09:20:00",
+              attachments=[photo], warnings=[no_zone]),
+    ]
+    about = {
+        "schema_version": "1.0.0", "exporter": "LITMUS",
+        "exporter_version": "none: written by samples/validation/generate.py",
+        "exported_at_utc": "2025-03-04T08:00:00Z", "id_scheme": "litmus-id/1", "html_file": "Report.en.html",
+        "html_sha256": copy,
+        "notice": "Fictional data. The English was made by a machine and has to be checked by a person.",
+        "settings": {"source_info_left_out": False, "pictures_read_with_ocr": True,
+                     "ocr_languages": "chi_sim+eng", "message_links_shown": False, "translate_from": "auto"},
+        "software": [{"name": "samples/validation/generate.py", "version": "1"}]}
+    FILES[out.file] = (
+        "{\n" + "".join(f" {exact(name)}: {exact(value)},\n" for name, value in about.items())
+        + f' "sources": [\n  {exact(source)}\n ],\n "conversations": [\n  {exact(talk)}\n ],\n'
+        + ' "messages": [\n  ' + ",\n  ".join(exact(one) for one in entries)
+        + '\n ],\n "warnings": []\n}\n'
+    ).encode()
+
+    hexes = lambda *values: tuple(("hex_digest", value) for value in values)        # noqa: E731
+    out.add("source:1", {
+        "type": "source", "source_file": "Report.html", "relative_path": "Report.html",
+        "source_sha256": report, "occurrence": "1", "size_bytes": "4096", "format": "html",
+        "message_boundaries": "source-info-block", "day_month_order": "dmy", "source_id": source_id},
+        source, ids=hexes(report, source_id))
+    in_talk = {"conversation": "Quay 7", "participants": f"{ADA}; {BO}"}
+
+    def add(number: int, values: dict[str, str]) -> None:
+        one = entries[number - 1]
+        kind, place = one["record_type"], one["sequence"]
+        times = {}
+        if one["timestamp_utc"]:
+            utc = one["timestamp_utc"]
+            times["timestamp_utc"] = placed(utc, at(utc[:-1].replace("T", " ")), "explicit_offset")
+        whole = {"type": kind, **(in_talk if kind == "message" else {}), **values,
+                 "translation_status": one["translation_status"], "source_file": "Report.html",
+                 "source_sha256": report, "record_id": one["record_id"],
+                 **({"conversation_id": talk_id} if kind == "message" else {}), "source_id": source_id,
+                 "sequence": str(place), **({"found_by": "source-info-block"} if kind == "message" else {}),
+                 **({"html_anchor": one["html_anchor"]} if one["html_anchor"] else {})}
+        out.add(f"record:{number}", whole, one, times=times,
+                ids=hexes(report, one["record_id"], source_id, *((talk_id,) if kind == "message" else ())))
+        for count, attachment in enumerate(one["attachments"], 1):
+            read = attachment["ocr"]
+            shown = {
+                "type": "attachment", "conversation": "Quay 7", "sender": one["sender"],
+                **({"timestamp_utc": one["timestamp_utc"]} if one["timestamp_utc"] else {}),
+                "timestamp_original": one["timestamp_original"],
+                **({"zone": one["timezone"]} if one["timezone"] else {}),
+                "attachment_kind": attachment["kind"], "file_name": attachment["file_name"],
+                **({"ocr_status": read["status"], "text_read_from_picture": read["text"],
+                    "machine_translated_passages": "\n".join(p["translated_text"] for p in read["passages"])}
+                   if read else {}),
+                "source_reference": attachment["source_reference"],
+                "path_from_html": attachment["path_from_html"],
+                **({"size_bytes": str(attachment["size_bytes"])} if attachment["size_bytes"] else {}),
+                **({"attachment_sha256": attachment["sha256"]} if attachment["sha256"] else {}),
+                **({"picture_anchor": attachment["picture_anchor"]} if attachment["picture_anchor"] else {}),
+                "in_record": one["record_id"], "conversation_id": talk_id, "source_file": "Report.html"}
+            out.add(f"record:{number}/attachment:{count}", shown,
+                    {"in_record": one["record_id"], "attachment_number": count, "attachment": attachment},
+                    times=times, ids=hexes(one["record_id"], talk_id, *filter(None, [attachment["sha256"]])))
+
+    add(1, {"text": "Extraction summary"})
+    out.add("conversation:1", {
+        "type": "conversation", "conversation": "Quay 7", "participants": f"{ADA}; {BO}",
+        "start_time_original": begun, "source_application": "Fictional Messenger",
+        "box": f"Chat ID: chat-0007\nParticipants: {ADA}, {BO}", "message_count": "3",
+        "source_file": "Report.html", "source_sha256": report, "conversation_id": talk_id,
+        "original_conversation_id": "chat-0007", "source_id": source_id, "sequence": "1",
+        "number_in_html": "1", "html_anchor": "litmus-c1"}, talk, ids=hexes(report, talk_id, source_id))
+    add(2, {"sender": ADA, "recipients": BO, "timestamp_utc": "2025-03-03T09:15:07Z",
+            "timestamp_original": begun, "zone": "UTC+0", "text": key,
+            "machine_translated_text": "The key is under the flowerpot", "translation_model": model,
+            "detected_language": "zh", "forensic_locator": "Message ID: 48213",
+            "original_message_id": "48213"})
+    # The English that is the original once more is no translation: it is not given as one.
+    add(3, {"sender": BO, "recipients": ADA, "timestamp_utc": "2025-03-03T09:16:40Z",
+            "timestamp_original": "03/03/2025 09:16:40(UTC+0)", "zone": "UTC+0",
+            "text": "Понял, буду в девять", "detected_language": "ru", "attachment_names": "manifest.pdf"})
+    add(4, {"sender": ADA, "recipients": BO, "timestamp_original": "03/03/2025 09:20:00",
+            "attachment_names": "IMG_0042.jpg", "export_warnings": no_zone})
+    settings = about["settings"]
+    out.add("export", {
+        "type": "export", **{name: about[name] for name in (
+            "schema_version", "exporter", "exporter_version", "exported_at_utc", "id_scheme", "html_file",
+            "html_sha256", "notice")},
+        "settings": "\n".join(f"{name}: {value if isinstance(value, str) else json.dumps(value)}"
+                              for name, value in settings.items()),
+        "software": "samples/validation/generate.py 1"},
+        {**about, "warnings": []}, warnings=("read from the export: sources 1, conversations 1, messages "
+                                             "and passages 4",), ids=hexes(copy))
+
+
 # ---- the answers over all records ---------------------------------------------------------------
 
 
@@ -1225,7 +1400,8 @@ def build() -> dict[str, bytes]:
     DATASETS.clear()
     CODES.clear()
     for write in (write_messages, write_sms, write_times, write_json, write_text, write_database,
-                  write_workbook, write_statement, write_pdf, write_markup, write_mail, write_pictures):
+                  write_workbook, write_statement, write_pdf, write_markup, write_mail, write_pictures,
+                  write_litmus):
         write()
     everything = [record for out in DATASETS for record in out.records]
     first: dict[str, Record] = {}

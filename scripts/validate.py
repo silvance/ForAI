@@ -80,7 +80,8 @@ PACKAGES = ("fastapi", "httpx", "numpy", "pydantic", "pypdf", "regex", "starlett
 
 NOT_SHOWN = (
     "It does not show that the export of any forensic tool is read correctly. No such file is among the "
-    "known-answer data; only files given with --local are the laboratory's own.",
+    "known-answer data; only files given with --local are the laboratory's own. The file in the format of "
+    "LITMUS's structured export was written by the program that wrote the other files, not by LITMUS.",
     "It says nothing of what a model writes. No answer of a model has one right answer; where a model server "
     "was used, its text stands in this record as not assessed, and only the handling around it was compared.",
     "It does not show that no program on this machine contacts another. What was watched is named with the "

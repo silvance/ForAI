@@ -784,7 +784,8 @@ unless configured.
 * **PDF.** Text comes out in the order the file stores it; multi-column pages, tables
   and text placed out of order can read wrongly, and words can be joined or split where
   the file positions letters one by one. **No OCR**: a scanned document gives pages
-  without text (each with a warning), and text inside pictures is never read. Text that
+  without text (each with a warning), and text inside pictures is never read (LITMUS
+  does that; what its structured export holds can be imported, see below). Text that
   is on the page but invisible (white on white, behind a picture, outside the page) is
   read like any other, without a mark. Characters of fonts that give no Unicode mapping
   come out wrong or as symbol characters; the record warns when it can tell. AES-
@@ -844,6 +845,43 @@ unless configured.
   is read as a TIFF file - size of its first directory, which may be a small copy - and
   the record says that it looks like one. A PowerPoint or Android package is offered
   as "a ZIP archive of pictures", which it also is.
+* **LITMUS structured export** (`Report.en.json`, schema 1.0.0). **What it was tried
+  with:** one export that LITMUS's own code (1.0.0) wrote from a made-up report, with the
+  stand-ins of LITMUS's tests in the place of its translator and of what it reads from
+  pictures; the example in LITMUS's documentation; and files written to the schema by
+  this project's generators. **Never** an export of a real report, one made with a real
+  translator or a real text recognition, or one written by another version of LITMUS.
+  Only schema 1.0.0 is read: any other is refused, with a pointer to the JSON importer,
+  which reads any JSON file. **Only that one file is opened.** The copy of the report it
+  goes with and the pictures it names are not: their SHA-256 values are recorded as the
+  export gives them and compared with nothing, a picture is a record with its name and
+  the text LITMUS read, not something the workbench can show or give to a vision model,
+  and nothing says that the export and the copy beside it belong together. The
+  identifiers of sources, conversations and records are computed again from the
+  SHA-256 and the places the export gives; one that differs is imported with a warning.
+  **A translation or a text read from a picture is what LITMUS's export holds** - made
+  by a machine there, marked as a machine's here (`machine_translated_text`,
+  `machine_translated_passages`, `text_read_from_picture`), and checked by nothing in
+  the workbench: not against the original, not for completeness. It is a field of the
+  record and no version of a translation, so the translation queue lists such a record
+  as one without a translation, and a batch may ask a model for a second one. The count
+  of letters by writing system is taken over the whole record: the English beside a
+  Chinese original adds Latin letters to it. An attachment's record repeats who sent
+  the message it is in and when, so that it is found with them: on the timeline and in
+  counts by period a message with two pictures is three records at that time. A source
+  and a conversation are records of their own, placed before the first record that
+  refers to them, so the records are not in the order of the file's lists; the locator
+  says the place in its list. Loose pictures and scanned PDFs that LITMUS translates by
+  another way have no structured export and cannot be imported like this. **What is
+  given of an export is limited**, and a record says when it met a limit: 1,000,000
+  characters of one field, 4,000,000 of all fields of a record, 1,000 entries of a list
+  in one field, 5,000 attachments of one record as records of their own, 300 characters
+  of a conversation's name or a sender repeated into the records that refer to them;
+  an element longer than 32 MiB is kept as text and not taken apart; beyond 50,000
+  sources and conversations the later ones' names are not repeated in their records.
+  The stored record holds what the export holds, whatever the fields are cut to. The
+  importer alone read an export of 100,000 messages (155 MiB) at roughly 4,000 records
+  a second on the development machine, holding 12 MiB; not measured on Windows.
 * **The PDF reader runs as a separate process** which the import ends if it gives
   nothing for 180 seconds - for the document's description, or for one page. A very
   slow machine or an enormous single page can reach that limit on a harmless file.
@@ -1335,6 +1373,11 @@ unless configured.
   code words, transliterated text, dialect and mixed-language messages - what chat
   exports are made of - are where machine translation is weakest. Anything that matters
   needs a person who reads the language.
+* **A translation that came with an import is not one of these.** The importer of
+  LITMUS's structured export gives the English that LITMUS made as fields of the record
+  (see "Ingestion"). It has no version, no run and no check here, it is not in the
+  side-by-side file, and the examiner cannot correct it in place: a correction is a
+  translation the examiner enters for the field `text`, which then stands beside it.
 * **"Language detection" is a count of letters by writing system.** It finds records
   that hold Cyrillic, Arabic, Han or other letters. It does not find text in another
   language written in the examiner's own script (Spanish, Turkish or transliterated
@@ -1699,6 +1742,33 @@ unless configured.
   of the installed packages, not their files; of `pip` and `setuptools` not even those, and it says so.
 * An update from one version to another was not tried as a whole. The check on Windows installs the same version
   a second time beside the first and opens the case.
+
+## The folder with ForAI.exe
+
+`docs/WINDOWS_EXE.md` describes it, and `docs/DECISIONS.md` D-38 why it is a folder.
+
+* **Started by a program, never by a person.** On every push a hosted Windows Server
+  machine builds the folder and `.github/scripts/exe-check.py` uses it: the version, the
+  comparison of its files with their list, a start with the page served from the program's
+  own files, the refusal of a second copy and of a wrong configuration value, the first
+  account, a new password, the validation run by the program itself, and what Windows
+  shows as its description, version and icon. **Not tried:** a double click, the window,
+  the browser it opens; Windows 10 or 11; any workstation; an archive carried to another
+  machine.
+* **Not signed.** What SmartScreen or a laboratory's virus scanner does with it is not
+  known. A program packed this way is sometimes held back by scanners for how it is
+  packed, whatever it holds.
+* `ForAI.exe --check-files` finds a copy that is incomplete or damaged. Whoever can change
+  a file of the folder can change the list too: only the SHA-256 of the archive, carried
+  another way, shows that the folder is the one that was built.
+* **Two builds were not compared byte by byte**, and the folder holds the Python, the
+  SQLite and the packages of the machine that built it. The offline bundle is the form
+  for which the same checkout gives the same files.
+* The workbench's own code is in the folder as compiled Python, not as text that can be
+  read there. No installation record is written; the validation record names the program
+  by its SHA-256.
+* There is no Setup program and no entry in the Start menu: the folder is unpacked and
+  `ForAI.exe` is started from it.
 
 ## The validation procedure
 

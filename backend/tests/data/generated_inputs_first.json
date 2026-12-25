@@ -31,12 +31,12 @@
  },
  "html_text": {
   "valid": "d8db1362cb93afb1a644ebb6b8a11686533980a485563a977db75a28028b0099",
-  "damaged": "1fa0bb3537293e3488304658119bb6efded75a700b41f8d9af49b9a4f9fb0b38",
+  "damaged": "5b1e71063255ec4fde6d8262ed7b696d822ef8d0875cb51799ab9551069ba294",
   "hostile": "2d7ae67227ab6c606c8ffd68164080fb2b6a170827dcc5843ef46fbd1fa979a1"
  },
  "email_message": {
   "valid": "8fb897b0d0a540ede234873726459987bcba983574172a82482d5d07cadf3d3b",
-  "damaged": "19212689a6357eea215572bb6dd4b96fdf65636cf668dfb99daa06b45e6335cb",
+  "damaged": "6b1d26647645ec4d2ddf95b9e3169710c49560dfdb2310dcaa8a58be5bb7071b",
   "hostile": "6442c2ffeb8614ca4d3250233486d8ef192e71fc9683ba10cdfbb78d99f5044e"
  },
  "docx_paragraphs": {
@@ -51,7 +51,12 @@
  },
  "image_files": {
   "valid": "0b564855004cc0aa5268ea838286c7114e824ac31e62fb4a14ca3658d418c316",
-  "damaged": "95ffb7de1fc1d0be1d4a1de7bdd243f5435638cdc061e32dd9cc21f143f62e56",
+  "damaged": "a716ed33a02165c6232c9818c86082dc3c4f65a4b703dd8526a615d3bb63e699",
   "hostile": "98797ce945ce226bfeabf09bc287a9fa2deb6363b2564513152bbb10b011897e"
+ },
+ "litmus_export": {
+  "valid": "0bd6af67ad338d5e0d55ed84702a2e0ec47340f8e7f1ec46d139a099a56e98d4",
+  "damaged": "55dfab8f75befbbac553c86c0d43cabfa386c91a75fd58a49f3c96b7f6e3986f",
+  "hostile": "3df853ed8f9fba19896529bc6a6a69b13f36fae360e28b15732dcf7d98825fbc"
  }
 }

@@ -16,7 +16,10 @@ SQLite, gives the expected result for these files - and that a second run gives 
 
 * that the export of any forensic tool is read correctly. No such file is in the data; the
   data was generated. For your tools you add files of your own, with what your tool shows
-  for them (below, "Your own files"). Until you do, nothing is known about them;
+  for them (below, "Your own files"). Until you do, nothing is known about them. One file
+  (`Report.en.json`) is in the format of LITMUS's structured export: the generator wrote
+  it to that format's schema, LITMUS did not, so it shows what the importer does with such
+  a file and nothing about what LITMUS writes;
 * anything about what a model writes. An answer of a model has no right answer. With
   `--model` the handling *around* a model is compared (is the model a local one, are the
   labels of an answer ones the workbench gave out). The text is put into the record under
@@ -54,7 +57,7 @@ temporary folder, and removes that at the end. The workbench you use may stay op
 | --- | --- | --- | --- |
 | 1 | `scripts\check-bundle.bat`. Linux: `python3 -I scripts/verify_bundle.py` | `... files listed, 0 problem(s)` | the program files are not the ones of the bundle: install it again. A run on altered files says nothing about the bundle |
 | 2 | compare the SHA-256 of `SHA256SUMS.txt` that step 1 shows with the page printed when the bundle was built (`docs/OFFLINE_INSTALL.md`, step 3) | the same value. The installation record and the record of this run hold it too | as in step 1 |
-| 3 | `scripts\validate-forai.bat --record D:\Records\2025-06-02` - or double-click it: the record then goes into a new folder under `validation-records`. Linux: `scripts/validate-forai.sh` | `Comparing 22 datasets with known answers, 2 times.` | `The validation could not be run, and nothing follows from it:` and the reason in one sentence. Remove the reason and start again |
+| 3 | `scripts\validate-forai.bat --record D:\Records\2025-06-02` - or double-click it: the record then goes into a new folder under `validation-records`. Linux: `scripts/validate-forai.sh` | `Comparing 23 datasets with known answers, 2 times.` | `The validation could not be run, and nothing follows from it:` and the reason in one sentence. Remove the reason and start again |
 | 4 | wait | `Run 1: ... comparisons agreed and 0 did not.` and the same for run 2 | each that did not agree is named with what was expected and what was found: see "When something differs" |
 | 5 | | `The two runs gave the same.` | as in step 4 |
 | 6 | | `The record is in ...` with the SHA-256 of `validation-record.json`, and `Every one of the ... comparisons made agreed.` | |

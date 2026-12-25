@@ -7,6 +7,13 @@ examiners who use one running workbench from their own machines over a local net
 (switched on in the configuration file, see "Use by several examiners over a local
 network" below).
 
+The workbench comes to a Windows workstation in one of two forms, and this guide holds
+for both: the offline bundle, installed into a Python that is on the machine
+(`OFFLINE_INSTALL.md`), or a folder with `ForAI.exe` that holds its own Python and is
+only unpacked (`WINDOWS_EXE.md`, which says how the two differ). Where this guide says
+`scripts\start-forai.bat`, the folder has `ForAI.exe` with the same options, and its
+`forai.toml` lies beside the program.
+
 ### One examiner, one workstation
 
 One examiner, one workstation. The workbench backend, the browser and Ollama all run on

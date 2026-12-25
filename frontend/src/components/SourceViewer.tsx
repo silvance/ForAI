@@ -181,6 +181,16 @@ export function SourceViewer({
             {data.original_json}
           </pre>
         </details>
+        <details style={{ marginTop: 6 }}>
+          <summary>Text of the record as it is searched</summary>
+          <p className="hint">
+            The fields the importer read from the record above, under the importer&apos;s names, without those left out
+            at the import: this is what a search looks at. Derived from the stored record, which stays the original.
+          </p>
+          <pre className="json" aria-label="Searched text of the record">
+            {data.search_text}
+          </pre>
+        </details>
       </div>
 
       <div className="section">

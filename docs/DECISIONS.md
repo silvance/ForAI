@@ -456,6 +456,64 @@ counts it was for are under a second without it, and those every page asks are k
 between requests (`forai/kept.py`). *When to look again:* with a machine quiet enough to
 tell, or when counts over a period are what examiners wait for.
 
+### D-38 A folder with ForAI.exe, beside the offline bundle
+An examiner asked for "a plain .exe a user can run". `exe/build.py` builds a folder that
+holds `ForAI.exe` and, in `_internal`, Python itself, the locked runtime packages, the
+workbench as compiled modules, the built user interface and the validation files
+(`docs/WINDOWS_EXE.md`). It is built with PyInstaller, a build tool locked in a dependency
+group of its own (`backend/requirements-exe.lock.txt`) and no part of what runs; the build
+refuses a result that holds a module of anything but Python, the locked runtime packages
+and the workbench.
+
+* **A folder, not one file.** A one-file program unpacks itself into the temporary folder at
+  every start: a slower start, files that appear and vanish under a virus scanner, and
+  nothing on the disk whose hash can be compared. The folder comes with `files.sha256`,
+  and `ForAI.exe --check-files` compares it.
+* **No Setup program** (the answer given when asked): the folder is unpacked and run, with
+  no administrator, no registry entry and no service. It carries an icon and a version
+  resource so that Windows shows what it is.
+* **The PDF reader stays a process of its own (D-30).** There is no `python.exe` in the
+  folder, so that process is `ForAI.exe` started once more with the script of
+  `_pdf_child.py` and nothing of the workbench.
+* **Not signed.** No certificate was available; Windows names the publisher as unknown.
+* **The bundle stays** (`docs/OFFLINE_INSTALL.md`): it is the form whose source is readable
+  on the workstation, whose files are the same for the same checkout, and that writes an
+  installation record. For the folder, two builds were not compared byte by byte.
+
+Built and used by a program on a hosted Windows machine on every push
+(`.github/workflows/exe.yml`); never started by a person with a double click.
+
+### D-39 Text from pictures and translations of reports come from LITMUS's export; no OCR engine here
+The laboratory has a second tool, LITMUS, that translates reports, chats and scanned
+documents and reads text out of pictures. Building the same into the workbench would be
+the same work twice, with two results to explain. So the workbench reads what LITMUS
+writes for other programs: its **structured export** (`Report.en.json`, schema 1.0.0),
+with the importer `litmus_export`.
+
+* **File exchange, not a call.** LITMUS has no interface that another program can ask;
+  its export is a file with a published schema. The workbench reads that one file and
+  opens nothing it names (the copy with the English beside the original, the pictures).
+  This answers Q-13. The translation-provider interface (`forai/translation/provider.py`)
+  stays what it is: the way a model server translates a field inside the workbench.
+* **No OCR engine in the workbench** (Q-17 stays "none"). A wrapper around an engine was
+  begun and taken out again. Text that LITMUS read from a picture arrives as a field of
+  the attachment's record, `text_read_from_picture`.
+* **A translation from the export is a field of the record, named as a machine's**
+  (`machine_translated_text`, `machine_translated_passages`), and not a version in
+  `translations`. That table knows two origins, a model run recorded in this case and the
+  examiner; a translation made elsewhere is neither, and recording it as one would have
+  the log vouch for a run that never took place here. As a field it is part of the stored
+  original record, searchable, and under the same hash. It is given only where the export
+  marks it as a machine translation: where LITMUS translated nothing, it repeats the
+  original in that place, and the importer does not pass that on as a translation.
+* **Named after the format, with the tool's name in it**, because the format is that
+  tool's own and has no other name. What was tested is in `docs/KNOWN_LIMITATIONS.md`:
+  exports written by LITMUS's own code with stand-ins for its translator and its OCR, and
+  files written to the schema by this project's generators - not an export of a real
+  report, and not one made with a real translator.
+* What does not reach the workbench this way: a loose picture or a scanned PDF that
+  LITMUS translated by another of its paths, for which it writes no structured export.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |
@@ -468,12 +526,12 @@ tell, or when counts over a period are what examiners wait for.
 | Q-06 | Is encryption at rest required inside the application, or is full-disk encryption (BitLocker) the control? | Full-disk encryption assumed. |
 | Q-07 | Default time zone to propose for timestamps that carry none? | The mapping's time zone defaults to "unknown" and an import can proceed with it without a further prompt: such timestamps get status `unknown_tz`, are ordered as written and are flagged in date-filtered searches. The examiner can set a zone per dataset in the mapping. |
 | Q-08 | Can sanitised sample exports be provided for AXIOM, Cellebrite, ALEAPP, iLEAPP, KAPE, X-Ways and Autopsy? Tool profiles cannot be written or claimed without them. | Generic importers with manual mapping only. |
-| Q-09 | How will the software be installed on the air-gapped workstation: Python installed by IT plus a wheel bundle, or a fully self-contained bundle with an embedded Python? | Wheel bundle built for one Python version (3.12 by default; the application needs 3.11 or newer) + that Python installed on the workstation. Not yet tried on Windows. |
+| Q-09 | How will the software be installed on the air-gapped workstation: Python installed by IT plus a wheel bundle, or a fully self-contained bundle with an embedded Python? | Wheel bundle built for one Python version (3.12 by default; the application needs 3.11 or newer) + that Python installed on the workstation: installed by a program on a hosted Windows machine on every push, by no person. **Also:** a folder with `ForAI.exe` and its own Python inside (D-38). |
 | Q-10 | Retention: is withdrawing datasets (D-07) acceptable, or is hard deletion of an ingestion required by policy? | Withdraw only. |
 | Q-11 | Should model "thinking" text (from reasoning models) be stored in the run record and shown to the examiner? | Stored in the run record; shown collapsed. |
 | Q-12 | Where should the audit head hash be anchored so that wholesale rewriting is detectable (case notes, signed export, WORM share)? | Displayed after verification and written to audit exports and case archive manifests; anchoring is a manual procedure. |
-| Q-13 | What interface does LITMUS expose (HTTP API, command line, file exchange)? | A translation-provider interface will be defined in Phase 2. |
+| Q-13 | What interface does LITMUS expose (HTTP API, command line, file exchange)? | **Answered:** none that another program can call; it writes a structured export (a JSON file with a schema), which the workbench imports. See D-39. |
 | Q-14 | Report layout: is there an agency template the Phase 3 reports must follow? | Generic structure from the requirements. |
 | Q-15 | Under which licence, if any, is the code to be released? Some dependency choices depend on it. | No licence file added. |
 | Q-16 | Is a PDF written by the application itself required, or is printing the HTML report to PDF acceptable (D-28)? | Printing the HTML report. |
-| Q-17 | For text in images and scanned documents: which OCR engine and which language data may be staged offline? | No OCR. |
+| Q-17 | For text in images and scanned documents: which OCR engine and which language data may be staged offline? | **Answered:** none in the workbench. Text read from pictures comes with LITMUS's export (D-39). |

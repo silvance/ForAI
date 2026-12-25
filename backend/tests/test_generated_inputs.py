@@ -30,6 +30,13 @@ from generated_inputs import FAMILIES, FORMATS, make
 from generated_inputs.check import Broken, examine
 from generated_inputs.common import Input, Member, zipped
 from generated_inputs.of_images import chunk
+from generated_inputs.of_litmus import (
+    export_of,
+    plain_conversation,
+    plain_message,
+    plain_picture,
+    plain_source,
+)
 from generated_inputs.of_pdf import document
 from generated_inputs.of_sqlite import Db, record, varint
 from generated_inputs.of_xlsx import parts_of
@@ -200,6 +207,9 @@ def _formatted(code: str, count: int) -> str:
 _DATES = '<row r="1"><c r="A1" t="str"><v>a</v></c></row><row r="2"><c r="A2" s="0"><v>45000</v></c></row>'
 
 # name -> (importer, a file name, the file for a size, that size)
+_SRC = plain_source()
+_IN = plain_conversation(_SRC, 1)["conversation_id"]
+
 GROWING: dict[str, tuple[str, str, Callable[[int], bytes], int]] = {
     "a header that repeats one name": (
         "csv_generic",
@@ -326,6 +336,44 @@ GROWING: dict[str, tuple[str, str, Callable[[int], bytes], int]] = {
         1500,
     ),
     "lines of a text": ("text_lines", "a.txt", lambda n: b"a\n" * n, 5000),
+    "messages of one conversation in an export": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of(
+            [_SRC],
+            [plain_conversation(_SRC, 1, title="T" * 300)],
+            [plain_message(_SRC, i, conversation_id=_IN) for i in range(1, n + 1)],
+        ),
+        1500,
+    ),
+    "conversations of an export that nothing is in": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of([_SRC], [plain_conversation(_SRC, i) for i in range(1, n + 1)], []),
+        1500,
+    ),
+    "sources of one identifier in an export": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of([_SRC] * n, [], [plain_message(_SRC, 1)]),
+        1500,
+    ),
+    "attachments of a message in an export": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of(
+            [_SRC],
+            [],
+            [plain_message(_SRC, 1, sender="S" * 300, attachments=[plain_picture(i) for i in range(n)])],
+        ),
+        1000,
+    ),
+    "values an export gives about itself": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of([_SRC], [], [], **{f"k{i}": "v" for i in range(n)}),
+        3000,
+    ),
 }
 
 
@@ -657,8 +705,9 @@ def test_the_readers_process_is_known_as_each_system_reports_it() -> None:
             assert not _starts_the_reader(as_reported(other), watched)
             assert not _starts_the_reader(as_reported(another_file), watched)
     # (A path is compared as this system writes it.)
-    assert _starts_the_reader([b"python", b"/x/_pdf_child.py", os.fsencode(Path("/tmp/in/a.pdf"))],
-                              Path("/tmp/in/a.pdf"))
+    assert _starts_the_reader(
+        [b"python", b"/x/_pdf_child.py", os.fsencode(Path("/tmp/in/a.pdf"))], Path("/tmp/in/a.pdf")
+    )
 
 
 def test_a_file_the_pdf_readers_process_opens_is_noticed(

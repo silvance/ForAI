@@ -10,6 +10,7 @@ the importer reads what a real program writes.
 | `libreoffice_text.docx` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to docx:"MS Word 2007 XML"` | `libreoffice_text.fodt`, written by hand |
 | `libreoffice_text.pdf` | LibreOffice 24.2.7.2 (Linux), `soffice --headless --convert-to pdf` | `libreoffice_text.fodt` |
 | `pillow/*` (eleven pictures) | Pillow 13.0.0 (Linux), `python3 pillow/make_pictures.py pillow` | `pillow/make_pictures.py`: a drawn rectangle, Exif with a position, text values, comments, animations |
+| `litmus/Report.en.json` | LITMUS 1.0.0 (its code at commit `2b0247c`, run on Linux), **with the stand-ins of LITMUS's own tests in the place of its translator and of what it reads from pictures** | a made-up report written by hand: a chat in Chinese, Russian, Arabic and Georgian with pictures, a time without a zone and a message that addresses a model |
 | `report_format_1.json` | this software, before the content format of reports became 2 | a case of generated records, one of them with a time that has no zone |
 
 `report_format_1.json` is not a file of another program: it is a stored report as the
@@ -26,6 +27,14 @@ ASCII in the Exif description, and that is what the file holds.
 
 Nothing here was written by a camera, a phone, Microsoft Excel or Microsoft Word; see
 `docs/KNOWN_LIMITATIONS.md`.
+
+`litmus/Report.en.json` shows what LITMUS's code writes as a structured export: its
+structure, its identifiers, where it repeats an original in the place of a translation.
+The "English" in it is the stand-in's (`<zh: ...>`), and the text "read from a picture"
+was given to LITMUS's code, not read by an engine: the file says nothing about how well
+LITMUS translates or reads. It was written once. The made-up report and the script that
+had LITMUS write the export are not in this repository: the script calls LITMUS's own
+functions, and LITMUS is not public. No test needs LITMUS.
 
 `report_format_2.json` likewise: a stored report as the code wrote it before the content
 format became 3 (2026-12-24, from generated records).

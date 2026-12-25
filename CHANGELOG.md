@@ -6,6 +6,93 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### After Phase 4: a program to start, and what LITMUS already read
+
+Two things an examiner asked for. Neither was started by a person on a workstation.
+
+#### Added: a folder with ForAI.exe
+
+* `exe/build.py` builds a folder that holds `ForAI.exe` with its own Python, the locked
+  packages, the workbench, the built interface and the validation files inside: nothing
+  is installed and no Python has to be on the machine (`docs/WINDOWS_EXE.md`,
+  `docs/DECISIONS.md` D-38). PyInstaller is a build tool in a dependency group of its own
+  (`backend/requirements-exe.lock.txt`) and no part of what runs; the build refuses a
+  missing or other version of a locked package, and a result that holds a module of
+  anything but Python, the runtime packages and the workbench.
+* The program takes the options of the start scripts, and two of its own:
+  `--check-files` compares the folder with the `files.sha256` that came with it and names
+  what is missing, changed or added; `--validate` is the validation run by this program
+  and of this program, whose record names it by the SHA-256 of `ForAI.exe`. A start that
+  is refused says why in a window that stays. The process that reads a PDF is the program
+  started once more (there is no `python.exe` in the folder), with the reader's script and
+  nothing of the workbench.
+* It carries an icon (`exe/make_icon.py` draws it with the standard library; a test
+  compares the file with what the script draws) and a version resource, so that Windows
+  shows what it is. **A folder, not a Setup program, and not signed.**
+* `.github/workflows/exe.yml` builds it on a hosted Windows Server machine and on Linux on
+  every push and `.github/scripts/exe-check.py` uses it there: the version, the files
+  against their list (also with one missing, one changed, one added), the page and a
+  script served from the program's own files, the data directory beside the program, a
+  second copy refused, a wrong configuration value refused, the first account with a
+  name outside ASCII, a new password, the validation run, what Windows shows of the
+  program, and the files as listed after all of it. The archive is kept with the run.
+  First run on Windows: 928 files, 65 MiB (29 MiB as an archive), built with Python
+  3.12.10 and PyInstaller 6.22.3; every step passed, the validation run with 676
+  comparisons that all agreed.
+
+#### Added: the structured export of LITMUS as a format
+
+The laboratory's other program, LITMUS, already translates reports and reads text out
+of pictures. The workbench was about to get an OCR engine of its own; instead it reads
+what LITMUS writes for other programs (`docs/DECISIONS.md` D-39). **No OCR engine was
+added**, and the wrapper that had been begun was taken out again.
+
+* Importer `litmus_export` for `Report.en.json`, schema 1.0.0: a record for each message
+  and loose passage (the original as `text`, LITMUS's English as
+  `machine_translated_text`), for each attachment (with `text_read_from_picture` and
+  `machine_translated_passages`), each conversation, each source file, and one for what
+  the export says about itself. Every field name is the importer's own. A translation is
+  given only where the export marks it as a machine translation: where LITMUS translated
+  nothing it repeats the original in that place, and that is not passed on as English.
+  The identifiers are computed again from the SHA-256 and the places the export gives,
+  and one that differs is said. A file of another exporter, schema or identifier scheme
+  is refused before the first record. Only the one file is opened.
+* The tokenizer of the JSON importer can be asked which values to give
+  (`_Scanner.scan(..., wanted=...)`); the JSON importer itself reads as before.
+* Tested with an export that LITMUS's own code wrote from a made-up report
+  (`backend/tests/data/litmus/`, with the stand-ins of LITMUS's tests for its translator
+  and for what it reads from pictures), record by record, and through the application:
+  the suggested mapping, the search, the time on the timeline, the instruction-like
+  message flagged. Every limit has a test at its real value.
+* Generated inputs (`tests/generated_inputs/of_litmus.py`): proper exports with a known
+  answer, exports whose values do not agree with each other (a wrong identifier, a wrong
+  count of messages, another schema) with the warnings that must follow, and hostile
+  ones. The long run - 1,200 inputs of each family with each of three seeds, each read
+  in a second process too - ended with nothing broken, after it and the shorter runs
+  before it had found three defects: a count of messages was not compared when the
+  list of messages was empty; an attachment whose conversation was not kept for the join
+  did not say that the name is missing; a record that repeats the beginning of another
+  record's value did not say that it was cut.
+* A file with known answers for the validation run (`samples/validation/`,
+  `Report.en.json`, written by the generator to the schema and not by LITMUS): 23 datasets
+  and 695 comparisons now, all agreed; three wrong answers planted for it are each marked.
+* The record view has a third part under the original record: **the text of the record as
+  it is searched**, the fields the importer read under the importer's names. A browser
+  test that imported the LITMUS-written export through the dialog showed why: the record
+  view lists the stored original, under the export's own names (`translated_text`,
+  `machine_translation`), and the importer's names (`machine_translated_text`,
+  `text_read_from_picture`) were to be seen in a search hit only. The test stays
+  (`frontend/e2e/work.spec.ts`): the export is recognised before the JSON importer, the
+  dialog says what it is and what is not opened, the text read from a picture is found,
+  and an original that the export repeats in the place of a translation is not shown as
+  one where it is searched.
+* Adding a format changed the "damaged" inputs of the others (a damaged file can be
+  spliced with a file of any format): the digests of the first inputs of three importers
+  are new, and the damaged family was run again for every importer.
+* **Not shown:** an export of a real report, one made with a real translator or a real
+  text recognition, or another version of LITMUS. Loose pictures and scanned PDFs, for
+  which LITMUS writes no structured export, do not reach the workbench this way.
+
 ### Phase 4: hardening
 
 Plan and order of work: `docs/PHASE4_PLAN.md`. Each package below says what was run, where, and

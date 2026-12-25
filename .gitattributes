@@ -9,3 +9,4 @@ backend/tests/data/*.xlsx -text
 backend/tests/data/*.docx -text
 backend/tests/data/*.pdf -text
 backend/tests/data/pillow/pillow* -text
+backend/tests/data/litmus/* -text

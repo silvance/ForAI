@@ -29,6 +29,7 @@ from generated_inputs import (
     of_html,
     of_images,
     of_json,
+    of_litmus,
     of_pdf,
     of_sqlite,
     of_text,
@@ -49,6 +50,7 @@ FORMATS: dict[str, ModuleType] = {
     "docx_paragraphs": of_docx,
     "pdf_pages": of_pdf,
     "image_files": of_images,
+    "litmus_export": of_litmus,
 }
 FAMILIES = ("valid", "damaged", "hostile")
 

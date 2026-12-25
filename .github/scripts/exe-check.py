@@ -160,6 +160,23 @@ def checks(built: Path) -> None:
     code, said = program.run("--check-files")
     expect(code == 0, "and finds the copy as listed again when they are put back", said)
 
+    if WINDOWS:
+        print("What Windows shows of the program", flush=True)
+        powershell = Path(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        shown = subprocess.run(  # noqa: S603 - Windows' own PowerShell, asked about one file
+            [str(powershell), "-NoProfile", "-Command",
+             "$v = (Get-Item -LiteralPath $env:FORAI_CHECKED).VersionInfo; "
+             "$v.FileDescription + '|' + $v.ProductVersion + '|' + $v.OriginalFilename"],
+            env={**os.environ, "FORAI_CHECKED": str(program.path)}, capture_output=True, timeout=120,
+            check=False).stdout.decode("utf-8", "replace").strip()
+        expect(shown == f"ForAI Workbench|{version}|ForAI.exe",
+               f"its details say what it is and which version: {shown}", shown)
+        sys.path.insert(0, str(ROOT / "exe"))
+        import make_icon
+
+        expect(make_icon._png(make_icon.drawn(256)) in program.path.read_bytes(),
+               "it carries the icon of exe/forai.ico")
+
     print("A start with the configuration beside the program", flush=True)
     port = free_port()
     (folder / "forai.toml").write_text(f"port = {port}\n", encoding="utf-8")

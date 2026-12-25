@@ -13,7 +13,7 @@ import codecs
 import io
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +139,12 @@ class _Scanner:
         return self._dropped + self._pos
 
     def scan(self, record_path: str | None, found: list[str] | None = None,
-             max_tokens: int | None = None) -> Iterator[tuple[str, str]]:
+             max_tokens: int | None = None,
+             wanted: Callable[[str | None, str], bool] | None = None) -> Iterator[tuple[str, str]]:
+        """``wanted``: for an importer of one format made of JSON, which takes values at more
+        than one path - it is asked about the path of every value no deeper than
+        ``record_path`` is, and what begins there (``{``, ``[``, ``s``, ``x``), in place of the
+        comparison with that path."""
         max_depth = 12 if record_path is None else record_path.count(".") + 1
         # One entry per open container: [kind, expect, child_prefix, key_or_index]
         stack: list[list[Any]] = []
@@ -210,7 +215,8 @@ class _Scanner:
                     entry[2] = None if parent is None else (f"{parent}.{key}" if parent else key)
             elif expect in ("value", "first"):
                 prefix = entry[2] if entry else ""
-                is_record = record_path is not None and prefix == record_path
+                is_record = wanted(prefix, kind) if wanted is not None else (
+                    record_path is not None and prefix == record_path)
                 if kind in "{[":
                     if found is not None and kind == "{" and entry is not None \
                             and entry[0] == "[" and prefix is not None and prefix not in found:

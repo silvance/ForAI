@@ -43,8 +43,9 @@ were gone through on 2026-12-24: tests on Linux and on a hosted Windows machine,
 through export and import, a browser run-through, and three independent reviews whose
 findings were fixed or recorded. None of that involved a model of the intended size, a
 GPU or a Windows workstation. Of item 3, the provider interface has one implementation, the
-configured local model; no external translation tool has been connected or tested, and
-"language detection" is a count of letters by writing system (see
+configured local model; no external translation tool is called by the workbench. What
+LITMUS translated arrives another way, as a file: the importer of its structured export
+(Phase 3, item 1; `DECISIONS.md` D-39). "Language detection" is a count of letters by writing system (see
 `KNOWN_LIMITATIONS.md`).
 
 1. **Notes, bookmarks and findings** – the examiner's own records, and the basis for reports.
@@ -81,7 +82,10 @@ one machine only (`KNOWN_LIMITATIONS.md`).
    generated, malformed and hostile files - none with a file from a forensic tool.
    Also built: DOCX (paragraphs, tracked changes kept apart) and PDF (text per page,
    parsed in a separate process; no OCR) and pictures (PNG, JPEG, GIF, BMP, WebP, TIFF,
-   one file or a ZIP archive: metadata read, picture not decoded). *Not built:*
+   one file or a ZIP archive: metadata read, picture not decoded). After Phase 4: the
+   structured export of LITMUS (messages with LITMUS's machine translation beside the
+   original, and the text it read from pictures), tried with made-up exports that
+   LITMUS's own code wrote, not with one of a real report. *Not built:*
    tool-specific profiles built from sanitised
    samples of AXIOM, Cellebrite, ALEAPP, iLEAPP, KAPE, X-Ways and Autopsy exports.
 2. **Document analysis** – *built:* page and paragraph references (each page or
@@ -96,7 +100,8 @@ one machine only (`KNOWN_LIMITATIONS.md`).
 3. **Multimodal** – *built:* a locally hosted vision model describes one picture per
    request; the description is a recorded run, labelled as a model's, reviewed by the
    examiner like any run, and not searchable as if it were evidence. *Not built:* local
-   OCR (Q-17), video and audio.
+   OCR (decided against: LITMUS reads text from pictures, and the workbench imports its
+   export, D-39), video and audio.
 4. **Cross-evidence correlation** – shared identifiers and time proximity across items.
 5. **Reporting** – structured reports; PDF, DOCX, HTML, CSV, JSON export; AI-generated
    content labelled; only confirmed findings presented as findings.
@@ -121,9 +126,13 @@ each ran, where, and what it left: `CHANGELOG.md`, "Phase 4: hardening".
 None of this makes the workbench validated for casework. That is a laboratory's own
 work, on its own machines and with its own samples; Phase 4 wrote the procedures for it.
 
-Still open after Phase 4, each for want of something that was not at hand: profiles for
-the exports of named forensic tools (sample exports), text recognition in pictures and
-scanned pages, and everything listed under "never run" in `KNOWN_LIMITATIONS.md` (a
+After Phase 4, two things an examiner asked for were added: a folder with `ForAI.exe`
+that needs no installation (`WINDOWS_EXE.md`, D-38), and the importer of LITMUS's
+structured export in the place of text recognition of the workbench's own (D-39).
+
+Still open, each for want of something that was not at hand: profiles for
+the exports of named forensic tools (sample exports), loose pictures and scanned PDFs
+(LITMUS writes no structured export for those), and everything listed under "never run" in `KNOWN_LIMITATIONS.md` (a
 Windows 10 or 11 workstation, a GPU, a model of casework size, Ollama on Windows, a
 second machine on a real network).
 

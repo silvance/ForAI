@@ -307,7 +307,7 @@ OF_THE_SERVER = {
 
 
 def wrong_answers(expected: dict[str, Any]) -> set[str]:
-    """Change what is expected in twelve places. The checks that have to notice."""
+    """Change what is expected in fifteen places. The checks that have to notice."""
     of = {d["name"]: d for d in expected["datasets"]}
     of["messages"]["records"][4]["values"]["Text"] += "!"
     of["events"]["records"][1]["original"] = of["events"]["records"][1]["original"].replace("1.0E5", "100000")
@@ -315,6 +315,12 @@ def wrong_answers(expected: dict[str, Any]) -> set[str]:
     of["device_log"]["records"][3]["warnings"] = ["another reason"]
     of["second_phone"]["records"][0]["copy_of"] = "messages:2"
     of["languages"]["records"][2]["locator"] = "line:30"
+    # Of the export of translations: an original that stands in the place of the English given as a
+    # machine translation, the time of an attachment, and what the export's own record says it read.
+    report = {r["locator"]: r for r in of["litmus"]["records"]}
+    report["record:3"]["values"]["machine_translated_text"] = report["record:3"]["values"]["text"]
+    report["record:3/attachment:1"]["times"]["timestamp_utc"]["utc"] = "2025-03-03T09:16:41.000000Z"
+    report["export"]["warnings"] = ["sources 2, conversations 1"]
     expected["searches"][0]["records"] = ["messages:1"]
     expected["scopes"][1]["records"] = ["sms:1-6"]
     events = expected["timeline"]["events"]
@@ -323,7 +329,8 @@ def wrong_answers(expected: dict[str, Any]) -> set[str]:
     expected["identifiers"]["found"][0]["records"] = ["messages:1"]
     expected["near_in_time"][0]["found"].pop()
     return {"messages.values", "events.original", "times.times", "device_log.warnings", "second_phone.copies",
-            "languages.records", "search.01", "scope.02", "timeline.order", "timeline.counts",
+            "languages.records", "litmus.values", "litmus.times", "litmus.warnings", "search.01", "scope.02",
+            "timeline.order", "timeline.counts",
             "identifiers.records", "near.1"}
 
 

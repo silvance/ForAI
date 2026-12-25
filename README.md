@@ -31,7 +31,10 @@ not make findings.
   table), XLSX (one sheet), XML, HTML, e-mail (`.eml`, mbox), DOCX and PDF (text only,
   no OCR), and pictures (what each file says about itself - size, Exif, position, text
   values; a picture is shown on request and can be described by a local vision model,
-  one recorded run per picture). The examiner confirms the field mapping, including the time zone to assume
+  one recorded run per picture). One format is a tool's own: the structured export of
+  LITMUS, the laboratory's program for translating reports and reading text out of
+  pictures - its machine translations and the text it read arrive as fields that are
+  named as a machine's, beside the original (tried with made-up exports only). The examiner confirms the field mapping, including the time zone to assume
   for timestamps that carry none (default: unknown). Each original record is stored as it
   was read, beside any normalised value: JSON key order, number spellings and repeated
   keys are kept. Source files are only ever read, and are hashed before and after each
@@ -91,7 +94,8 @@ letters by writing system as the only "language detection" and a side-by-side fi
 
 Not built: profiles for the exports of named forensic tools (no sample exports were
 available, and no compatibility with any is claimed), text recognition in pictures and
-scanned pages (OCR), video and audio, permissions per case. Phase 4, hardening
+scanned pages (OCR: that is LITMUS's work, and what its structured export holds can be
+imported), video and audio, permissions per case. Phase 4, hardening
 ([docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md)), looked at all of it again - a review
 against the threat model, a case of a million records, generated inputs for every
 importer, a browser on Windows, the installation as a procedure, the documents read
@@ -109,13 +113,17 @@ frontend/    React + TypeScript user interface (built to static files)
 samples/     synthetic datasets and files with known answers, with their generators — fictional only
 scripts/     launch and installation scripts, offline bundle builder and verifier, validation run,
              measurements, endpoint smoke test, demo
+exe/         the build of the folder with ForAI.exe (PyInstaller), its start script and its icon
 docs/        architecture, schema, threat model, roadmap, guides, limitations
 ```
 
 ## Running it
 
 **On the forensic workstation (offline):** follow
-[docs/OFFLINE_INSTALL.md](docs/OFFLINE_INSTALL.md), then `scripts\start-forai.bat`.
+[docs/OFFLINE_INSTALL.md](docs/OFFLINE_INSTALL.md), then `scripts\start-forai.bat`. Or, where
+nothing may be installed: the folder with `ForAI.exe`, which holds its own Python
+([docs/WINDOWS_EXE.md](docs/WINDOWS_EXE.md)) - built and used by a program on a hosted Windows
+machine on every push, not signed, and never started by a person.
 `scripts\validate-forai.bat` compares what the installation gives for files with known contents
 with the right answers ([docs/VALIDATION.md](docs/VALIDATION.md)).
 

@@ -2,9 +2,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { goTo, openCase, row, rows } from "./support/pages.ts";
+import { fileURLToPath } from "node:url";
+
+import { goTo, openCase, originalFields, references, row, rows, search } from "./support/pages.ts";
 import { expect, test } from "./support/test.ts";
 import { MESSAGES } from "./support/workbench.ts";
+
+const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 test("a bookmark, a note that quotes the record, and a finding that is confirmed", async ({ page, server, workbench }) => {
   const mine = await workbench.newCase("Notes");
@@ -103,4 +107,55 @@ test("an import takes the importer and the evidence item that were chosen in the
   await page.getByLabel("Evidence file").setInputFiles(file);
   await expect(wizard).toContainText("This file is already registered in this case, under evidence item E1. Your choice of evidence item E2 was not applied");
   await expect(wizard.getByRole("alert")).toContainText("No importer recognises this file.");
+});
+
+test("a structured export of LITMUS is recognised, and its machine translation is shown as one", async ({ page, workbench }) => {
+  // The export that LITMUS's own code wrote from a made-up report (backend/tests/data/README.md).
+  const file = path.join(REPOSITORY, "backend", "tests", "data", "litmus", "Report.en.json");
+  const mine = await workbench.newCase("Translated report");
+  await openCase(page, mine.label, "Evidence");
+  await page.getByLabel("Evidence file").setInputFiles({ name: "Report.en.json", mimeType: "application/json", buffer: readFileSync(file) });
+  const wizard = page.getByRole("dialog", { name: "Import Report.en.json" });
+  // Proposed before the importer that reads any JSON file, and with what it does not do.
+  await expect(wizard.getByLabel("Importer")).toHaveValue("litmus_export");
+  await expect(wizard).toContainText("an unreviewed machine translation made by LITMUS");
+  await expect(wizard).toContainText("the translated copy and the pictures it names are not opened");
+  await wizard.getByRole("button", { name: "Start ingestion" }).click();
+  await expect(wizard).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "Datasets" })).toContainText("complete");
+
+  // Text that LITMUS read out of a picture is found, in the record of the attachment.
+  await goTo(page, "Search");
+  const viewer = page.getByRole("region", { name: "Source record" });
+  const searched = viewer.getByLabel("Searched text of the record");
+  let shown = "";
+  /** Opens the one record that holds this text, once the list is the answer to this search. */
+  const theOneWith = async (text: string): Promise<Record<string, string>> => {
+    await search(page, "Exact keyword", text);
+    await expect
+      .poll(async () => {
+        const found = await references(page, "Search results");
+        return found.length === 1 && found[0] !== shown;
+      })
+      .toBe(true);
+    [shown] = await references(page, "Search results");
+    await row(page, "Search results", shown).click();
+    return originalFields(viewer, shown);
+  };
+  // The record view lists the stored original, under the export's own names ...
+  expect((await theOneWith("Gate code 4471")).attachment).toContain('"file_name": "22.pic"');
+  // ... and, on request, the text that is searched, under the importer's.
+  await viewer.getByText("Text of the record as it is searched").click();
+  await expect(searched).toContainText("type: attachment");
+  await expect(searched).toContainText("text_read_from_picture: 仓库钥匙在花盆下面\nGate code 4471");
+
+  // A message that LITMUS translated: the export's own mark in the record, the importer's name where it is searched.
+  expect(await theOneWith("<zh: 你好")).toMatchObject({ machine_translation: "true", translation_status: "machine_translated" });
+  await viewer.getByText("Text of the record as it is searched").click();
+  await expect(searched).toContainText("machine_translated_text: <zh: 你好，明天九点在三号码头见。>");
+  // One it did not translate repeats the original in the export; that is not given as a translation.
+  expect(await theOneWith("ყველაფერი")).toMatchObject({ machine_translation: "false", translated_text: "ყველაფერი მზად არის" });
+  await viewer.getByText("Text of the record as it is searched").click();
+  await expect(searched).toContainText("text: ყველაფერი მზად არის");
+  await expect(searched).not.toContainText("machine_translated_text");
 });

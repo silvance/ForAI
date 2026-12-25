@@ -9,11 +9,15 @@ It is the same workbench. What differs is how it gets there and what can be look
 (see "This folder or the offline bundle" below). The model server (Ollama) and the models are
 not part of it, as they are not part of the bundle: `docs/DEPLOYMENT.md`.
 
-> **Status – what has been tried.** On a development machine (Linux) the folder was built by `exe/build.py` and
-> used through `.github/scripts/exe-check.py`: the version, the comparison of the files with their
-> list, a start with a configuration beside the program, the refusal of a second copy, the first
-> account, and the validation run by the program itself (676 comparisons agreed). That is a build
-> for Linux, which is not the product. **On Windows: not yet run.**
+> **Status – what has been tried.** On every push a hosted Windows Server machine builds the folder with
+> `exe/build.py` and a program uses it (`.github/scripts/exe-check.py`): the version, the
+> comparison of the files with their list (also with a file missing, changed and added), a start
+> with the page served from the program's own files and the data beside the program, the refusal
+> of a second copy and of a wrong configuration value, the first account, a new password, the
+> validation run by the program itself, and what Windows shows as the program's description,
+> version and icon. The first such run: 928 files, 65 MiB (29 MiB as an archive), built with
+> Python 3.12.10; every step passed, and all 676 comparisons of the validation run agreed. The
+> same is done with a build for Linux, which is not the product.
 >
 > **What has not been tried.** A double click, the window, and the browser that the program opens:
 > no person has started it on a screen. Windows 10 or 11, and any workstation. What Windows
@@ -138,7 +142,7 @@ one has been used.
 
 | Name | What it is |
 | --- | --- |
-| `ForAI.exe` | the program that starts everything: PyInstaller's starter with the start script of `exe/entry.py` |
+| `ForAI.exe` | the program that starts everything: PyInstaller's starter with the start script of `exe/entry.py`. Windows shows it with the workbench's icon, and under Properties, Details as "ForAI Workbench" with its version |
 | `_internal` | Python itself (`python312.dll`, its standard library), the locked packages, the workbench's own modules as compiled Python in one archive, its SQL migrations, the built user interface (`frontend/dist`), the validation script and its files with known answers |
 | `docs` | this document, the user guide, the deployment guide, the known limitations, the validation procedure, the threat model |
 | `licenses` | the licence texts that Python, the packages inside and PyInstaller come with |
@@ -190,7 +194,8 @@ who needs to start it without a procedure, is served by this folder.
 
 * **Not signed.** No certificate was available. Windows shows the publisher as unknown, and
   SmartScreen may hold the first start back.
-* **Not an installer.** Nothing is written outside the folder, the data directory and the folder
+* **Not an installer, and there is none.** A folder that is unpacked and run was what was asked
+  for (`docs/DECISIONS.md` D-38). Nothing is written outside the folder, the data directory and the folder
   for temporary files: no registry entry, no Start menu entry, no service. To remove it, delete
   the folder (and the data, if it is to go).
 * **Not one file.** The program needs `_internal` beside it; a copy of `ForAI.exe` alone does not

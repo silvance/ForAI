@@ -108,7 +108,9 @@ backend/forai/
                             xml_generic (+ _xml.py: the parser limits), html_text, email_message,
                             docx_paragraphs (+ _ooxml.py: the archive), pdf_pages (+ _pdf_child.py:
                             the parser, run as a separate process), image_files (+ _image.py:
-                            the picture formats, read block by block and never decoded)
+                            the picture formats, read block by block and never decoded),
+                            litmus_export (the structured export of LITMUS, the laboratory's
+                            program for translation and OCR: the one format that is a tool's own)
   search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store,
                             the counts behind the filters (facets.py)
   kept.py                   answers over all records of a case, kept between requests: per case,
@@ -124,6 +126,8 @@ frontend/e2e/               browser tests (Playwright); server.py starts the rea
 samples/synthetic/          generator + generated fictional data
 samples/validation/         generator + files with known contents + expected.json, their right
                             answers (docs/VALIDATION.md)
+exe/                        the folder with ForAI.exe: build.py (PyInstaller, a build tool only),
+                            entry.py (what the program runs), make_icon.py and the icon it draws
 scripts/                    launch, offline bundle (build_offline_bundle.py; check-bundle.* before
                             Python is there and verify_bundle.py after, the same check twice;
                             install-offline.*; installation_record.py), smoke test, toy-model builder, demo,
@@ -133,7 +137,9 @@ scripts/                    launch, offline bundle (build_offline_bundle.py; che
 .github/                    the checks as they run on Windows and Linux on every push; the
                             Windows install check (not part of the offline bundle); the
                             measurement of a case of a million records on Windows, which takes
-                            hours and runs when asked for (workflows/measure-at-size.yml)
+                            hours and runs when asked for (workflows/measure-at-size.yml);
+                            the build of ForAI.exe and its use by a program on Windows and
+                            Linux on every push (workflows/exe.yml, scripts/exe-check.py)
 docs/                       design and user documentation
 ```
 
@@ -143,7 +149,7 @@ docs/                       design and user documentation
 # backend (from backend/)
 uv sync                         # or: pip install --require-hashes -r requirements.lock.txt -r requirements-dev.lock.txt
 .venv/bin/python -m pytest      # must pass
-.venv/bin/ruff check . ../scripts ../frontend/e2e    # must be clean
+.venv/bin/ruff check . ../scripts ../frontend/e2e ../exe ../.github/scripts    # must be clean; from backend/
 
 # frontend (from frontend/)
 npm ci
@@ -162,14 +168,15 @@ backend/.venv/bin/python scripts/demo.py
 python3 scripts/build_offline_bundle.py --target windows --python-version 3.12
 ```
 
-After changing dependencies: `uv lock`, then regenerate both exports
+After changing dependencies: `uv lock`, then regenerate the three exports
 
 ```
 uv export --frozen --no-dev --no-emit-project --format requirements-txt -o requirements.lock.txt
 uv export --frozen --only-dev --no-emit-project --format requirements-txt -o requirements-dev.lock.txt
+uv export --frozen --only-group exe --no-emit-project --format requirements-txt -o requirements-exe.lock.txt
 ```
 
-and commit `uv.lock`, both `requirements*.lock.txt` and `frontend/package-lock.json`.
+and commit `uv.lock`, the three `requirements*.lock.txt` and `frontend/package-lock.json`.
 `tests/test_offline_guarantees.py` fails if a telemetry or cloud client appears in the
 runtime lock, or if a non-loopback URL appears in the backend source.
 
@@ -364,6 +371,22 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   try it with (a longer text came back as invented words in a real model's descriptions). A description is an
   `ai_runs` row of kind `image_description` and nothing else: it is not put into the
   search index, and it is never given to a model.
+* The workbench has no OCR engine and reads no report of a forensic tool itself: LITMUS,
+  the laboratory's other program, translates reports and reads text out of pictures, and
+  the workbench imports its structured export (`litmus_export`, `docs/DECISIONS.md` D-39).
+  Before building something that LITMUS does (OCR, translating a report, transcribing a
+  recording), ask whether its output can be read instead. What came from the export is a
+  field of the record under a name that says a machine made it (`machine_translated_text`,
+  `text_read_from_picture`), given only where the export marks it so, and never a row of
+  `translations`, which holds what a run recorded in this case or the examiner wrote. The
+  importer opens the one file and nothing it names. LITMUS is not public: its format is
+  described here by its schema and by made-up files, and nothing of its code is copied.
+* What runs as `ForAI.exe` is `exe/entry.py` and the workbench, with no module of a build
+  or test tool: `exe/build.py` refuses a folder that holds a module of anything but Python,
+  the packages of the runtime lock and the workbench. A new option
+  of the program gets its line in `.github/scripts/exe-check.py` and in
+  `docs/WINDOWS_EXE.md`. The folder is not signed and not an installer (D-38): do not
+  describe it as either.
 * Namespace names of file formats are identifiers, but they look like addresses:
   `tests/test_offline_guarantees.py` allows only the Office Open XML ones. Match other
   namespaces by how their names end (`docx_paragraphs.py`), do not widen the test.
@@ -539,7 +562,10 @@ toy random-weight models and with one small real chat model and one small real e
 model: a first look at real behaviour, not an evaluation. On Windows, everything above
 runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, and
 a browser on Windows only as the headless Chromium of the browser tests there (no Edge,
-no screen). A case of a million short records was measured there, on that machine's two
+no screen). `ForAI.exe` was built and used there by a program: nobody has started it with
+a double click, and no virus scanner or SmartScreen has been asked about it. The
+importer of LITMUS's export has read made-up exports written by LITMUS's code with
+stand-ins for its translator and its OCR, never one of a real report. A case of a million short records was measured there, on that machine's two
 volumes, and never on a workstation's disk. The installation and the validation run
 were done there by a program: no person has gone through either procedure and signed
 its record. Do not describe any of that as working until someone has run it;
@@ -548,7 +574,7 @@ record the result in `docs/KNOWN_LIMITATIONS.md` when they do.
 ## Before finishing a change
 
 1. `pytest`, `ruff check`, `npm run typecheck`, `npm test`, `npm run build`, `npm run e2e` all pass, and
-   after the push the Windows jobs of `.github/workflows/tests.yml` pass too.
+   after the push the Windows jobs of `.github/workflows/tests.yml` and of `exe.yml` pass too.
 2. New behaviour has tests, including a hostile-input case where input is evidence-derived.
 3. Documentation, changelog and limitations are updated.
 4. No real data, secrets, model names as defaults, or absolute machine paths were added.

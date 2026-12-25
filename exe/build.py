@@ -193,6 +193,21 @@ def archive(folder: Path, target: Path) -> None:
                 shutil.copyfileobj(source, member, 1 << 20)
 
 
+def version_resource(version: str) -> str:
+    """What Windows shows about the program under Properties, Details - in the form
+    PyInstaller reads. No company is named: none made it."""
+    leading = re.match(r"[0-9]+(?:\.[0-9]+)*", version)      # "0.1.0rc2" is 0.1.0 to Windows
+    parts = [int(part) for part in leading.group().split(".")] if leading else []
+    numbers = tuple(parts + [0, 0, 0, 0])[:4]
+    texts = {"FileDescription": "ForAI Workbench", "FileVersion": version, "InternalName": NAME,
+             "OriginalFilename": f"{NAME}.exe", "ProductName": "ForAI Workbench", "ProductVersion": version}
+    table = ", ".join(f"StringStruct({name!r}, {value!r})" for name, value in texts.items())
+    return (f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0x0, "
+            "OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)), kids=["
+            f"StringFileInfo([StringTable('040904B0', [{table}])]), "
+            "VarFileInfo([VarStruct('Translation', [1033, 1200])])])\n")
+
+
 def system() -> str:
     return {"win-amd64": "windows-x64", "win-arm64": "windows-arm64"}.get(
         sysconfig.get_platform(), sysconfig.get_platform().replace("_", "-"))
@@ -228,8 +243,13 @@ def build(output: Path, make_zip: bool) -> Path:
     # The same program for the same source: no time of building in it, and one order of things.
     os.environ.setdefault("SOURCE_DATE_EPOCH", "315532800")
     os.environ["PYTHONHASHSEED"] = "0"
+    windows: list[str] = []
+    if os.name == "nt":             # what Windows shows of a program: its picture and its details
+        work.mkdir(parents=True)
+        (work / "version.txt").write_text(version_resource(__version__), encoding="utf-8")
+        windows = ["--icon", str(ROOT / "exe" / "forai.ico"), "--version-file", str(work / "version.txt")]
     pyinstaller.run([
-        "--noconfirm", "--clean", "--onedir", "--console", "--name", NAME, "--log-level", "WARN",
+        "--noconfirm", "--clean", "--onedir", "--console", "--name", NAME, "--log-level", "WARN", *windows,
         "--distpath", str(output), "--workpath", str(work), "--specpath", str(work),
         "--paths", str(ROOT / "backend"),
         # Importers are loaded by name, the server's parts by uvicorn, and the reader of a PDF

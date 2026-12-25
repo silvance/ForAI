@@ -184,6 +184,31 @@ def test_what_a_script_imports_is_found_also_in_a_text_for_another_process(tmp_p
     assert {"faulthandler", "runpy", "signal"} <= build.imports_of(ROOT / "scripts" / "validate.py")
 
 
+def test_the_icon_in_the_repository_is_the_one_its_script_draws() -> None:
+    drawing = _load("make_icon")
+    made = drawing.icon()
+    assert (ROOT / "exe" / "forai.ico").read_bytes() == made
+    # An icon file: its head, one entry for each size, and each picture where its entry says.
+    count = int.from_bytes(made[4:6], "little")
+    assert made[:4] == b"\x00\x00\x01\x00" and count == len(drawing.SIZES)
+    for number, size in enumerate(drawing.SIZES):
+        entry = made[6 + 16 * number: 22 + 16 * number]
+        length, place = int.from_bytes(entry[8:12], "little"), int.from_bytes(entry[12:16], "little")
+        assert entry[0] == size % 256 and place + length <= len(made)
+        picture = made[place: place + length]
+        if size >= 256:
+            assert picture.startswith(b"\x89PNG")
+        else:
+            assert int.from_bytes(picture[4:8], "little") == size
+
+
+def test_what_windows_is_told_about_the_program() -> None:
+    text = build.version_resource("1.2.3")
+    assert "filevers=(1, 2, 3, 0)" in text and "StringStruct('ProductVersion', '1.2.3')" in text
+    assert "StringStruct('OriginalFilename', 'ForAI.exe')" in text and "CompanyName" not in text
+    assert "filevers=(0, 1, 0, 0)" in build.version_resource("0.1.0rc2")[:80]
+
+
 def test_the_documents_the_program_comes_with_exist() -> None:
     for name in build.DOCS:
         assert (ROOT / "docs" / name).is_file(), name

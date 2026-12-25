@@ -4,9 +4,12 @@ An importer turns one family of files into a stream of records. Everything after
 (mapping, timestamp normalisation, hashing, duplicate flagging, indexing, audit) is done
 by the shared pipeline and is the same for every format.
 
-Eleven importers are built in. Each is named after a file format and reads that format;
+Twelve importers are built in. Each is named after a file format and reads that format;
 none knows the schema of any forensic product, and none has been tested against exports
-of any named tool. All but the PDF importer use the Python standard library only.
+of any forensic tool. One format is a tool's own and carries its name: the structured
+export of LITMUS, the laboratory's program for translating reports and reading text from
+pictures (`DECISIONS.md` D-39); what that importer was tried with is said in
+`KNOWN_LIMITATIONS.md`. All but the PDF importer use the Python standard library only.
 
 | Name | Version | Reads | Module (`forai/ingest/importers/`) |
 | --- | --- | --- | --- |
@@ -21,6 +24,7 @@ of any named tool. All but the PDF importer use the Python standard library only
 | `docx_paragraphs` | 3 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
 | `pdf_pages` | 3+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
 | `image_files` | 4 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
+| `litmus_export` | 1 | a structured export of LITMUS (`Report.en.json`, schema 1.0.0): sources, conversations, messages and loose passages with the machine translation beside the original, attachments with the text read from pictures | `litmus_export.py` (the tokenizer of `json_generic.py`) |
 
 A version that ends in the version of a library (`+sqlite-3.45.1`, `+python-3.12.10`,
 `+pypdf-7.4.2`) belongs to an importer whose reading is done by that library and has
@@ -186,6 +190,32 @@ What the built-in importers do, as a reference for a new one:
   actions. A name from the file never takes a field name of the importer's own (`_OWN`,
   as in `email_message`). Locators: `page:N`, `pdf:document`. Because a new version of the parser can
   give other text, its version is part of the importer's version.
+* **`litmus_export`** reads one file of a fixed structure, so it takes no options and
+  every field name is its own (`FIELDS`): nothing in the file names a field, and what the
+  schema does not name is in the stored record and in `other_values` only. It refuses,
+  before the first record, a file that does not say `"exporter": "LITMUS"`,
+  `"schema_version": "1.0.0"` and `"id_scheme": "litmus-id/1"` ahead of its lists - the
+  JSON importer reads any JSON file. The file is read as a stream with the tokenizer of
+  `json_generic` (`_Scanner.scan(..., wanted=...)`, which asks about every value at the
+  depth of the lists), an element at a time. Record types, in the field `type`: `source`,
+  `conversation`, `message`, `passage`, `attachment` (one for each attachment of a record,
+  with the text read from a picture), `export` (the file's values about itself, last) and
+  `not read` (an element that is not what the schema describes, or longer than
+  `MAX_ELEMENT`: kept as text). A source and a conversation are held back until the first
+  record that refers to them and given before it, so that a reader meets the name before
+  the message; what nothing referred to follows at the end, and what stands in the file
+  when an error ends the reading is given before the error. A conversation's name and
+  participants, and a message's sender and time on its attachments, are written once in
+  the file and repeated into many records: cut to `MAX_REPEATED` characters, with a
+  warning on the record that holds the shortened value. **A translation is given only where
+  the export marks it as a machine translation** (`machine_translation` is true): where
+  nothing was translated the export repeats the original in that place. The identifiers
+  are computed again from the SHA-256, the occurrence and the place the export gives
+  (`identifier`); one that differs, a second element with an identifier already seen, a
+  list given twice (refused), a count of messages that is not so and a list that is
+  missing are each said - on the record, or on the export's own. Nothing the file names is
+  opened. Locators: `source:N`, `conversation:N`, `record:N` (the place in the list
+  `messages`), `record:N/attachment:M`, `export`.
 * Options sent by the client are validated; an unusable option (unknown encoding, a
   delimiter that is not one character, an unknown mode, a table the file does not list)
   raises `ImportError_`.
@@ -472,7 +502,10 @@ importer needs its module in that folder before it is merged:
    every input is read once more with them, so that ordinary files meet the limits.
 3. An entry in `GROWING` (`test_generated_inputs.py`) for whatever can be repeated.
 4. The digests of the first inputs: `python tests/test_generated_inputs.py`, redirected
-   into `tests/data/generated_inputs_first.json`.
+   into `tests/data/generated_inputs_first.json`. The "damaged" digests of other formats
+   change with it, because a damaged file can be spliced with a file of any format: look
+   that nothing else changed, and run the damaged family for all of them once
+   (`python -m generated_inputs all --family damaged`).
 
 Then the long run, from `backend/tests`, some twenty minutes with more than one seed:
 
@@ -485,12 +518,19 @@ keeps the file. `FORAI_GENERATED_INPUTS=2000` before `pytest tests/test_generate
 -k properties` does the same through pytest. A defect gets its smallest input as a test of
 its own at the end of `test_generated_inputs.py`, with a sentence saying what went wrong.
 
+What the first long run of a new importer found, as a measure of what to expect: for
+`litmus_export`, written with the rules of this document in view and with fifty tests of
+its own, 3,600 proper, 3,600 damaged and 3,600 hostile inputs found three things. A
+count of messages was not compared when the list of messages was empty (kept as a test
+in `test_importers_litmus.py`); an attachment whose conversation was not kept for the
+join gave no name for it and did not say so; and a record that repeated the beginning of
+another's value did not say that it was cut.
+
 Never commit or test with genuine evidence. When sample exports from a real tool are
 supplied for a future importer they must be sanitised first, and the importer's
 documentation must state exactly which product versions the samples came from.
 
 ## Planned formats
 
-See `docs/ROADMAP.md` and `docs/PHASE3_PLAN.md`: images are planned in Phase 3 and do
-not exist yet. The old binary formats (`.xls`, `.doc`, `.msg`,
+See `docs/ROADMAP.md`. The old binary formats (`.xls`, `.doc`, `.msg`,
 `.pst`) are not planned: reading them needs a parser this project does not have.
