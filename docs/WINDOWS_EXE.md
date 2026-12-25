@@ -17,7 +17,9 @@ not part of it, as they are not part of the bundle: `docs/DEPLOYMENT.md`.
 > validation run by the program itself, and what Windows shows as the program's description,
 > version and icon. The first such run: 928 files, 65 MiB (29 MiB as an archive), built with
 > Python 3.12.10; every step passed, and all 676 comparisons of the validation run agreed. The
-> same is done with a build for Linux, which is not the product.
+> run with the icon, the version and the importer of LITMUS's export: 929 files, and all 695
+> comparisons agreed. A build for Linux, which is not the product, went through the same check
+> on the machine this was developed on, not on every push.
 >
 > **What has not been tried.** A double click, the window, and the browser that the program opens:
 > no person has started it on a screen. Windows 10 or 11, and any workstation. What Windows

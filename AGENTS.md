@@ -138,8 +138,9 @@ scripts/                    launch, offline bundle (build_offline_bundle.py; che
                             Windows install check (not part of the offline bundle); the
                             measurement of a case of a million records on Windows, which takes
                             hours and runs when asked for (workflows/measure-at-size.yml);
-                            the build of ForAI.exe and its use by a program on Windows and
-                            Linux on every push (workflows/exe.yml, scripts/exe-check.py)
+                            the build of ForAI.exe and its use by a program on Windows on
+                            every push (workflows/exe.yml, scripts/exe-check.py; the same
+                            check runs on a Linux build by hand)
 docs/                       design and user documentation
 ```
 

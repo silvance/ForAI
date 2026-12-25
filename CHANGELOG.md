@@ -29,8 +29,9 @@ Two things an examiner asked for. Neither was started by a person on a workstati
 * It carries an icon (`exe/make_icon.py` draws it with the standard library; a test
   compares the file with what the script draws) and a version resource, so that Windows
   shows what it is. **A folder, not a Setup program, and not signed.**
-* `.github/workflows/exe.yml` builds it on a hosted Windows Server machine and on Linux on
-  every push and `.github/scripts/exe-check.py` uses it there: the version, the files
+* `.github/workflows/exe.yml` builds it on a hosted Windows Server machine on every push
+  and `.github/scripts/exe-check.py` uses it there (a build for Linux went through the
+  same check by hand): the version, the files
   against their list (also with one missing, one changed, one added), the page and a
   script served from the program's own files, the data directory beside the program, a
   second copy refused, a wrong configuration value refused, the first account with a
