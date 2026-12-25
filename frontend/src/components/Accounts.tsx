@@ -11,6 +11,13 @@ import { useApp } from "../state/app";
 import { useSession } from "../state/session";
 import { ErrorNote, Note } from "./common";
 
+const WORKBENCH_LOG_CHANGED = "forai:workbench-log-changed";
+
+/** Something was done here that the workbench's own log has an entry of: shown there at once. */
+export function announceWorkbenchLogChanged(): void {
+  window.dispatchEvent(new Event(WORKBENCH_LOG_CHANGED));
+}
+
 export function OwnAccount() {
   const session = useSession();
   const [current, setCurrent] = useState("");
@@ -30,6 +37,7 @@ export function OwnAccount() {
       await post("/api/session/password", { current_password: current, new_password: password });
       setError(null);
       setSaved(true);
+      announceWorkbenchLogChanged();
       setCurrent("");
       setPassword("");
       setRepeat("");
@@ -191,21 +199,50 @@ function NewAccountForm({ onMade }: { onMade: () => void }) {
 function AccountRow({ account, own, onChanged }: { account: Account; own: boolean; onChanged: () => void }) {
   const app = useApp();
   const [setting, setSetting] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(account.examiner_name);
+  const [organization, setOrganization] = useState(account.organization);
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const change = async (body: Record<string, unknown>, done: string) => {
+  const change = async (body: Record<string, unknown>, done: string | ((now: Account) => string)) => {
     setBusy(true);
     try {
-      await patch(`/api/accounts/${account.id}`, body);
-      app.notify(done, "ok");
+      const now = await patch<Account>(`/api/accounts/${account.id}`, body);
+      app.notify(typeof done === "string" ? done : done(now), "ok");
       onChanged();
+      return true;
     } catch (err) {
       app.notifyError(err);
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  const edits = {
+    ...(name.trim() !== account.examiner_name ? { examiner_name: name.trim() } : {}),
+    ...(organization.trim() !== account.organization ? { organization: organization.trim() } : {}),
+  };
+  const beginEditing = () => {
+    setName(account.examiner_name);
+    setOrganization(account.organization);
+    setSetting(false);
+    setEditing(!editing);
+  };
+  const saveDetails = async (event: FormEvent) => {
+    event.preventDefault();
+    // What was changed is said with the values the server stored, not with what was typed.
+    const saved = await change(edits, (now) => {
+      const said = [];
+      if (now.examiner_name !== account.examiner_name) said.push(`the name is now “${now.examiner_name}”`);
+      if (now.organization !== account.organization) {
+        said.push(now.organization ? `the organization is now “${now.organization}”` : "the organization is now empty");
+      }
+      return said.length ? `${account.username}: ${said.join(" and ")}.` : `${account.username}: nothing was changed.`;
+    });
+    if (saved) setEditing(false);
   };
 
   const setPasswordFor = async (event: FormEvent) => {
@@ -269,14 +306,67 @@ function AccountRow({ account, own, onChanged }: { account: Account; own: boolea
             >
               {account.disabled ? "Enable" : "Disable"}
             </button>
+            <button className="btn small" disabled={busy} aria-expanded={editing} onClick={beginEditing}>
+              Change name or organization…
+            </button>
             {own ? null : (
-              <button className="btn small" disabled={busy} onClick={() => setSetting(!setting)}>
+              <button
+                className="btn small"
+                disabled={busy}
+                onClick={() => {
+                  setEditing(false);
+                  setSetting(!setting);
+                }}
+              >
                 Set password…
               </button>
             )}
           </div>
         </td>
       </tr>
+      {editing ? (
+        <tr>
+          <td colSpan={8}>
+            <form className="stack" onSubmit={saveDetails} aria-label={`Name and organization of ${account.username}`}>
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor={`edit-name-${account.id}`}>Examiner name</label>
+                  <input
+                    id={`edit-name-${account.id}`}
+                    type="text"
+                    required
+                    maxLength={200}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={`edit-org-${account.id}`}>Organization</label>
+                  <input
+                    id={`edit-org-${account.id}`}
+                    type="text"
+                    maxLength={200}
+                    value={organization}
+                    onChange={(e) => setOrganization(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="row">
+                <button type="submit" className="btn" disabled={busy || !name.trim() || Object.keys(edits).length === 0}>
+                  Save for {account.username}
+                </button>
+                <button type="button" className="btn" disabled={busy} onClick={() => setEditing(false)}>
+                  Cancel
+                </button>
+                <span className="faint">
+                  Holds for what is recorded from now on. Entries made before keep the name they were made under; the
+                  sign-in name and the identifier never change.
+                </span>
+              </div>
+            </form>
+          </td>
+        </tr>
+      ) : null}
       {setting ? (
         <tr>
           <td colSpan={8}>
@@ -361,7 +451,11 @@ export function WorkbenchLog() {
       .catch(setError);
   }, []);
 
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    window.addEventListener(WORKBENCH_LOG_CHANGED, load);
+    return () => window.removeEventListener(WORKBENCH_LOG_CHANGED, load);
+  }, [load]);
 
   return (
     <div className="stack">
@@ -422,6 +516,7 @@ export function WorkbenchLog() {
 }
 
 export function AccountsAdmin() {
+  const app = useApp();
   const session = useSession();
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [signedIn, setSignedIn] = useState(0);
@@ -438,6 +533,14 @@ export function AccountsAdmin() {
   }, []);
 
   useEffect(load, [load]);
+  const changed = (own: boolean) => {
+    load();
+    announceWorkbenchLogChanged();
+    if (own) {
+      void session.refresh();
+      void app.refreshStatus();
+    }
+  };
 
   return (
     <div className="stack">
@@ -468,7 +571,7 @@ export function AccountsAdmin() {
                   key={account.id}
                   account={account}
                   own={account.id === session.account?.id}
-                  onChanged={load}
+                  onChanged={() => changed(account.id === session.account?.id)}
                 />
               ))}
             </tbody>
@@ -481,7 +584,7 @@ export function AccountsAdmin() {
         {accounts ? `${accounts.length} account(s); ${signedIn} session(s) open now.` : ""} Sign-ins, failed sign-ins
         and every change to an account are in the workbench's own log.
       </span>
-      <NewAccountForm onMade={load} />
+      <NewAccountForm onMade={() => changed(false)} />
       <WorkbenchLog />
     </div>
   );

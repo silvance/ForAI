@@ -27,6 +27,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+sys.dont_write_bytecode = True      # no compiled files in the folders verify_bundle.py checks
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from pydantic import BaseModel  # noqa: E402

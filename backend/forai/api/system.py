@@ -37,8 +37,8 @@ def _public_inference(settings: InferenceSettings) -> dict[str, Any]:
 
 
 @router.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "version": __version__}
+def health(state: AppState = Depends(get_state)) -> dict[str, str]:
+    return {"status": "ok", "version": __version__, "started_as": state.started_as}
 
 
 @router.get("/status")
@@ -155,7 +155,7 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state),
             if (role == "completion" and settings.think and info.capabilities
                     and "thinking" not in info.capabilities):
                 raise Invalid(f"the endpoint reports that model {name!r} has no thinking mode; set "
-                              "Thinking to the model's default or off",
+                              "\"Model reasoning (“thinking”)\" to Model default or Off",
                               code="inference_model_unsuitable")
         with tx(reg):
             save(reg, "inference", settings)

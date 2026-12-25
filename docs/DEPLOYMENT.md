@@ -42,16 +42,32 @@ does not read `forai.toml` or `data_dir`. See `docs/VALIDATION.md`.
 ## Configuration file
 
 `forai.toml` (see `forai.example.toml`) is read at start-up from the path given with
-`--config`, else from `FORAI_CONFIG`, else from the working directory. Each key can also
+`--config`, else from `FORAI_CONFIG`, else from the working directory. The start scripts give
+a `forai.toml` that lies beside the `scripts` folder as `--config`, so with them that file
+comes before `FORAI_CONFIG`. A relative path in it is meant from the folder the program was
+started in; the start scripts start it in the program's folder.
+
+Each key can also
 be set as an environment variable `FORAI_<KEY>` (lists separated by `;` on Windows, `:`
-elsewhere). Environment beats file.
+elsewhere). In `FORAI_ALLOWED_HOSTS` a `;` separates on every system, and a `:` inside the
+brackets of an IPv6 address never does: `127.0.0.1;[::1];forai.lab.example`. Environment beats
+file.
+
+**What is written wrongly stops the start**, with one sentence that names it: a file that is not
+valid TOML, a key that does not exist (with the key that was probably meant), a word where a
+number belongs, a number outside the limits given below, something other than true or false for
+a switch, an importer module that cannot be loaded. Nothing is changed to the nearest permitted
+value. **One thing cannot be noticed**: an environment variable `FORAI_...` that no key belongs
+to, such as a misspelled one, because scripts have variables of their own that begin so. Compare
+*Settings → Workstation policy* with what you set; it shows the listen address, accounts, the
+two inference switches, the import folders and the data directory.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `data_dir` | `forai-data` | registry, case folders, exports, temporary uploads |
 | `host` | `127.0.0.1` | listen address. Any other than this machine itself is refused at the start unless `accounts` is on and a certificate and key are set |
-| `port` | `8765` | listen port |
-| `allowed_hosts` | `127.0.0.1`, `localhost`, `[::1]` | accepted `Host` header names |
+| `port` | `8765` | listen port (1 to 65535) |
+| `allowed_hosts` | `127.0.0.1`, `localhost`, `[::1]` | accepted `Host` header names, without a port; an IPv6 address in brackets (they are added where they are missing) |
 | `accounts` | `false` | examiners sign in, and each acts under the examiner of their account ("Use by several examiners over a local network" below) |
 | `tls_certificate`, `tls_key` | *(none)* | certificate and private key for HTTPS (PEM files, the key without a password); both or neither. They are loaded before the start, which is refused when they cannot be used |
 | `session_idle_minutes` | `30` | with accounts: a session not used for this long ends (1 to 1440) |
@@ -59,12 +75,12 @@ elsewhere). Environment beats file.
 | `allow_lan_inference` | `false` | permit an inference endpoint on a private network address |
 | `allow_public_inference` | `false` | permit an endpoint on a public address. Leave off |
 | `import_roots` | *(empty)* | folders from which large files may be imported by path |
-| `max_concurrent_jobs` | `2` | simultaneous ingestion/indexing jobs |
-| `import_cache_mb` | `256` | memory, in MiB, an import may use to keep pages of the case database at hand. Used as needed, not reserved. `0` leaves SQLite's own default of about 2 MB. `scripts/measure_import.py --compare-cache` shows what it changes on a given machine; on the machines it was tried on (Linux, and a hosted Windows Server at 120,000 records) it changed nothing measurable |
-| `import_wal_mb` | `256` | how large the write-ahead log of a case database may grow during an import before it is moved into the database, in MiB of disk space beside the case. `0` leaves SQLite's own default of about 4 MB, with which every batch of an import also flushed the database to the disk: on the Windows machine measured that was nine tenths of an import's time (120,000 records: 180 s with `0`, 43 s with `256`). The log is moved when the import ends. `scripts/measure_import.py --compare-wal` shows what it changes on a given machine |
+| `max_concurrent_jobs` | `2` | background jobs that run at the same time, of all cases and examiners together: imports, embeddings, and every task on the other pages that is shown with a progress bar or as a job. At least 1; further ones wait |
+| `import_cache_mb` | `256` | memory, in MiB (0 to 65536), an import may use to keep pages of the case database at hand. Used as needed, not reserved. `0` leaves SQLite's own default of about 2 MB. `scripts/measure_import.py --compare-cache` shows what it changes on a given machine; on the machines it was tried on (Linux, and a hosted Windows Server at 120,000 records) it changed nothing measurable |
+| `import_wal_mb` | `256` | how large the write-ahead log of a case database may grow during an import before it is moved into the database, in MiB (0 to 65536) of disk space beside the case. `0` leaves SQLite's own default of about 4 MB, with which every batch of an import also flushed the database to the disk: on the Windows machine measured that was nine tenths of an import's time (120,000 records: 180 s with `0`, 43 s with `256`). The log is moved when the import ends. `scripts/measure_import.py --compare-wal` shows what it changes on a given machine |
 | `max_upload_bytes` | 64 GiB | largest browser upload (source file or case archive) |
 | `frontend_dist` | `frontend/dist` beside `backend/` | folder holding the built user interface; without it the API runs alone |
-| `extra_importer_modules` | *(empty)* | additional importer modules to load |
+| `extra_importer_modules` | *(empty)* | additional importer modules to load; one that cannot be loaded stops the start |
 
 `import_roots` empty means import by path is disabled. A path is checked against the
 roots when a file is registered and again every time it is read; network (UNC) and device
@@ -73,19 +89,20 @@ paths are refused.
 These are deliberately **not** editable from the UI: a change to where data may be sent
 or read from should require access to the machine's configuration, not a click.
 
-Settings that *are* in the UI (stored in `registry.db`, every change audited): examiner
-name/ID/organisation, provider type, endpoint address (checked against the policy above),
-chat model, embedding model, context window, maximum output tokens, temperature, seed,
-thinking on/off, keep-alive, timeouts, embedding batch size, optional embedding prefixes,
-number of passages retrieved, earlier conversation turns included as context, and the
-number of answers that may be generated at the same time (`max_concurrent_generations`,
-default 2; a further request is refused until one finishes or is cancelled).
+Settings that *are* in the UI are stored in `registry.db`, and every change is an entry of the
+workbench's own log: the examiner's name, identifier and organisation, and everything about
+the model server - provider type, endpoint address (checked against the policy above), API
+key, the chat, embedding and picture model, lengths, sampling, timeouts, embedding and
+retrieval, and how many answers are generated at the same time. `USER_GUIDE.md` §2, "Every
+setting", has each with its default and its limits. (The colours are kept by the browser.)
 
 When inference settings are saved, the endpoint address is checked against the policy
 and, if the endpoint answers, the chosen models are looked up: a model the endpoint does
 not offer, or one it serves from a remote host, is refused. If the endpoint cannot be
-reached the choice is saved and checked before each use. A stored API key is kept only
-while provider type and endpoint address are unchanged.
+reached the choice is saved and checked before each use. A model for pictures is refused
+unless the endpoint is Ollama's and reports that the model takes pictures. A stored API key is
+kept only while provider type and endpoint address are unchanged. It stands in `registry.db`
+as it was entered, not encrypted; the page and the log do not show it.
 
 Nothing about the model, the server address or the hardware is compiled in.
 
@@ -96,12 +113,16 @@ data_dir/
   registry.db                 list of cases, settings, workbench-level audit log
   forai.lock                  locked while the application runs (see below)
   cases/<case-uuid>/
-    case.db                   everything about one case (SQLite, WAL)
+    case.db                   everything about one case (SQLite, WAL: while the case is in
+                              use, case.db-wal and case.db-shm lie beside it)
     sources/<sha256>/<name>   staged copies of source files, marked read-only
     vectors/index_<id>.f32    embedding matrices
-  exports/                    case archives produced by "Export":
-                              <case number>_<UTC time>_<6 hex digits>.forai-case.zip
-  tmp/                        uploads and archives while they are received and checked
+  exports/                    what was written for use outside the workbench: case archives
+                              (.forai-case.zip), side-by-side translation files
+                              (.translation.html), files of reports (.report.html, .docx,
+                              .csv, .json), each named <case number>_<12 hex digits of the
+                              case's identifier>_<UTC time>_<6 hex digits>
+  tmp/                        case archives while they are received, checked or written
 ```
 
 * **One application per data directory.** The application locks `forai.lock` when it
@@ -114,8 +135,9 @@ data_dir/
   another installation can import and check. The archive holds the database and only the
   files the database refers to; sources registered by path are **not** in it and are
   listed in the manifest (`external_sources`) and in the export's warnings.
-* Export archives are not removed when a case is deleted. The delete response lists the
-  archives of that case still in `exports/`; remove them by hand if they must go.
+* What lies in `exports/` is not removed when a case is deleted. The page then says how many
+  files of that case are still there; remove them by hand if they must go. They hold text
+  from the evidence.
 * A case database written by an older version is brought up to date when it is opened.
   One written by a newer version is refused.
 * Put `data_dir` on local NVMe storage. Do not put it on a network share: SQLite's
@@ -166,7 +188,7 @@ relying on any of this:
 | model discovery | `GET /api/tags` | name, digest, size, family, quantisation, remote markers; capabilities and context length where the server lists them |
 | model details | `POST /api/show` | capabilities, trained context length, embedding length |
 | loaded models | `GET /api/ps` | shown on the dashboard |
-| chat | `POST /api/chat` | streaming NDJSON; `options.num_ctx`, `num_predict`, `temperature`, `seed`; `keep_alive`; optional `think`; `format` (JSON schema) for structured output (implemented in the provider, not used by any Phase 1 feature); `truncate: false` and `shift: false` (see below) |
+| chat | `POST /api/chat` | `options.num_ctx`, `num_predict`, `temperature`, `seed`; `keep_alive`; optional `think`; `truncate: false` and `shift: false` (see below). Questions on AI Analysis are streamed (NDJSON). Every task with a fixed reply structure (names, summaries, lists of contradictions, ratings, translations) is sent without streaming and with `format` (a JSON schema). A picture is sent as `images` with one message, to a model that reports `vision` only |
 | embeddings | `POST /api/embed` | batched `input` list, sent with `truncate: false`; a passage refused as too long is sent again alone with `truncate: true` |
 
 Things to know (statements about Ollama's own behaviour come from its documentation, or
@@ -209,32 +231,36 @@ you install):
   with the old digest are kept but no longer used, and indexing must be run again.
 * **Control tokens.** The server tokenises a whole prompt at once, so a chat template's
   control tokens are honoured wherever they stand, also inside a record (observed: a
-  record containing them replaced the model's answer). The workbench breaks every such
-  sequence in record-derived text before it is sent. No server setting was found that
-  does this; it does not depend on one.
+  record containing them replaced the model's answer). The workbench breaks the sequences
+  that are shaped like the control tokens it knows of in record-derived text before it is
+  sent. The list is of shapes and not complete: a template that marks turns with plain words
+  is not covered (`THREAT_MODEL.md`, T1). No server setting was found that does this.
 * **Choosing models.** Where the server says what a model can do, the workbench refuses
   a chat model that cannot chat, an embedding model that cannot embed, and "thinking" for
   a model without it (observed: the server answers such requests with HTTP 400 or 501).
-* Cancelling in the UI closes the HTTP stream to the endpoint. With the toy model a
+* Stopping an answer on AI Analysis closes the HTTP stream to the endpoint. A request of a
+  batch task (names, ratings, translations, summaries, pictures) is not broken off: the job
+  ends after it, and its reply is recorded. With the toy model a
   follow-up request was answered immediately afterwards, which is consistent with
   generation having stopped; with a large model on a GPU this has not been observed. The
   smoke script measures it by timing a follow-up request.
 
 ### OpenAI-compatible servers
 
-A local server that speaks `/v1/models`, `/v1/chat/completions` (SSE) and
-`/v1/embeddings` can be selected by choosing provider "OpenAI-compatible". The address may be given with
-or without a trailing `/v1`. This provider has been run against the scripted fake server
-and against the `/v1` routes of one Ollama server (0.40.25, toy models); no other server
-product has been tried and none is claimed to work.
-These routes do not report model digests, so runs record the model name only, and the
-context window is whatever the server was started with (the context-window setting is
-not sent). They also offer no way to make the server refuse input that does not fit:
-Ollama's `/v1/chat/completions` was observed to shorten an oversized prompt silently, and
-embeddings made this way cannot be checked for shortened passages. Every answer produced
-through such an endpoint carries a warning to that effect. Prefer the Ollama provider
-when the server is Ollama. The same address policy and the same refusal of remote models apply; this
-option does not make cloud APIs usable.
+A local server that speaks `/v1/models`, `/v1/chat/completions` (SSE) and `/v1/embeddings`
+can be selected by choosing provider "OpenAI-compatible". The address may be given with or
+without a trailing `/v1`. This provider has been run against the scripted fake server and
+against the `/v1` routes of one Ollama server (0.40.25, toy models); no other server product
+has been tried and none is claimed to work. These routes do not report model digests, so
+runs record the model name only, and the context window is whatever the server was started
+with (the settings for the context window, thinking and keeping the model loaded are not
+sent; the first is used to decide how much to give). Pictures are not given to a model
+through these routes. They also offer no way to make the server refuse input that does not
+fit: Ollama's `/v1/chat/completions` was observed to shorten an oversized prompt silently,
+and embeddings made this way cannot be checked for shortened passages. Every answer produced
+through such an endpoint carries a warning to that effect. Prefer the Ollama provider when
+the server is Ollama. The same address policy and the same refusal of remote models apply;
+this option does not make cloud APIs usable.
 
 ## Future: inference server on an isolated forensic LAN
 
@@ -244,7 +270,7 @@ Not supported yet, but the design leaves room for it:
    its LAN address and restrict access with the host firewall to the workstations'
    addresses. Ollama has no authentication of its own.
 2. On each workstation set `allow_lan_inference = true` and enter the server's IP address
-   in Settings → Inference.
+   in Settings → Inference server.
 3. Case data (prompts containing evidence text) then crosses that LAN unencrypted unless
    a TLS-terminating proxy is placed in front of Ollama. Only do this on a physically
    isolated network.
@@ -266,12 +292,13 @@ browser on the server ┘                 │
                                         └── data_dir
 ```
 
-**What has been tried:** the automated tests (two and more signed-in browsers against
-one application; a real server process with HTTPS and a certificate made for the tests;
-that process asked through this one Linux machine's own network address), and one pass with a real browser on the same Linux machine, over HTTP and over HTTPS.
-**What has not:** a second machine, a real network, IPv6, a browser on Windows, a certificate from a real
-certificate authority, more than a handful of sessions. Treat this section as how it is
-built, to be confirmed on the isolated network before casework.
+**What has been tried:** the automated tests (two and more signed-in browsers against one
+application; a real server process with HTTPS and a certificate made for the tests; that
+process asked through this one Linux machine's own network address), and one pass with a
+real browser on the same Linux machine, over HTTP and over HTTPS. **What has not:** a second
+machine, a real network, IPv6, a browser on Windows, a certificate from a real certificate
+authority, more than a handful of sessions. Treat this section as how it is built, to be
+confirmed on the isolated network before casework.
 
 ### Setting it up
 
@@ -314,9 +341,9 @@ built, to be confirmed on the isolated network before casework.
      itself). From anywhere else, and through the network address also on the server
      machine, the page says that it cannot be done there. `host = "::"` was not tried: the
      machines this was built and tested on have no IPv6.
-4. Start the workbench. Signed in as that administrator, make the examiners' accounts under **Settings →
-   Accounts**. Give each password to its owner in person: it has to be replaced at the
-   first sign-in, so that nobody else knows the password an examiner acts under.
+4. Start the workbench. Signed in as that administrator, make the examiners' accounts under
+   **Settings → Accounts**. Give each password to its owner in person: it has to be replaced
+   at the first sign-in, so that nobody else knows the password an examiner acts under.
 5. Allow the port through the server's firewall for the workstations' addresses only.
    The inference server stays reachable from the workbench server alone; examiners'
    browsers never talk to it.
@@ -334,12 +361,17 @@ turns at one workstation, each under their own name); no certificate is needed t
   identifier; a space stands in their place.
 * The sign-in name and the examiner identifier never change, and an account is never
   deleted, only disabled: old audit entries keep naming a person who existed.
+* The page **Settings → Accounts** makes accounts, changes a name or an organisation, gives a
+  role, disables and enables, and sets a password. Every change is an entry of the workbench's
+  log with the value before and after. Entries made under an earlier name keep it. The last administrator that is not disabled cannot be disabled or made an examiner.
 * Two roles. An **administrator** makes and changes accounts, sets the model settings,
   deletes cases and reads the workbench's own log. An **examiner** does everything else.
   **Every account can open every case**: there are no permissions per case.
 * A session ends when the examiner signs out or signs in again in the same browser,
   after `session_idle_minutes` without use, after `session_hours` in any case, when the
-  password is changed, when the account is disabled, and when the server is restarted.
+  password is set by an administrator or changed by the owner in another browser (the one in
+  which it was changed goes on), when the account is disabled, when the same account signs in
+  in an eleventh browser (the oldest session ends), and when the server is restarted.
   What was typed and not saved is lost then.
 * What an open page asks by itself is not use: its status line, the progress of a job,
   the lists it loads again because the job went on. The page marks such requests. A
@@ -366,7 +398,9 @@ turns at one workstation, each under their own name); no certificate is needed t
   failed sign-ins (the name only when it is an account's: people type passwords into the
   wrong field), wrong current passwords when somebody changes their own, every change to
   an account, and every file fetched from the exports folder (who, which file, its size;
-  logged when it is given, not when it has arrived). That page also compares the accounts
+  logged when it is given, not when it has arrived), settings of the model server, and cases
+  made, archived, reopened, exported, imported and deleted. The page shows the newest 200
+  entries; the log is in `registry.db`. It also compares the accounts
   as stored with what the log says was done to them and says when they differ.
 * A report lists who the entries of the case's log name (`USER_GUIDE.md` §17).
 
@@ -392,10 +426,56 @@ so that a script can give them; they end with 0 when it was done and with anothe
 and one sentence when it was not. Neither has been run on a Windows workstation; the
 Windows check that runs on every push starts both through `start-forai.bat`.
 
+## Commands and scripts
+
+Shown for Windows, run in the folder of the program. On Linux the scripts end in `.sh` and
+Python is `.venv/bin/python`.
+
+| Command | What it is for |
+| --- | --- |
+| `scripts\start-forai.bat` | starts the workbench and opens the browser. `--no-browser` leaves the browser closed; every other option is passed on (next table). `start-forai.ps1` takes `-Config FILE`, `-NoBrowser`, `-FirstAccount NAME` and `-ResetPassword NAME`. `start-forai.sh` opens a browser only with `--open-browser` |
+| `scripts\check-bundle.bat`, `scripts\install-offline.bat`, `scripts\verify_bundle.py`, `scripts\installation_record.py` | checking the bundle, installing, checking the installed files, the record of the installation: `OFFLINE_INSTALL.md` |
+| `scripts\validate-forai.bat` | the comparison with known answers: `VALIDATION.md` |
+| `.venv\Scripts\python scripts\smoke_ollama.py` | checks a real model server and the models you will use: `OFFLINE_INSTALL.md`. `--help` lists the options |
+| `.venv\Scripts\python scripts\measure_import.py --data-dir FOLDER` | how fast this machine imports, on the volume of that folder; removes what it wrote. `--rows N`; `--where` and `--profile` (where the time goes); `--compare-wal` and `--compare-cache` (what the two `import_` settings change); `--keep` |
+| `.venv\Scripts\python scripts\measure_case.py --data-dir FOLDER --records N` | makes a case of about that size from generated records and times nearly every request of the pages. `--json FILE` writes the figures; `--embed N`, `--dimensions N` and `--repeats N` limit what is done; `--keep`; `--try-index SQL` is for whoever changes the program. A million records take a long time and several gigabytes (`KNOWN_LIMITATIONS.md`, "At the size of a case") |
+| `.venv\Scripts\python scripts\demo.py` | the workbench with generated data and a scripted model, to look at the pages. `--port` (8765), `--fake-port`, `--data-dir` (a temporary folder), `--scale N` (more records), `--token-delay`. **Nothing it answers is analysis; never load real data there** |
+
+The options of the program itself, which the start scripts pass on:
+
+| Option | Meaning |
+| --- | --- |
+| `--config FILE` | the configuration file |
+| `--open-browser` | open the address in the browser when the server is ready and it is this server that answers there |
+| `--first-account SIGN-IN-NAME` | make the first account, then end ("Setting it up" above) |
+| `--reset-password SIGN-IN-NAME` | set a new password, then end ("A lost password" above) |
+| `--version` | print the version, then end |
+| `--help` | print the options, then end |
+
+A start that is refused says why in one sentence and ends with another number than 0:
+
+| Number | Why |
+| --- | --- |
+| 3 | a workbench is running on the data directory already (also: the server ended while it was starting) |
+| 4 | the configuration cannot be used: the file, a key, a value, the certificate, the listen address, an importer module |
+| 5 | the port cannot be used, mostly because another program is using it. Close that program, or set another `port` |
+
+The port is taken before anything in the data directory is touched, and with `--open-browser`
+the address is asked first whether it is this server that answers there. If it is not - on
+Windows another program can hold the same port for a part of the machine's addresses - the
+browser stays closed and the window says so.
+
+Windows PowerShell and the `.bat` files return that number. The `.bat` files wait for a key
+before their window closes; set `FORAI_NO_PAUSE=1` to run them unattended.
+
+What a browser shows as plain text instead of the page: `unexpected Host header` - the name or
+address typed is not in `allowed_hosts`; `this workbench answers only on the machine it runs
+on...` - another machine asked, and accounts or HTTPS are not on.
+
 ## Running as a service
 
 Not provided. Run it in the examiner's session with the launch script; stop it by closing
-the console window. Jobs that were running are marked interrupted at the next start and
-can be resumed by the examiner; they go on where they stopped. An answer that was being
-generated when the application stopped may have no run record; its `ai.run.started`
-audit entry remains.
+the console window. Jobs that were running are marked interrupted, at the latest at the next
+start, and can be resumed by the examiner (*Evidence → Jobs*); they go on where they
+stopped. An answer that was being generated when the application stopped may have no run
+record; its `ai.run.started` audit entry remains.

@@ -14,6 +14,7 @@ import { Empty, ErrorNote, Modal, Note, TsBadge } from "./common";
 import { ReviewControls } from "./ReviewControls";
 
 const PAGE = 100;
+const UNDATED_PAGE = 200;
 
 const DROPPED_LABEL: Record<string, string> = {
   unknown_label: "reference(s) to a message that was not supplied",
@@ -212,12 +213,38 @@ export function Conversation({
   const [items, setItems] = useState<CommMessage[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [undated, setUndated] = useState<CommMessage[]>([]);
+  const [undatedError, setUndatedError] = useState<unknown>(null);
+  const [undatedLoading, setUndatedLoading] = useState(false);
   const [focus, setFocus] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [asking, setAsking] = useState(false);
   const [from, setFrom] = useState("1");
   const [jobId, setJobId] = useState<number | null>(null);
   const token = useRef(0);
+  const undatedToken = useRef(0);
+
+  const loadUndated = useCallback(
+    async (keep: CommMessage[]) => {
+      undatedToken.current += 1;
+      const mine = undatedToken.current;
+      setUndatedLoading(true);
+      try {
+        const page = await post<CommMessagePage>(`${base}/messages`, {
+          undated: true,
+          position: keep.length + 1,
+          limit: UNDATED_PAGE,
+        });
+        if (undatedToken.current !== mine) return;
+        setUndated([...keep, ...page.items]);
+        setUndatedError(null);
+      } catch (err) {
+        if (undatedToken.current === mine) setUndatedError(err);
+      } finally {
+        if (undatedToken.current === mine) setUndatedLoading(false);
+      }
+    },
+    [base],
+  );
 
   const loadFrom = useCallback(
     async (position: number, keep: CommMessage[] = []) => {
@@ -240,10 +267,8 @@ export function Conversation({
     setUndated([]);
     setFocus(null);
     void loadFrom(1);
-    post<CommMessagePage>(`${base}/messages`, { undated: true, limit: 200 })
-      .then((page) => setUndated(page.items))
-      .catch(() => undefined);
-  }, [base, loadFrom]);
+    void loadUndated([]);
+  }, [base, loadFrom, loadUndated]);
 
   const jump = (position: number) => {
     setFocus(position);
@@ -344,11 +369,23 @@ export function Conversation({
               {p.name} · {formatCount(p.sent)}↑ {formatCount(p.received)}↓
             </span>
           ))}
+          {data.participants_total > data.participants.length ? (
+            <span className="muted">
+              The {formatCount(data.participants.length)} of {formatCount(data.participants_total)} participants with the
+              most messages.
+            </span>
+          ) : null}
         </div>
 
         {data.summaries.length ? (
           <div className="com-summaries">
-            <h3>Summaries written by a model ({data.summaries.length})</h3>
+            <h3>Summaries written by a model ({formatCount(data.summaries_total)})</h3>
+            {data.summaries_total > data.summaries.length ? (
+              <div className="muted">
+                The newest {formatCount(data.summaries.length)} of {formatCount(data.summaries_total)} are shown. All are in
+                the audit log.
+              </div>
+            ) : null}
             {data.summaries.map((summary) => (
               <Summary
                 key={summary.run_id}
@@ -376,7 +413,7 @@ export function Conversation({
             <Message key={message.artifact_id} message={message} focused={focus === message.position} onOpenRecord={onOpenRecord} />
           ))}
         </ol>
-        {next !== null ? (
+        {next !== null && next <= data.dated ? (
           <button className="btn small" onClick={() => void loadFrom(next, items)}>
             Show the next messages (from {next} of {formatCount(data.dated)})
           </button>
@@ -389,11 +426,23 @@ export function Conversation({
               In the order of the source. Where these belong in the conversation is not known, and they are not given to
               the model for a summary.
             </div>
+            {undated.length < data.undated ? (
+              <div className="muted" role="status">
+                {formatCount(undated.length)} of {formatCount(data.undated)} shown.
+              </div>
+            ) : null}
+            <ErrorNote error={undatedError} />
             <ol className="com-messages" aria-label="Messages without a usable time">
               {undated.map((message) => (
                 <Message key={message.artifact_id} message={message} focused={false} undated onOpenRecord={onOpenRecord} />
               ))}
             </ol>
+            {undated.length < data.undated ? (
+              <button className="btn small" disabled={undatedLoading} onClick={() => void loadUndated(undated)}>
+                Show the next messages without a usable time (from {formatCount(undated.length + 1)} of{" "}
+                {formatCount(data.undated)})
+              </button>
+            ) : null}
           </>
         ) : null}
       </div>

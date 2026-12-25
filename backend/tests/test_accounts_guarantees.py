@@ -50,7 +50,7 @@ from forai import audit
 from forai.__main__ import address_of
 from forai.audit import Actor
 from forai.auth import accounts, sessions
-from forai.config import AppConfig, load_config, reachable_here, start_refusal
+from forai.config import AppConfig, ConfigError, load_config, reachable_here, start_refusal
 from forai.db import core, tx
 from forai.main import create_app
 from forai.security import RequestGuard
@@ -1227,13 +1227,17 @@ def test_accounts_are_on_only_when_the_setting_says_so(value: str, on: bool) -> 
     assert load_config(env={}).accounts is False
 
 
-def test_the_settings_of_a_session_are_read_bounded_and_used(tmp_path: Path) -> None:
+def test_the_settings_of_a_session_are_read_and_used_and_refused_outside_their_limits(tmp_path: Path) -> None:
     def limits(idle: str, hours: str) -> tuple[int, int]:
         got = load_config(env={"FORAI_SESSION_IDLE_MINUTES": idle, "FORAI_SESSION_HOURS": hours})
         return got.session_idle_minutes, got.session_hours
 
     assert limits("7", "3") == (7, 3)
-    assert limits("0", "-1") == (1, 1) and limits("99999", "99999") == (1440, 168)
+    assert limits("1", "1") == (1, 1) and limits("1440", "168") == (1440, 168)
+    for idle, hours, named in (("0", "3", "1 to 1440"), ("1441", "3", "1 to 1440"),
+                               ("7", "0", "1 to 168"), ("7", "169", "1 to 168")):
+        with pytest.raises(ConfigError, match=named):
+            limits(idle, hours)
     config = load_config(env={})
     assert (config.session_idle_minutes, config.session_hours) == (30, 12)
     written = tmp_path / "forai.toml"
@@ -1491,7 +1495,7 @@ def test_a_configuration_that_cannot_be_read_is_one_sentence(tmp_path: Path) -> 
     assert "a Windows path is written with / or with \\\\ in place of each \\." in command(
         tmp_path, "--config", str(broken)).err
     one_refusal(command(tmp_path, "--config", str(tmp_path / "none.toml")), 4, "cannot be read")
-    one_refusal(command(tmp_path, env={"FORAI_PORT": "eight"}), 4, "cannot be read")
+    one_refusal(command(tmp_path, env={"FORAI_PORT": "eight"}), 4, "FORAI_PORT is not a whole number")
 
 
 def test_at_a_terminal_the_password_is_asked_for_without_showing_it(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -279,6 +279,86 @@ def test_duplicate_source_needs_confirmation(env, synthetic_dir: Path) -> None:
     assert second["record_count"] == 6 and second["duplicate_count"] == 6
 
 
+def _two_items(env, case: str) -> tuple[int, int]:
+    first, second = (env.ok(env.client.post(f"/api/cases/{case}/evidence", json={"evidence_number": number}),
+                            201)["id"] for number in ("E1", "E2"))
+    return first, second
+
+
+def test_the_item_chosen_at_the_import_is_the_datasets_and_none_means_none(env, synthetic_dir: Path) -> None:
+    case = env.make_case()
+    one, two = _two_items(env, case)
+    source = env.upload(case, synthetic_dir / "locations.tsv", evidence_item_id=one)
+    assert source["evidence_item_id"] == one
+    body = {"importer": "csv_generic", "options": {}, "mapping": {}, "allow_duplicate_source": True}
+    for said, linked in (({"evidence_item_id": None}, None), ({"evidence_item_id": two}, two), ({}, one)):
+        started = env.ok(env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest",
+                                         json={**body, **said}), 202)
+        env.wait_jobs(case)
+        dataset = next(d for d in env.ok(env.client.get(f"/api/cases/{case}/datasets"))["datasets"]
+                       if d["id"] == started["dataset_id"])
+        assert dataset["evidence_item_id"] == linked, said
+        assert {a["evidence_item_id"] for a in artifacts(env, case, dataset_ids=[dataset["id"]])} == {linked}
+        entry = env.ok(env.client.get(f"/api/cases/{case}/audit", params={
+            "action": "dataset.created", "newest_first": True, "limit": 1}))["entries"][0]
+        assert json.loads(entry["payload_json"])["evidence_item_id"] == linked
+    assert env.ok(env.client.get(f"/api/cases/{case}/audit/verify"))["ok"]
+
+
+def test_a_file_given_again_says_under_which_item_it_is_registered(env, synthetic_dir: Path) -> None:
+    case = env.make_case()
+    one, two = _two_items(env, case)
+    path = env.tmp / "imports" / "locations.tsv"
+    path.write_bytes((synthetic_dir / "locations.tsv").read_bytes())
+    first = env.upload(case, path, evidence_item_id=one)
+    assert not first["already_registered"] and "notice" not in first
+
+    def by_path(item: int | None) -> dict:
+        return env.ok(env.client.post(f"/api/cases/{case}/sources/path",
+                                      json={"path": str(path), "evidence_item_id": item}), 201)
+
+    for again in (env.upload(case, path, evidence_item_id=two), by_path(two)):
+        assert again["id"] == first["id"] and again["evidence_item_id"] == one
+        assert again["evidence_choice_ignored"] is True
+        assert "already registered in this case, under evidence item E1." in again["notice"]
+        assert "Your choice of evidence item E2 was not applied" in again["notice"]
+        assert "choose it under Dataset details" in again["notice"]
+    for same in (env.upload(case, path, evidence_item_id=one), env.upload(case, path), by_path(None)):
+        assert same["evidence_choice_ignored"] is False and "not applied" not in same["notice"]
+        assert "under evidence item E1." in same["notice"]
+    # The registration and its one entry in the log are as they were.
+    listed = env.ok(env.client.get(f"/api/cases/{case}/sources"))["sources"]
+    assert [(s["id"], s["evidence_item_id"]) for s in listed] == [(first["id"], one)]
+    assert len(env.ok(env.client.get(f"/api/cases/{case}/audit", params={
+        "action": "source.registered"}))["entries"]) == 1
+
+    other = env.tmp / "other.csv"
+    other.write_text("a,b\n1,2\n", encoding="utf-8")
+    env.upload(case, other)
+    again = env.upload(case, other, evidence_item_id=two)
+    assert "under no evidence item." in again["notice"] and again["evidence_choice_ignored"] is True
+
+
+def test_a_file_no_importer_recognises_is_read_by_the_one_the_examiner_chooses(env) -> None:
+    case = env.make_case()
+    unknown = env.tmp / "service.dat"
+    unknown.write_bytes(b"service started\nservice stopped\n")
+    source = env.upload(case, unknown)
+    preview = f"/api/cases/{case}/sources/{source['id']}/preview"
+    refused = env.ok(env.client.post(preview, json={}), 422)["error"]
+    assert refused["code"] == "importer_not_recognised" and "choose one explicitly" in refused["message"]
+    offered = {i["name"] for i in env.ok(env.client.get("/api/importers"))["importers"]}
+    assert {"csv_generic", "text_lines"} <= offered
+    shown = env.ok(env.client.post(preview, json={"importer": "text_lines"}))
+    assert shown["candidates"] == [] and shown["importer"]["name"] == "text_lines" and shown["records"]
+    env.ok(env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest", json={
+        "importer": "text_lines", "options": shown["options"], "mapping": {}}), 202)
+    env.wait_jobs(case)
+    entry = env.ok(env.client.get(f"/api/cases/{case}/audit",
+                                  params={"action": "dataset.created"}))["entries"][0]
+    assert json.loads(entry["payload_json"])["importer"] == "text_lines"
+
+
 def test_withdrawn_dataset_is_hidden_not_deleted(env, synthetic_dir: Path) -> None:
     case = env.make_case()
     dataset = env.ingest(case, synthetic_dir / "locations.tsv")

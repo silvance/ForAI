@@ -1,24 +1,24 @@
 # Offline installation
 
 The workbench is meant to run on a workstation with no route to the internet. Everything
-it needs is prepared on a connected machine, checked, and carried across.
+it needs is prepared on a connected machine, checked, and carried across. This document is the
+procedure: numbered steps, what you should see at each, and what to do if you do not. At its end
+there is a record to complete, sign and keep. `docs/VALIDATION.md` goes on from there in the
+same way.
 
-> **Status – what has been tried.** On a hosted Windows Server 2025 machine (GitHub
-> Actions, every push): building the Windows bundle into a folder with a space in its
-> name, `install-offline.bat` through the Python launcher and with `-Python`, a second run
-> of the installer over the existing environment, `start-forai.ps1` and
-> `start-forai.bat`, the refusal of a second copy on the same data directory, and
-> `scripts\demo.py` with the fake model to a case that passes verification
-> (`.github/scripts/windows-install-check.ps1`). On Linux: building the bundle for
-> Windows and for Linux, checking it with `verify_bundle.py`, and an offline installation
-> from the Linux bundle followed by the demonstration.
+> **Status – what has been tried.** On a hosted Windows Server machine (GitHub Actions, on every
+> push) the project's check builds the Windows bundle into a folder with a space in its name and then
+> goes through the steps below in their order (`.github/scripts/windows-install-check.ps1`): it
+> takes the sentences you should see from the tables in this document and looks for them in what the
+> scripts print. On Linux: the steps under "On Linux", by hand, in a folder with a space in its name.
 >
-> **What has not been tried.** Windows 10 or 11, and any workstation: the Windows
-> machine was a hosted server image with a network connection (pip ran with the package
-> index disabled, which is not the same as a machine with no network). No bundle was
-> carried from one machine to another. Ollama was never run on Windows, and no GPU was
-> available anywhere. Treat the first installation on the workstation as a test of these
-> instructions, run the install check there (below), and report problems.
+> **What has not been tried.** `check-bundle.bat`, the installer in its present form and the update had not
+> yet been run on Windows when this was written: `CHANGELOG.md` says what was run where. Windows 10 or 11, and any workstation: the Windows machine was a
+> hosted server image with a network connection (pip ran with the package index disabled, which is
+> not the same as a machine with no network). It has a Python before the installation; that the
+> first check needs none is tried there by hiding it. No bundle was carried from one machine to
+> another. Ollama was never run on Windows, and no GPU was available anywhere. Treat the first
+> installation on the workstation as a test of these instructions, and report problems.
 
 ## What you need to stage
 
@@ -29,23 +29,50 @@ it needs is prepared on a connected machine, checked, and carried across.
 | Ollama for Windows installer | ollama.com download page | verify the publisher signature before transfer |
 | Model files | see "Models" below | several GB each |
 
-Record the SHA-256 of each item on the connected side and check it again after transfer.
+## What protects the bundle, and what does not
 
-## 1. Build the bundle (connected machine)
+There are three checks, and they are worth different things:
+
+| Check | Made with | Shows | Does not show |
+| --- | --- | --- | --- |
+| the SHA-256 of `offline-bundle.zip` against the page printed when it was built (step 5) | `Get-FileHash`, a command of Windows | that the archive is, bit for bit, the one that was built | anything, if the value came on the same medium as the archive |
+| `scripts\check-bundle.bat` (step 6) | Windows PowerShell 5.1, which Windows has. No Python | that the unpacked files are those of the list `SHA256SUMS.txt`: none changed, missing, or added where it could be run | that the list, or this script, is the one that was built. **Whoever changes a file and its line in the list is not noticed** - unless you compare the list's own SHA-256 with the printed one, or give it with `-ListSha256` |
+| `scripts\verify_bundle.py` (inside step 8, and any time later) | Python | the same as `check-bundle.bat`: the same rules, in the same words | the same |
+
+So the anchor is the printed page: carry it by another way than the bundle. If you carry a folder
+instead of the archive, compare the SHA-256 of `SHA256SUMS.txt`, `scripts\check-bundle.bat` and
+`scripts\check-bundle.ps1` with the page (with `Get-FileHash`) before you run step 6.
+
+What counts as a problem: a listed file that is missing or changed; a file, or a link to a folder,
+that is not listed under `backend`, `frontend`, `samples`, `scripts` or `wheels` (what is there can
+be run or installed); a line of the list that is not a hash and a name, that names something outside the
+folder (`..\`, a drive letter, an absolute path) or a file a second time; a list that names
+another number of files than `BUNDLE_MANIFEST.json` says, because it was cut. Line ends of Windows or
+of Linux in the list are both accepted. A file elsewhere that is not listed is only mentioned: your
+`forai.toml`, reports you saved. So is a folder the bundle does not have, once and without looking
+into it: `.venv`, `forai-data`, `installation-records`. **`.venv` is therefore not checked by anything
+after the installation.** The exit code is 0 for no problem, 1 for at least one, 2 if the check could
+not be made.
+
+## On the connected machine
 
 Requirements: Git, Python 3.11+ **with pip**, Node.js 20+ with npm. The builder calls
 `python -m pip download`, so run it with an ordinary Python installation or a `venv`
 environment; an environment created by `uv` has no pip and the builder stops with a
 message saying so.
 
-```
-git clone <repository> forai && cd forai
-cd frontend && npm ci && npm run build && cd ..
-python scripts/build_offline_bundle.py --target windows --python-version 3.12 --zip
-```
+| Step | What you do | What you should see | If not |
+| --- | --- | --- | --- |
+| 1 | `git clone <repository> forai`, `cd forai\frontend`, `npm ci`, `npm run build`, `cd ..` - for an update, `git pull` instead of the clone and the rest again | the folder `frontend\dist` | read npm's message; it needs the network and Node.js 20 or newer |
+| 2 | `python scripts\build_offline_bundle.py --target windows --python-version 3.12 --zip` | `bundle written to ...`, `SHA-256 of offline-bundle.zip: ...`, `SHA-256 of SHA256SUMS.txt: ...` | the builder says in one sentence what is missing, and leaves `BUNDLE_INCOMPLETE.txt` in the folder: do not use it. A line that begins with "not as in that commit" names a file you changed: for casework, build from an unchanged checkout |
+| 3 | print `offline-bundle-hashes.txt`, which stands beside the archive. For the Python installer, and Ollama's and the models if you use them: `Get-FileHash <file>` in PowerShell, and write the value on the page. Date and sign it | the two values of step 2 on the page | build again |
+| 4 | carry the archive and the installers across by your laboratory's procedure for moving software onto the forensic network (write-once media, scanned and logged), and the page separately | | |
+
+What the builder does, and what to know of it:
 
 * `npm ci` installs exactly the versions in `frontend/package-lock.json`. Node.js is
-  needed only here; the offline machine never runs it.
+  needed only here; the offline machine never runs it. The builder refuses an interface that is
+  older than its sources, and to run without one unless `--allow-missing-ui` is given.
 * Python dependencies are downloaded as wheels for the *target* platform with
   `pip download --require-hashes`: a file whose SHA-256 is not in
   `backend/requirements.lock.txt` is rejected. Lock entries that apply only to another
@@ -53,63 +80,93 @@ python scripts/build_offline_bundle.py --target windows --python-version 3.12 --
   machine running the builder, and the builder then checks that the downloaded wheels
   need nothing that is missing; if they do it fails rather than produce a bundle that
   would not install.
-* The result is `offline-bundle/` (and `offline-bundle.zip`) with a `SHA256SUMS.txt`
-  covering every file and a `BUNDLE_TARGET.txt` naming the platform and Python version.
-  The script prints the hash of the zip; write it down.
-* While the bundle is being built the folder contains `BUNDLE_INCOMPLETE.txt`. If that
-  file is present, the build did not finish: do not transfer the folder.
-* The built UI must exist (`frontend/dist`); the builder refuses to run without it unless
-  `--allow-missing-ui` is given.
+* `BUNDLE_MANIFEST.json` in the bundle says what it was built from: the version of the workbench, the
+  commit and the files that differ from it, the platform and Python version, the hashes of the two
+  lock files, each wheel with its version and hash. It names neither the building machine nor its
+  user or folders, and holds no time. In a git checkout, files that git ignores are left out.
+* **The same checkout gives the same bundle.** Two builds from one checkout on one Linux machine, into two
+  folders, gave the same `SHA256SUMS.txt` and the same archive, bit for bit; the Windows check compares two
+  builds as well. The line ends of text files do not depend on the settings of git, and the
+  archive holds no times and is not compressed. It can still differ between machines, for
+  two reasons: the interface is built by the Node.js and npm of that machine, and pip chooses among the
+  wheels the lock file permits; a build on Windows was not compared with one on Linux. The name
+  of the output folder stands in the archive, so keep `--output`'s last part the same.
+* The output folder is cleared first, but only if it holds nothing except a bundle: a folder in
+  which the workbench was installed is refused, because there may be cases in it.
+* Other targets: `--target linux`, `--target linux-arm64`, `--target macos-arm64` (for a
+  future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset.
 
-Other targets: `--target linux`, `--target linux-arm64`, `--target macos-arm64` (for a
-future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset.
+## On the offline workstation
 
-## 2. Transfer
+Commands are typed in Windows PowerShell; a `.bat` file can be double-clicked instead (it waits for a
+key at its end; set `FORAI_NO_PAUSE=1` to run it unattended). In the table `VALUE` is the SHA-256 of
+`SHA256SUMS.txt` on the printed page, and `...` stands for what differs from machine to machine.
 
-Use your laboratory's procedure for moving software onto the forensic network
-(write-once media, scanned and logged). Check the zip against the recorded hash before
-unpacking it.
+| Step | What you do | What you should see | If not |
+| --- | --- | --- | --- |
+| 5 | `Get-FileHash offline-bundle.zip`, and the same for the Python installer. Then unpack the archive to a short path that is not synchronised to a cloud, e.g. `Expand-Archive offline-bundle.zip -DestinationPath C:\ForAI`; the folder `C:\ForAI\offline-bundle` is "the folder" below | the values on the printed page (small and capital letters are the same) | do not unpack or run it. Copy it again; if it still differs, find out why before anything else |
+| 6 | in the folder: `scripts\check-bundle.bat -ListSha256 VALUE` | `... files listed, 0 problem(s)`, `Every file is as the list says. The list has the SHA-256 that was given.` Without the value it shows the one to compare with the page | each problem has a line. Remove the folder and unpack again; if it is the same, treat the archive as in step 5. If no line about listed files appears, nothing was checked: see "If the scripts do not run" |
+| 7 | install Python with the staged installer ("Install for all users" and the `py` launcher are recommended; adding it to PATH is not required). Then `py -3.12 --version` | `Python 3.12...` | install the version `BUNDLE_TARGET.txt` names, 64-bit; the wheels fit no other |
+| 8 | `scripts\install-offline.bat -ListSha256 VALUE` | `Using 64-bit Python ...`, `... files listed, 0 problem(s)`, `Creating virtual environment...`, `The installation record is in ...`, `Every one of the ... comparisons made agreed.`, `Installation finished.` | it stops at the first thing that is wrong and says it in one sentence after `ERROR:`. If a first installation says `Reusing the existing virtual environment.`, somebody put a `.venv` there: remove the folder and go back to step 5 |
+| 9 | open `forai.toml` in the folder with a text editor and set `data_dir` to a full path on the evidence volume, e.g. `data_dir = "E:/ForAI/data"`. `docs\DEPLOYMENT.md` has every setting | | left as it is, the cases go into `forai-data` inside the folder |
+| 10 | `scripts\start-forai.bat`; the console window stays open while the workbench runs | `Starting ForAI Workbench. Close this window to stop it.` and the workbench in the browser at 127.0.0.1:8765, which asks for the examiner | the window gives the reason in one sentence. `already running on the data directory` means that another copy uses the same `data_dir` |
+| 11 | a validation run, by the steps of `docs\VALIDATION.md`: `scripts\validate-forai.bat --record D:\Records\2025-06-02` | `Every one of the ... comparisons made agreed.` | "When something differs" there. Not for casework until it is explained |
+| 12 | only if you use a language model: "Ollama and models" below | what is said there | the workbench can be used without one |
+| 13 | open `installation-record.html` in the folder step 8 named, compare the SHA-256 in it with the one step 8 printed, print it, fill in the lines at the end and sign. Keep it with the page of step 3 and the record of step 11 | | the two files do not belong together; run step 8 again, which writes a new record |
 
-## 3. Install on the offline workstation
-
-1. Install Python with the staged installer. "Install for all users" and the `py`
-   launcher are recommended; adding Python to PATH is not required.
-2. Unpack the bundle to a folder of your choice, for example `C:\ForAI`. Avoid folders
-   that are synchronised or backed up to cloud storage.
-3. Run `scripts\install-offline.bat` (or `scripts\install-offline.ps1` from PowerShell).
-   It:
-   * checks that the 64-bit Python named in `BUNDLE_TARGET.txt` is installed (through the
-     `py` launcher, or the interpreter given with `-Python <path to python.exe>`);
-   * verifies every file against `SHA256SUMS.txt` (`scripts\verify_bundle.py`; a file
-     that is not listed counts as a problem under `backend\`, `frontend\`, `scripts\`
-     and `wheels\`, and is only mentioned elsewhere);
-   * creates `.venv` inside the folder, or reuses one made with the same Python;
-   * installs the bundled wheels with `--no-index --require-hashes` and without a pip
-     cache (pip cannot reach a package index even if a network were present);
-   * runs `python -m forai --version` as a check;
-   * creates `forai.toml` from `forai.example.toml` if there is none.
-
-   The `.bat` wrapper waits for a key press when it finishes and returns the installer's
-   exit code; set `FORAI_NO_PAUSE=1` to run it unattended.
-4. Edit `forai.toml`. At minimum set `data_dir` to a folder on the evidence volume, e.g.
-   `data_dir = "E:/ForAI/data"`. See `docs/DEPLOYMENT.md` for every setting.
-5. Start with `scripts\start-forai.bat`. A console window stays open while the workbench
-   runs; the UI opens at `http://127.0.0.1:8765/`. `start-forai.bat --no-browser` starts
-   it without opening a browser window. Only one workbench can run on a data directory;
-   a second one stops with one sentence saying that another is already running on that
-   data directory.
+What the installer does (step 8), in this order: finds the 64-bit Python named in
+`BUNDLE_TARGET.txt` (through the `py` launcher, or the interpreter given with
+`-Python <path to python.exe>`); makes the check of step 6 once more with `verify_bundle.py`; creates `.venv`
+inside the folder, or reuses one made with the same Python; installs the bundled wheels with
+`--no-index --require-hashes` and without a pip cache (pip cannot reach a package index even if a
+network were present); asks the program for its version; creates `forai.toml` from
+`forai.example.toml` if there is none; writes the installation record. It returns 0 only if all of
+that went well. `-Record <folder>` puts the record elsewhere, `-NameMachine` puts the machine's name
+into it.
 
 The installer and the application write only inside the bundle folder (`.venv`,
-`forai.toml`, and the data directory if `data_dir` is left at its default, which is
-`forai-data` inside the folder) and in the data directory you configure. The start
-scripts set `PYTHONDONTWRITEBYTECODE`, so no compiled Python files are written into the
-hash-checked source folders. Python and Windows may write their own caches or logs
+`forai.toml`, `installation-records`, `validation-records`, and the data directory if `data_dir` is left
+at its default) and in the data directory you configure. No compiled Python files are written into the
+hash-checked folders by the scripts of the bundle. Python and Windows may write their own caches or logs
 elsewhere; that has not been examined. To remove the software, delete the folder. Case
 data stays in the data directory until you delete it.
 
-## 4. Ollama
+### If the scripts do not run
 
-1. Install Ollama with the staged installer.
+Windows may refuse them: a policy that permits only signed scripts applies in spite of
+the `-ExecutionPolicy Bypass` in the `.bat` files, and one that restricts the language of PowerShell stops
+`check-bundle.ps1` at its first step. The scripts are not signed. That is for whoever administers the workstation
+to decide; do not work around it. Step 5 needs no script and is the stronger check.
+
+### The installation record
+
+`installation-record.json`, and `installation-record.html` for people, which holds the hash of the first. They
+hold what the program that wrote them compared itself, at that time: the list with the value given, if one was
+given; the files of the bundle with the list; the installed packages with the wheels, by name and version;
+the version the program answers with. Beside that: what the manifest says of the bundle, the versions
+of Python and of the operating system, and what is in the folder that is not of the bundle. What a person
+did stands nowhere until you write it into the lines at the end:
+
+```
+Machine (inventory number)
+SHA-256 of the archive, compared with the page printed when it was built
+Checked with check-bundle before anything was installed (date, outcome)
+Python installer: version, SHA-256, compared with what
+data_dir set to, and who may read that folder
+Validation run: folder of its record, outcome
+Ollama and models, if used: versions, SHA-256
+Differences, and what was decided
+Installed by (name, function)
+Date
+Signature
+```
+
+The record itself says what it does not show. It is no statement that the installation is fit for
+any use: that is decided by your laboratory. An installation that did not come to its end writes none.
+
+## Ollama and models
+
+1. Compare the installer with its hash (as in step 5), then install Ollama with it.
 2. **Before first use**, set these system environment variables for the account that runs
    Ollama (System Properties → Environment Variables), then restart Ollama:
 
@@ -146,19 +203,7 @@ You also need an **embedding model** for semantic search (for example a multilin
 embedding model if the evidence is multilingual). Without one, full-text, keyword and
 regular-expression search and chat over full-text retrieval still work.
 
-## 5. Verify the installation
-
-First, without a model: compare what this installation gives for files with known contents
-with the right answers. It takes a few minutes and uses neither your cases nor `forai.toml`:
-
-```
-scripts\validate-forai.bat --record D:\Records\2025-06-02
-```
-
-`Every one of the ... comparisons made agreed.` is the expected end. Sign the page it writes
-(`validation-record.html`) and keep it with the installation record. `docs/VALIDATION.md` has
-the steps, what to do when something differs, what such a run does **not** show, and how to add
-exports of your own tools.
+### Verify the installation with a model server
 
 With Ollama running and models present:
 
@@ -181,14 +226,11 @@ models and with one small real chat and embedding model (all checks passed), nev
 a model of the intended size, never on a GPU and never on Windows (no Ollama server has been run on Windows at all). Until it has passed on the target
 machine with the models you will use, behaviour with real models is unverified.
 
-The install check that runs on the hosted Windows machine can be repeated on the
-workstation. It needs PowerShell 7 (`pwsh`) and a copy of the repository for the script
-itself, which is not part of the bundle; it uses port 8765 and 8799, creates one
-synthetic case in the bundle's data directory and a `demo data` folder beside the bundle:
+## Looking at the installation again
 
-```
-pwsh .github\scripts\windows-install-check.ps1 -Bundle "C:\ForAI"
-```
+`scripts\check-bundle.bat` can be run again at any time to see that the program files are still those of the
+list. If it names files in folders called `__pycache__`, somebody started a program of the
+folder by hand with Python; delete these folders and check again.
 
 How fast this workstation imports records, on the volume that will hold the cases:
 
@@ -208,16 +250,57 @@ scanning of the data directory before anything else; whether to exclude that fol
 a decision for whoever is responsible for the workstation, not something the workbench
 does.
 
-`python scripts\verify_bundle.py` can be run again at any time to confirm that the
-installed program files still match `SHA256SUMS.txt`.
+The install check that runs on the hosted Windows machine can be repeated on the
+workstation. It needs PowerShell 7 (`pwsh`) and a copy of the repository for the script
+itself, which is not part of the bundle; it uses port 8765 and 8799, creates one
+synthetic case in the bundle's data directory and a `demo data` folder beside the bundle:
+
+```
+pwsh .github\scripts\windows-install-check.ps1 -Bundle "C:\ForAI\offline-bundle"
+```
 
 Then, in the UI: create a test case, import `samples\synthetic\data\messages.csv`, run a
-search, build the semantic index, ask a question, and open **Audit Log → Verify**.
+search, build the semantic index, ask a question, and open **Audit Log**, **Verify log and records**.
 
-## Updating
+## Updating an installation that has cases
 
-Build a new bundle, verify and unpack it to a **new** folder, copy `forai.toml` across,
-and start it. A case database written by an older version is migrated forward
-automatically the first time the case is opened; export each case (`Cases → Export`)
-before the first start of a new version, because databases are not migrated backwards
-and an older version refuses a database written by a newer one.
+The new version goes into a **new** folder. What is replaced is the program; what is kept is the data
+directory with the cases, and `forai.toml`. The old folder stays as it is until the last step.
+
+| Step | What you do | What you should see | If not |
+| --- | --- | --- | --- |
+| U1 | in every case, open **Evidence**: let running imports finish; resume those that were interrupted, or withdraw the dataset | no import that is running, interrupted or failed | **an import that was interrupted under an earlier version of its importer cannot be resumed after the update.** The dataset then has to be withdrawn and the file imported again. `CHANGELOG.md` names the importers whose version changed |
+| U2 | in every case, open **Audit Log**, press **Verify log and records**, and write down the number and hash of the head. Then **Cases**, **Export** | `No problems found.` | do not update before it is explained: afterwards nobody can tell what the update did |
+| U3 | close the window of the workbench, and copy the whole data directory to another place | | a database is never migrated backwards: this copy is the only way back to the old version |
+| U4 | steps 1 to 8 with the new bundle, in a new folder | as there | as there; the old installation is untouched and can be started again |
+| U5 | copy `forai.toml` from the old folder over the one in the new folder. `data_dir` must be the full path of the existing data directory. If it was left at `forai-data`, that is the folder `forai-data` *inside the old folder*: write its full path | | the new version starts with no cases: it looks at an empty data directory. Stop it and correct `data_dir`; nothing is lost |
+| U6 | `scripts\start-forai.bat` in the new folder | `Starting ForAI Workbench. Close this window to stop it.`, and every case in the list under **Cases** | `already running on the data directory`: the old one still runs. For a list without the cases see U5 |
+| U7 | open every case, which brings its database to the new version, and repeat U2 | `No problems found.`, and in the log the entry with the number and hash you wrote down | keep both folders and the copy, and do not go on with the case |
+| U8 | steps 11 and 13 in the new folder: a new validation run, a new record | as there | as there |
+| U9 | when everything agreed, remove the old folder - **not if the data directory is inside it** | | |
+
+An older version refuses a database written by a newer one. To go back, stop the new version, put the copy of U3
+in the place of the data directory, and start the old folder; what was done since is lost.
+
+The Windows check goes through U3 to U8 with the same version twice. That a case written by an earlier version
+opens and verifies is tried by the test suite with one stored case, on Windows and Linux; a whole update from
+one version to another was not tried.
+
+## On Linux
+
+The same steps with other commands; there is no installer script. `VALUE` is again the SHA-256 of the list on the
+printed page. This is how it was tried, with Python 3.12:
+
+```
+sha256sum offline-bundle.zip                                    # step 5
+unzip offline-bundle.zip && cd offline-bundle
+sha256sum SHA256SUMS.txt && sha256sum --check --quiet SHA256SUMS.txt   # step 6, without Python
+python3.12 -I scripts/verify_bundle.py --list-sha256 VALUE      # step 6, also what is not listed
+python3.12 -I -m venv .venv                                     # step 8
+.venv/bin/python -I -m pip install --no-index --find-links wheels --require-hashes --only-binary=:all: \
+    -r backend/requirements.lock.txt
+cp forai.example.toml forai.toml
+.venv/bin/python -I scripts/installation_record.py --new-record --list-sha256 VALUE
+scripts/start-forai.sh                                          # step 10
+scripts/validate-forai.sh                                       # step 11
+```

@@ -148,7 +148,8 @@ export function Legend() {
       <span className="badge confirmed">
         <Icon name="check" /> Examiner-confirmed
       </span>
-      <span>An examiner has reviewed the answer and recorded a decision. Only this is a confirmed finding.</span>
+      <span>An examiner checked this answer and confirmed it. It is still a model&apos;s answer, not a finding: a finding is what
+        you write yourself, under Notes.</span>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -54,6 +55,9 @@ class AppState:
     # Taken before a transaction of the registry, never inside one; nothing is hashed
     # while it is held.
     account_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Made anew at every start and given by /api/health: by it the start command knows
+    # that what answers at an address is this server and not another program.
+    started_as: str = field(default_factory=lambda: secrets.token_hex(16))
 
     def busy(self, case_uuid: str) -> str | None:
         """Why the case cannot be archived, exported or deleted right now, if it cannot."""

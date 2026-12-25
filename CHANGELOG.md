@@ -10,6 +10,137 @@ versioning once a first release is tagged.
 
 Plan and order of work: `docs/PHASE4_PLAN.md`.
 
+#### The documents read against the code (package 5)
+
+* The user guide, the deployment guide, `README.md` and the comments of `forai.example.toml` were
+  read sentence by sentence against the program by somebody who had not written them: about 930
+  statements (an estimate: sentences and table rows, counted by a program). Most were compared with
+  the code; what a page shows was compared with the page in a browser, on synthetic data and
+  with the scripted model.
+* **About 50 were untrue or not borne out, and are corrected** (also an estimate; most of them in
+  the user guide). They were of these kinds: a control that does not exist or has another name (a
+  filter for withdrawn datasets; an administrator who changes an examiner's name; "Start the
+  import"); a protection said to be wider than it is (an archive whose log and records disagree was said to
+  be refused: it is imported and shown with "PROBLEMS FOUND"); advice that does not work (mapping
+  the text of a log line as its timestamp); a limit or an exception not mentioned (fields left out
+  of the searchable text, pinned records that stay pinned, numbers read as times whose unit is
+  taken from their length, the forms of telephone number that are found); sentences from the time
+  of phase 1.
+* **Added, because it was missing**: the dashboard; every setting of the page with its default and
+  limits; evidence items and that a dataset's item is fixed at import; the choices of the import
+  dialog and of the search; conversations, retrieval and pins in AI Analysis; what a report is
+  chosen from; about 25 messages with what to do about them; every command with its options and the
+  exit codes; what happens to a misspelled key or a number outside its limits in `forai.toml`;
+  `frontend_dist` in the example file.
+* `docs/KNOWN_LIMITATIONS.md` held passages that later phases had made untrue (two formats, one
+  workflow with a model, one examiner, no reports); corrected. What the reading found in the
+  program itself was not changed with the documents; what an examiner has to know of it is
+  listed there or in the guide.
+* `tests/test_documents_and_code.py` compares what needs no reader: configuration keys, the settings
+  of the page with their limits, navigation and shortcuts, quoted messages, options of the
+  commands. Each comparison was seen to fail on a changed copy.
+* Not read: the installation guide (being revised separately) and the design documents, except where
+  one of the documents above rests on them. Not looked at: anything on Windows, and any real
+  model.
+
+##### What the reading found in the code
+
+Each was reproduced first, and has a test that fails without the fix; the guides say what is
+true now.
+
+* **"— not linked —" in the import dialog was ignored** for a file registered with an evidence
+  item: the dataset was linked to that item. What the dialog shows is now what the dataset gets,
+  also none. A request that says nothing about the item still takes the file's.
+* **A file given again under another evidence item** kept the first one without a word. The answer
+  and the import dialog now name the item it is registered under and say that the choice was not
+  applied, and where to choose one for the dataset.
+* **A file no importer recognised could not be imported**, although the message asked for a choice.
+  The dialog offers every importer, also in place of the one that was guessed. While the chosen one cannot
+  read the file, nothing can be started; before, the options of the last one that could stayed.
+* **A conversation showed 200 of its messages without a usable time** and did not say that there
+  were more. It says how many of how many, and offers the next until all are shown.
+* **A translation by writing system passed over records in silence.** What is counted is the
+  searchable text, with the names of the fields and without a field left out at the import; the page now says that.
+  The queue, the dialog and the result of the job say how many records the choice leaves out and
+  whether the field itself was counted, and the job names every other reason for a record not
+  given. The count itself did not change, so existing counts stay valid.
+* **A selection longer than a quotation can be** (4,000 characters) was dropped without a word;
+  the dialog says so where the quotation would stand.
+* **An administrator can change an account's name and organisation** on the Settings page, as its
+  text has always said. The workbench's log on that page is loaded again after a change.
+* **The start no longer repairs or ignores what is written wrongly.** An unknown key in
+  `forai.toml`, a number outside its limits, a switch that is neither true nor false and an importer module that cannot be
+  loaded are refused in one sentence with exit code 4. **An installation whose `forai.toml` has a
+  misspelled key or such a value does not start after the update** until it is corrected; the
+  sentence says what.
+* **A port in use** is said in one sentence with an exit code of its own (5), before anything in
+  the data directory is touched, and the browser is opened only where this server answers: before,
+  it opened on whatever other program used the port. For this the server asks its own address
+  once; `/api/health` gives a value made at each start by which it knows itself.
+* **An IPv6 address in `FORAI_ALLOWED_HOSTS`** was cut at its colons outside Windows. It is kept
+  whole, `;` separates on every system, and missing brackets are added.
+* **Lists that were cut say so**: the findings offered for a report and the notes of a record are
+  now all loaded; earlier questions of a conversation (beyond 200) and older conversations (beyond
+  500) can be shown; records of identical content (50), the participants and summaries of a
+  conversation, the spellings of an identifier and the jobs say how many there are. A stored
+  report was never cut: with more findings than it holds it is refused.
+* An import that ended between two answers could leave its dataset standing as "ingesting" on the
+  page until something else was done there; found while testing the above.
+* Wordings: a confirmed answer is no longer called a finding; pins are said to stay until
+  unpinned; "Notes" is the one name of that page; messages name controls as the page does; the
+  dashboard's count of AI runs says that it includes reviewed ones.
+* **A report's inventory names the evidence item of each dataset**, which is the one chosen at the
+  import and need not be its file's. The stored report always held it; the tables of the page
+  and of the files left it out. A file written now from a report stored earlier has the column,
+  and is therefore not byte for byte the file written before.
+* `scripts/demo.py` waited for ever when its port was taken: it takes the port first now and says
+  so in a sentence. The Windows install check starts the workbench once with the port held by
+  another program and once with a misspelled key, and expects the sentence and the exit code
+  (5 and 4) of each - **not yet run on Windows when this was written**.
+
+#### Offline packaging as a procedure (package 4)
+
+* **`scripts\check-bundle.bat`** (`check-bundle.ps1`): checks an unpacked bundle against its list with
+  what Windows has before anything is installed, Windows PowerShell 5.1; no Python. The same rules and
+  words as `scripts/verify_bundle.py`: the test suite alters a bundle in 34 ways and runs both on each,
+  on the hosted Windows machine too. Both take the SHA-256 of the list written down when the bundle was built
+  (`-ListSha256`, `--list-sha256`), which is the only thing that shows a list changed together with a file.
+* **`BUNDLE_MANIFEST.json`** in the bundle: version, commit and the files that differ from it, platform,
+  Python, hashes of the lock files, every wheel, the number of files. Beside the bundle, a page to print with
+  the values to compare. Neither names the machine, its user or a folder.
+* **The same checkout gives the same bundle and the same archive.** The list did before; the archive did
+  not (it held times). Text files get the line ends of a proper checkout, whatever the settings of git. In a
+  checkout, files that git ignores are left out.
+* **An installation record** (`scripts/installation_record.py`, `installation-record.json` and `.html`),
+  written by the installer: what it compared itself, what it did not, and lines to complete and sign.
+* `docs/OFFLINE_INSTALL.md` is a procedure of 13 steps, and 9 for an update, each with what should be
+  seen and what to do if not. The Windows install check goes through them in that order, from the archive to an
+  update, and takes the sentences it looks for from the document; a test holds the document to the scripts.
+
+**Defects found, and fixed.** Each was shown first and has a test:
+
+* **The builder deleted cases.** It clears its output folder if that holds a `SHA256SUMS.txt`; a
+  folder in which the workbench was installed holds one too, and by default `forai-data` with the cases. A
+  folder with anything beside a bundle is now refused and left as it is.
+* **The check could be switched off by a file in the bundle.** A `scripts/hashlib.py` was run by
+  `verify_bundle.py` in place of Python's own, and could end it with exit code 0. The check, and the
+  installer's calls of Python, take no module from the bundle or the current folder.
+* **A module at the top of the folder was run by the start scripts** (`uvicorn.py` beside `scripts`) and
+  only mentioned by the check. They start Python with `PYTHONSAFEPATH`.
+* **What the check did not report**: compiled files in `__pycache__`, which Python can run in place of the
+  source; a link to a folder; a module added under `samples`, from which the demonstration imports; a line
+  of the list it could not read; a name that stands in the list twice; a name that leads out of the
+  folder, which was read there; documents left out of the list, or the list cut. A list in UTF-16 ended in a
+  traceback. (The scripts for use by hand no longer leave compiled files in the checked folders.)
+* `--output bundle-0.1.0 --zip` wrote `bundle-0.1.zip`. An interface older than its sources was packed without
+  a word; it is refused.
+
+**Run where**: on Linux the whole procedure by hand, with a real Linux bundle in a folder with a space in its name,
+and `check-bundle.ps1` and `install-offline.ps1` under PowerShell 7.4 (the latter with a stand-in for
+`python.exe`). **Not run when this was written**: any of it under Windows PowerShell 5.1 or on Windows; the
+hosted check does that on the next push. A workstation without any Python, a bundle carried to
+another machine, a build on Windows compared with one on Linux: not tried.
+
 #### A validation procedure for laboratories (package 6)
 
 * **`scripts\validate-forai.bat`** (`validate-forai.ps1`, `.sh`, `scripts/validate.py`): one command
@@ -33,6 +164,15 @@ Plan and order of work: `docs/PHASE4_PLAN.md`.
   run shows and what it does not, the format for own files, when to run it again.
 * The offline bundle holds the data and the scripts. The Windows install check runs the command
   from the installed bundle; the Linux checks run it from the source.
+* **Its first run on Windows did not start.** On the hosted Windows machine the server of a run was
+  still running after 90 seconds and had written nothing, in the tests and from the installed
+  bundle alike. The process that starts it had a thread waiting in a read of the server's standard
+  input, to end the server with the run; Windows lets nobody else look at a pipe while a read of
+  it waits. On Windows the server now asks whether the pipe has ended, four times a second, and
+  waits in no read. **The cause was not seen, only the standstill**: so a server that has not
+  begun to answer after 30 seconds writes down where each of its threads stands, and the sentence
+  that says it did not start gives that. A server that ended is told apart from one that stands
+  still.
 * **Not done**: no laboratory has run it, no export of a forensic tool was compared, and `--model`
   met only the scripted model.
 
@@ -134,6 +274,10 @@ have met:
   an earlier version of its importer cannot be resumed after this update: withdraw the dataset
   and import the file again.** The test
   with a stored case of an earlier version does that. Datasets already complete stay as they are.
+* **On Windows the first run failed for every PDF file, by a mistake of the check**: Python reports
+  a started process with its arguments as a list, and on Windows as one line. The check took the
+  line for a list and reported the PDF reader's own process as something the importer had opened.
+  It reads both now, with a test of each form.
 * **Not tried**: files of real programs or forensic tools; files larger than some megabytes; what
   SQLite opens by itself (only that nothing appears beside the file); the long run on Windows.
 

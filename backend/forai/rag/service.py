@@ -388,8 +388,7 @@ def prepare(store: CaseStore, case: CaseRef, actor: Actor, request: ChatRequest)
                 raise NotFound(f"artifact ART-{artifact_id} does not exist in this case")
             if found["withdrawn"] and not request.scope.include_withdrawn:
                 raise Invalid(f"ART-{artifact_id} belongs to a withdrawn dataset and cannot be "
-                              "given to the model. Unpin it, or include withdrawn datasets in "
-                              "the scope.", code="pinned_withdrawn")
+                              "given to the model; unpin it to ask this question", code="pinned_withdrawn")
             if not conn.execute(f"SELECT 1 FROM artifacts a WHERE a.id = ? AND {cond}",
                                 [artifact_id, *cond_params]).fetchone():
                 outside.append(f"ART-{artifact_id}")

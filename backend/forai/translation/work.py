@@ -12,6 +12,7 @@ examiner asked for that one record again.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import deque
 from typing import Any
@@ -142,6 +143,27 @@ def selection(conn: sqlite3.Connection, request: TranslateRequest) -> tuple[str,
     return cond, params
 
 
+def letters_not_counted(conn: sqlite3.Connection, dataset_id: int, field: str) -> bool:
+    """Whether this field was left out of the searchable text when the dataset was imported:
+    its letters are then in no count, because the searchable text is what is counted."""
+    row = conn.execute("SELECT mapping_json FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+    try:
+        left_out = json.loads(row["mapping_json"])["mapping"]["exclude_from_text"]
+    except (ValueError, TypeError, KeyError, RecursionError):   # an imported case can hold anything
+        return False
+    return isinstance(left_out, list) and field in left_out
+
+
+def script_choice(scripts: list[str], left_out: int, field: str, not_counted: bool) -> str:
+    """What a choice by writing system does, for the page and for the result of a job."""
+    text = (f"{left_out} record(s) hold no {' or '.join(sorted(set(scripts)))} letters in their "
+            "searchable text and are left out by your choice of writing systems")
+    if not_counted:
+        text += (f" - and the field \"{field}\" is not part of that text: it was left out at the import, so "
+                 "its letters were not counted. To have such records given, choose no writing system")
+    return text
+
+
 class _Item:
     def __init__(self, artifact: sqlite3.Row, source: str):
         self.artifact = artifact
@@ -160,9 +182,10 @@ def run_translation(ctx: JobContext) -> None:
               for key in ("asked", "translated", "empty", "kept_existing", "dropped", "runs", "withdrawn")}
     with ctx.store.open_db(ctx.case) as conn:
         cond, params = selection(conn, request)
+        without_one = (" AND NOT EXISTS (SELECT 1 FROM translations t WHERE t.artifact_id = a.id"
+                       " AND t.field = ? AND t.target_language = ?)")
         if not single:
-            cond += (" AND NOT EXISTS (SELECT 1 FROM translations t WHERE t.artifact_id = a.id"
-                     " AND t.field = ? AND t.target_language = ?)")
+            cond += without_one
             params = [*params, request.field, target]
         provider = providers.get(request.provider, ctx.store, target)
         # Texts given to a model least often come first: one that an earlier job got no
@@ -176,6 +199,22 @@ def run_translation(ctx: JobContext) -> None:
         waiting = sum(1 for row in conn.execute(f"SELECT a.id FROM artifacts a WHERE {cond}", params)
                       if (before.get(row[0], 0), row[0]) > (phase, last))
         done = totals["asked"] + totals["empty"]
+        # What the job will not give, counted for its result: records that have a translation,
+        # and those that the choice of writing systems leaves out.
+        had = int(ctx.checkpoint.get("had_translation", 0))
+        by_script = outside = in_scope = 0
+        if not single:
+            all_cond, all_params = where(request.scope, dataset_id=request.dataset_id)
+            in_scope = conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {all_cond}",
+                                    all_params).fetchone()[0]
+            outside = conn.execute("SELECT COUNT(*) FROM artifacts WHERE dataset_id = ?",
+                                   (request.dataset_id,)).fetchone()[0] - in_scope
+            open_ = conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {all_cond}{without_one}",
+                                 [*all_params, request.field, target]).fetchone()[0]
+            if "had_translation" not in ctx.checkpoint:
+                had = in_scope - open_
+            by_script = open_ - conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond}",
+                                             params).fetchone()[0]
         total = min(done + waiting, max(request.max_records, done))
         ctx.set_progress(done, total, "asking for translations")
         ready: deque[_Item | int] = deque()   # an int: a record whose field is empty
@@ -199,7 +238,8 @@ def run_translation(ctx: JobContext) -> None:
         shorter: dict[int, int] = {}     # texts whose translation did not fit the reply
 
         def checkpoint() -> dict[str, Any]:
-            return {"last_artifact_id": last, "phase": phase, "runs_before": runs_before, **totals}
+            return {"last_artifact_id": last, "phase": phase, "runs_before": runs_before,
+                    "had_translation": had, **totals}
 
         while totals["asked"] < request.max_records:
             ctx.check()
@@ -346,8 +386,13 @@ def run_translation(ctx: JobContext) -> None:
                     f"stopped after {totals['asked']} text(s). Every reply is recorded. A larger "
                     "maximum output length or another model may help. Starting again goes on with "
                     "the texts after these; these are given again last.")
+        not_reached = max(0, waiting - (totals["asked"] + totals["empty"] - done)) \
+            if totals["asked"] >= request.max_records else 0
+        # What the filters leave out is the examiner's choice - unless that is everything.
+        not_given = had + by_script + not_reached + totals["empty"] + totals["withdrawn"] \
+            + (outside if not in_scope else 0)
         with tx(conn):
-            ctx.save(conn, checkpoint())
+            ctx.save(conn, {**checkpoint(), "not_given": 0 if single else not_given})
         without = totals["asked"] - totals["translated"] - totals["kept_existing"]
         message = (f"{totals['asked']} text(s) given in {totals['runs']} run(s); {totals['translated']} "
                    f"translation(s) stored, {without} not translated")
@@ -359,4 +404,15 @@ def run_translation(ctx: JobContext) -> None:
         if totals["dropped"]:
             message += f"; {totals['dropped']} entr(ies) of the replies dropped because they failed a check"
         message += structured.left_out_note(totals["withdrawn"])
+        if outside:
+            message += (f"; {outside} record(s) of the dataset are outside the chosen scope (a filter leaves "
+                        "them out, or the dataset is withdrawn)")
+        if had:
+            message += f"; {had} record(s) in scope had a translation already and were not given"
+        if by_script:
+            message += "; " + script_choice(request.scripts, by_script, request.field, letters_not_counted(
+                conn, request.dataset_id, request.field))
+        if not_reached:
+            message += (f"; {not_reached} more record(s) without a translation were not reached, because "
+                        f"this job was to give at most {request.max_records}")
         ctx.set_progress(min(total, totals["asked"] + totals["empty"]), total, message)

@@ -83,6 +83,68 @@ it("keeps an answer on the page that could not be stored, and says so", async ()
   expect(screen.queryByRole("article", { name: "Answer that was not recorded" })).toBeNull();
 });
 
+const runOf = (id: number) => ({ id, run_uuid: `r${id}`, conversation_id: 7, kind: "chat", status: "completed", examiner_name: "T",
+  examiner_id: "T", started_at: "2025-01-01T00:00:00Z", finished_at: "2025-01-01T00:00:00Z", model: "m", model_digest: "",
+  question: `Question ${id}?`, error: "", response_text: "An answer.", thinking_text: "", sources: [], options: {}, scope: {},
+  retrieval: {}, messages: [], response_stats: {}, validation: { segments: [], run_warnings: [] }, model_details: {},
+  review: { status: "unreviewed", note: "", reviewer_name: "", reviewer_id: "", reviewed_at: null } });
+
+it("says how many questions and conversations it shows, and shows the earlier ones when asked", async () => {
+  const conversation = (id: number) => ({ id, title: `Talk ${id}`, created_at: "2025-01-01T00:00:00Z", runs: 3, last_run_at: null });
+  serve({
+    "GET /api/cases/u-1/conversations": { conversations: [conversation(7), conversation(6)], total: 3 },
+    "GET /api/cases/u-1/conversations?before_id=6": { conversations: [conversation(5)], total: 3 },
+    "GET /api/cases/u-1/ai-runs?conversation_id=7&limit=200": { runs: [runOf(12), runOf(11)], total: 3 },
+    "GET /api/cases/u-1/ai-runs?conversation_id=7&limit=200&before_id=11": { runs: [runOf(10)], total: 3 },
+    ...Object.fromEntries([10, 11, 12].map((id) => [`GET /api/cases/u-1/ai-runs/${id}`, runOf(id)])),
+  });
+  render(<AppProvider><AnalysisPage caseUuid="u-1" params={{ c: "7" }} /></AppProvider>);
+  expect(await screen.findByText("The newest 2 of the 3 questions of this conversation are shown.")).toBeInTheDocument();
+  expect(screen.queryByText("Question 10?")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Show earlier questions" }));
+  expect(await screen.findByText("Question 10?")).toBeInTheDocument();
+  expect(screen.getAllByText(/^Question \d+\?$/).map((q) => q.textContent)).toEqual(["Question 10?", "Question 11?", "Question 12?"]);
+  expect(screen.queryByText(/questions of this conversation are shown/)).toBeNull();
+
+  expect(screen.getByText("2 of 3 conversations shown, the newest first.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show older conversations" }));
+  expect(await screen.findByText("Talk 5")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Show older conversations" })).toBeNull();
+});
+
+it("does not leave a dataset standing as being read when its import ended between two answers", async () => {
+  const dataset = (status: string) => ({ id: 1, name: "short.csv", status, withdrawn: false, record_count: 2, warning_count: 0,
+    duplicate_count: 0, importer: "csv_generic", importer_version: "1", source_tool: "", source_tool_version: "",
+    created_at: "2025-01-01T00:00:00Z", original_filename: "short.csv", evidence_number: null, source_file_id: 1 });
+  const answers: Record<string, unknown> = {
+    "GET /api/cases/u-1/datasets": { datasets: [dataset("ingesting")] },
+    "GET /api/cases/u-1/jobs": { jobs: [], total: 0 },
+    "GET /api/cases/u-1/sources": { sources: [], total: 0, next_before_id: null },
+  };
+  const asked = serve(answers);
+  const plain = fetch;
+  let times = 0;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/datasets") && ++times > 1) {
+      return new Response(JSON.stringify({ datasets: [dataset("complete")] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return plain(input, init);
+  });
+  render(<AppProvider><EvidencePage caseUuid="u-1" /></AppProvider>);
+  const table = await screen.findByRole("table", { name: "Datasets" });
+  expect(await within(table).findByText("complete")).toBeInTheDocument();
+  expect(times).toBe(2);
+  expect(asked.filter((key) => key.endsWith("/jobs"))).toHaveLength(1);
+});
+
+it("says when not every job is listed", async () => {
+  const job = { id: 9, kind: "ingest", status: "complete", progress_current: 1, progress_total: 1, message: "", error: "",
+    created_at: "2025-01-01T00:00:00Z", started_at: null, finished_at: null, active: false, params: {} };
+  serve({ "GET /api/cases/u-1/jobs": { jobs: [job], total: 101 }, "GET /api/cases/u-1/sources": { sources: [], total: 0, next_before_id: null } });
+  render(<AppProvider><EvidencePage caseUuid="u-1" /></AppProvider>);
+  expect(await screen.findByText("The newest 1 of 101 are listed.")).toBeInTheDocument();
+});
+
 it("names the files that cannot be told apart when a case was deleted", async () => {
   serve({ "DELETE /api/cases/u-1": { deleted: "u-1", exports_remaining: ["A_1_aa.zip"], exports_uncertain: ["A_1_old.zip"] } });
   const Said = () => <div role="status">{useApp().toasts.map((toast) => toast.text)}</div>;

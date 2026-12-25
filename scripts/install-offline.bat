@@ -1,6 +1,10 @@
 @echo off
 rem Install ForAI Workbench from an offline bundle. No network access is used.
 rem Requires Python (the version named in BUNDLE_TARGET.txt) to be installed already.
+rem Before Python is installed, scripts\check-bundle.bat checks the bundle (docs\OFFLINE_INSTALL.md).
+rem   install-offline.bat -ListSha256 VALUE    also compare the list with the value written down
+rem                                            when the bundle was built
+rem   install-offline.bat -Record FOLDER       where the record goes that is to be signed
 rem Set FORAI_NO_PAUSE=1 to run unattended (the window then closes by itself).
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-offline.ps1" %*
 set "CODE=%ERRORLEVEL%"

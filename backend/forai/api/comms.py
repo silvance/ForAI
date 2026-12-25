@@ -87,7 +87,8 @@ def get_thread(thread_id: int = Path_id(), case: CaseRef = Depends(get_case),
                state: AppState = Depends(get_state)) -> dict[str, Any]:
     with state.store.open_db(case) as conn:
         found = service.thread(conn, thread_id)
-        return {**found, "summaries": summary.for_thread(conn, found)}
+        return {**found, "summaries": summary.for_thread(conn, found),
+                "summaries_total": summary.count_for_thread(conn, found)}
 
 
 @router.post("/threads/{thread_id}/messages")

@@ -71,3 +71,36 @@ test("a bookmark, a note that quotes the record, and a finding that is confirmed
   await expect(page.getByRole("region", { name: "Results", exact: true })).toContainText("1 record(s) match the current filters");
   await expect(row(page, "Records", "ART-5")).toBeVisible();
 });
+
+test("an import takes the importer and the evidence item that were chosen in the dialog, also none", async ({ page, guard, workbench }) => {
+  const mine = await workbench.newCase("Choices");
+  for (const number of ["E1", "E2"]) await workbench.post(`/api/cases/${mine.uuid}/evidence`, { evidence_number: number });
+  await openCase(page, mine.label, "Evidence");
+  // Lines of text under an ending that no importer knows.
+  const file = { name: "service.dat", mimeType: "application/octet-stream", buffer: Buffer.from("service started\nservice stopped\n") };
+  await page.getByLabel("Link to evidence item").selectOption({ label: "E1" });
+  guard.expect("console error", /status of 422 .*\/preview\)$/);
+  await page.getByLabel("Evidence file").setInputFiles(file);
+  const wizard = page.getByRole("dialog", { name: "Import service.dat" });
+  await expect(wizard.getByRole("alert")).toContainText("No importer recognises this file.");
+  const start = wizard.getByRole("button", { name: "Start ingestion" });
+  await expect(start).toBeDisabled();
+  await wizard.getByLabel("Importer").selectOption({ label: "Plain text (lines or paragraphs)" });
+  await expect(wizard.getByRole("cell", { name: "service stopped" }).first()).toBeVisible();
+  await expect(wizard.getByLabel("Evidence item")).toHaveValue(/\d/);
+  await wizard.getByLabel("Evidence item").selectOption({ label: "— not linked —" });
+  await start.click();
+  await expect(wizard).toHaveCount(0);
+  const datasets = page.getByRole("table", { name: "Datasets" });
+  await expect(datasets).toContainText("complete");
+  const listed = async () =>
+    (await workbench.get<{ datasets: { importer: string; evidence_number: string | null }[] }>(`/api/cases/${mine.uuid}/datasets`)).datasets;
+  expect(await listed()).toMatchObject([{ importer: "text_lines", evidence_number: null }]);
+
+  // The same file again, under the other item: the page says what became of that choice.
+  await page.getByLabel("Link to evidence item").selectOption({ label: "E2" });
+  guard.expect("console error", /status of 422 .*\/preview\)$/);
+  await page.getByLabel("Evidence file").setInputFiles(file);
+  await expect(wizard).toContainText("This file is already registered in this case, under evidence item E1. Your choice of evidence item E2 was not applied");
+  await expect(wizard.getByRole("alert")).toContainText("No importer recognises this file.");
+});

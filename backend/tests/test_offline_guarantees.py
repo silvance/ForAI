@@ -102,13 +102,17 @@ def test_every_runtime_dependency_is_one_that_was_decided_on() -> None:
 NETWORK = {
     "httpx": {"inference/base.py", "inference/ollama.py", "inference/openai_compat.py"},
     # Whether "localhost" still means this machine is asked of the resolver of this machine.
-    "socket": {"inference/policy.py"},
+    # The server's own sockets are made in listening.py.
+    "socket": {"inference/policy.py", "listening.py"},
+    # Before a browser is opened at the workbench's own address, that address is asked
+    # whether it is this server that answers there (listening.py).
+    "http": {"listening.py"},
     # The PDF parser in a process of its own; the browser opened at the workbench's address.
     "subprocess": {"ingest/importers/pdf_pages.py"}, "webbrowser": {"__main__.py"},
     # The certificate this server shows is looked at; Windows is asked for its memory.
-    "ssl": {"config.py"}, "ctypes": {"resources.py"},
+    "ssl": {"config.py", "listening.py"}, "ctypes": {"resources.py"},
     **{name: set() for name in (
-        "http", "urllib.request", "urllib3", "requests", "aiohttp", "httpcore", "h11", "h2", "websockets",
+        "urllib.request", "urllib3", "requests", "aiohttp", "httpcore", "h11", "h2", "websockets",
         "ftplib", "smtplib", "poplib", "imaplib", "nntplib", "telnetlib", "xmlrpc", "socketserver",
         "multiprocessing", "pty", "asyncore", "certifi", "opentelemetry", "importlib.util",
         "runpy", "code")},
@@ -223,8 +227,9 @@ def test_the_scripts_an_examiner_starts_contact_nobody() -> None:
     scripts = [path for path in sorted((ROOT / "scripts").iterdir())
                if path.suffix in (".ps1", ".bat", ".sh")]
     assert [path.name for path in scripts] == [
-        "install-offline.bat", "install-offline.ps1", "start-forai.bat", "start-forai.ps1", "start-forai.sh",
-        "validate-forai.bat", "validate-forai.ps1", "validate-forai.sh"]
+        "check-bundle.bat", "check-bundle.ps1", "install-offline.bat", "install-offline.ps1",
+        "start-forai.bat", "start-forai.ps1", "start-forai.sh", "validate-forai.bat",
+        "validate-forai.ps1", "validate-forai.sh"]
     for path in scripts:
         text = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
                          if not re.match(r"\s*(#|rem\b|::)", line, re.I))

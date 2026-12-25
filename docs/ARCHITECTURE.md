@@ -666,7 +666,9 @@ D-34; how to set it up is in `DEPLOYMENT.md`, what it does not protect against i
   registry. `config.start_refusal` refuses a listening address other than loopback
   unless accounts are on and a certificate and key are named, and a certificate and key
   that OpenSSL does not load; it is asked by `python -m forai` (one sentence, exit code 4)
-  and again inside `create_app`. It judges the configuration only. Whatever serves the
+  and again inside `create_app`. (`config.load_config` refuses unknown keys and values outside
+  their limits with the same code; `listening.py` takes the port before the application is made
+  and answers with code 5 when it cannot; `DEPLOYMENT.md` lists the codes.) It judges the configuration only. Whatever serves the
   application, `RequestGuard` answers a client address that is not loopback only with
   accounts on and over HTTPS (403 `network_not_permitted`). `uvicorn` is started with
   `proxy_headers=False`, so the client address is the connection's.
@@ -780,7 +782,7 @@ frontend/             React + TypeScript UI (Vite)
 samples/synthetic/    generator and synthetic demonstration data
 samples/validation/   generator, files with known contents and their right answers (VALIDATION.md)
 scripts/              launch scripts (Windows .bat/.ps1, POSIX .sh), offline bundle
-                      builder and verifier, Ollama smoke test, demo, measurement of an import
-                      and of a case
+                      builder, check (check-bundle, verify_bundle.py), installer and
+                      its record, Ollama smoke test, demo, measurement of an import and of a case
 docs/                 this documentation
 ```

@@ -285,7 +285,7 @@ def _register(conn: sqlite3.Connection, case: CaseRef, actor: Actor, *, path: Pa
     with tx(conn):
         existing = _registered(conn, sha256)
         if existing is not None:
-            return describe_source(conn, existing, already=True)
+            return already_registered(conn, existing, evidence_item_id)
         now = utc_now()
         cur = conn.execute(
             "INSERT INTO source_files (evidence_item_id, original_filename, original_path,"
@@ -313,6 +313,25 @@ def describe_source(conn: sqlite3.Connection, source_id: int, already: bool = Fa
         "SELECT id, name, status, withdrawn, record_count FROM datasets WHERE source_file_id = ?",
         (source_id,))]
     return row
+
+
+def already_registered(conn: sqlite3.Connection, source_id: int,
+                       evidence_item_id: int | None) -> dict[str, Any]:
+    """The registration a file has already, and in words what became of the evidence item
+    that was chosen now: nothing. What was registered, and its entry in the log, stay."""
+    found = describe_source(conn, source_id, already=True)
+
+    def item(item_id: int | None) -> str:
+        row = conn.execute("SELECT evidence_number FROM evidence_items WHERE id = ?", (item_id,)).fetchone()
+        return f"evidence item {row[0]}" if row else "no evidence item"
+
+    notice = f"This file is already registered in this case, under {item(found['evidence_item_id'])}."
+    ignored = evidence_item_id is not None and evidence_item_id != found["evidence_item_id"]
+    if ignored:
+        notice += (f" Your choice of {item(evidence_item_id)} was not applied: a registration is not "
+                   "changed. To give the new dataset another item than the file has, choose it under "
+                   "Dataset details.")
+    return {**found, "notice": notice, "evidence_choice_ignored": ignored}
 
 
 def list_sources(conn: sqlite3.Connection, limit: int, before_id: int | None) -> dict[str, Any]:
@@ -349,7 +368,7 @@ def finalize_upload(conn: sqlite3.Connection, case: CaseRef, actor: Actor, incom
             raise Invalid("the uploaded file is empty")
         existing = _registered(conn, sha256)
         if existing is not None:
-            return describe_source(conn, existing, already=True)
+            return already_registered(conn, existing, evidence_item_id)
         name = safe_filename(filename)
         # Under its name (the formats are recognised by it) in a folder of its own until
         # the case has it.
@@ -409,7 +428,7 @@ def register_path(conn: sqlite3.Connection, case: CaseRef, actor: Actor, path_te
     sha = file_sha256(path)
     existing = _registered(conn, sha)
     if existing is not None:
-        return describe_source(conn, existing, already=True)
+        return already_registered(conn, existing, evidence_item_id)
     size = path.stat().st_size
     if size == 0:
         raise Invalid("the file is empty")
@@ -447,7 +466,8 @@ def preview_source(conn: sqlite3.Connection, case: CaseRef, source_id: int, *,
     elif candidates:
         importer = candidates[0][0]
     else:
-        raise Invalid("no importer recognises this file; choose one explicitly")
+        raise Invalid("no importer recognises this file; choose one explicitly",
+                      code="importer_not_recognised")
     preview = _preview(importer, path, options, limit)
     preview.records = [storable(record) for record in preview.records]
     preview.fields = list(dict.fromkeys(replace_surrogates(name) for name in preview.fields))
@@ -505,13 +525,17 @@ def _same_part(importer: Importer, options: dict[str, Any], earlier: sqlite3.Row
 def create_dataset(conn: sqlite3.Connection, case: CaseRef, actor: Actor, source_id: int, *,
                    name: str, importer_name: str, options: dict[str, Any], mapping: Mapping,
                    source_tool: str, source_tool_version: str, evidence_item_id: int | None,
-                   allow_duplicate_source: bool) -> int:
+                   allow_duplicate_source: bool, evidence_item_said: bool = True) -> int:
+    """``evidence_item_id`` is what the dataset is linked to, None for no item. Only where
+    nothing was said about it (``evidence_item_said`` false) does the item of the source
+    file hold."""
     row = _source_row(conn, source_id)
     try:
         importer = registry.get(importer_name)
     except KeyError as exc:
         raise Invalid(str(exc)) from exc
-    evidence_item_id = evidence_item_id if evidence_item_id is not None else row["evidence_item_id"]
+    if not evidence_item_said:
+        evidence_item_id = row["evidence_item_id"]
     _check_evidence(conn, evidence_item_id)
     path = source_path(case, row)
     effective = _preview(importer, path, options, 1).options

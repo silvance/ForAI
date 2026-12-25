@@ -18,7 +18,7 @@ jobs:
   backend:
     name: backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +130,7 @@ jobs:
   windows-install:
     name: offline bundle, install and start (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -146,7 +146,18 @@ jobs:
           npm run build
       - name: Build the offline bundle into a folder with a space in its name
         shell: pwsh
-        run: python scripts/build_offline_bundle.py --target windows --python-version 3.12 --output "C:\ForAI Test\offline-bundle"
-      - name: Install from the bundle, start it, compare known answers, run the demonstration
+        run: python scripts/build_offline_bundle.py --target windows --python-version 3.12 --zip --output "C:\ForAI Test\built\offline-bundle"
+      - name: Build it a second time, which must give the same bundle and the same archive
         shell: pwsh
-        run: ./.github/scripts/windows-install-check.ps1 -Bundle "C:\ForAI Test\offline-bundle"
+        run: |
+          python scripts/build_offline_bundle.py --target windows --python-version 3.12 --zip --output "C:\ForAI Test\built again\offline-bundle"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in @("offline-bundle\SHA256SUMS.txt", "offline-bundle.zip")) {
+            $one = (Get-FileHash -LiteralPath "C:\ForAI Test\built\$name").Hash
+            $two = (Get-FileHash -LiteralPath "C:\ForAI Test\built again\$name").Hash
+            Write-Host "${name}: $one $two"
+            if ($one -ne $two) { Write-Host "FAIL: the two builds differ"; exit 1 }
+          }
+      - name: The steps of docs/OFFLINE_INSTALL.md, from the archive to an update, and the demonstration
+        shell: pwsh
+        run: ./.github/scripts/windows-install-check.ps1 -Archive "C:\ForAI Test\built\offline-bundle.zip" -Folder "C:\ForAI Test\installed"

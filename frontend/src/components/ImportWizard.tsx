@@ -3,9 +3,10 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, post } from "../api/client";
-import type { EvidenceItem, Mapping, PreviewResult, SourceFile } from "../api/types";
+import { ApiError, get, post } from "../api/client";
+import type { EvidenceItem, ImporterInfo, Mapping, PreviewResult, SourceFile } from "../api/types";
 import { formatBytes, formatUtc } from "../lib/format";
+import { useLoad } from "../lib/hooks";
 import { holdsUnseen } from "../lib/unseen";
 import { useApp } from "../state/app";
 import { ErrorNote, Modal, Note, TsBadge } from "./common";
@@ -32,7 +33,10 @@ export function ImportWizard({
   const [options, setOptions] = useState<Record<string, unknown>>({});
   const [mapping, setMapping] = useState<Mapping | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // Why the file could not be read as chosen; what is shown of it then is of an earlier choice.
+  const [unread, setUnread] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const all = useLoad(() => get<{ importers: ImporterInfo[] }>("/api/importers"), []);
   const [name, setName] = useState(source.original_filename);
   const [sourceTool, setSourceTool] = useState("");
   const [sourceToolVersion, setSourceToolVersion] = useState("");
@@ -60,9 +64,10 @@ export function ImportWizard({
       setImporter(result.importer.name);
       setOptions(result.options);
       setMapping(result.mapping);
+      setUnread(null);
       setError(null);
     } catch (err) {
-      if (token.current === mine) setError(err);
+      if (token.current === mine) setUnread(err);
     } finally {
       if (token.current === mine) setLoading(false);
     }
@@ -75,6 +80,7 @@ export function ImportWizard({
 
   const changeImporter = (value: string) => {
     setImporter(value);
+    setOptions({});
     void runPreview(value, {}, null);
   };
   // Changing how the file is read can change the field list, so the mapping is
@@ -116,8 +122,13 @@ export function ImportWizard({
     }
   };
 
-  const choices = preview?.choices ?? {};
-  const fields = preview?.fields ?? [];
+  // Of the importer that is chosen now, not of the one before it.
+  const current = preview && preview.importer.name === importer ? preview : null;
+  const choices = current?.choices ?? {};
+  const fields = current?.fields ?? [];
+  const candidates = preview?.candidates ?? [];
+  const others = (all.data?.importers ?? []).filter((item) => !candidates.some((c) => c.name === item.name));
+  const notRecognised = unread instanceof ApiError && unread.code === "importer_not_recognised";
 
   return (
     <Modal
@@ -133,7 +144,7 @@ export function ImportWizard({
           </button>
           <button
             className="btn primary"
-            disabled={!preview || !mapping || starting || loading || preview.records.length === 0}
+            disabled={!current || !mapping || starting || loading || unread !== null || current.records.length === 0}
             onClick={() => void start(false)}
           >
             Start ingestion
@@ -152,7 +163,21 @@ export function ImportWizard({
           The stored copy of the source file is never changed. Importing reads it and writes normalised records
           to the case database, each linked back to its row or element in the file.
         </Note>
+        {source.notice ? (
+          <Note kind={source.evidence_choice_ignored ? "warn" : "info"} role="status">
+            {source.notice}
+          </Note>
+        ) : null}
         <ErrorNote error={error} />
+        {notRecognised ? (
+          <Note kind="warn" role="alert">
+            No importer recognises this file. If you know what it holds, choose the importer that is to read it; the
+            preview then shows what that one makes of it. Your choice is recorded with the import.
+          </Note>
+        ) : (
+          <ErrorNote error={unread} />
+        )}
+        <ErrorNote error={all.error} />
         {duplicate ? (
           <Note kind="warn" role="alert">
             <p>{duplicate}</p>
@@ -174,43 +199,61 @@ export function ImportWizard({
           </Note>
         ) : null}
 
-        {preview ? (
-          <>
-            {preview.notes.map((note, index) => (
-              <Note kind="warn" key={index}>
-                {note}
-              </Note>
-            ))}
+        {(current?.notes ?? []).map((note, index) => (
+          <Note kind="warn" key={index}>
+            {note}
+          </Note>
+        ))}
 
-            <section className="panel">
-              <header>
-                <h2>1 · How to read the file</h2>
-              </header>
-              <div className="body form-grid">
-                <div className="field">
-                  <label htmlFor="wiz-importer">Importer</label>
-                  <select id="wiz-importer" value={importer ?? ""} onChange={(e) => changeImporter(e.target.value)}>
-                    {preview.candidates.map((candidate) => (
-                      <option key={candidate.name} value={candidate.name}>
-                        {candidate.label} ({Math.round(candidate.confidence * 100)}% match)
-                      </option>
-                    ))}
-                  </select>
+        {preview || (all.data && unread) ? (
+          <section className="panel">
+            <header>
+              <h2>1 · How to read the file</h2>
+            </header>
+            <div className="body form-grid">
+              <div className="field">
+                <label htmlFor="wiz-importer">Importer</label>
+                <select id="wiz-importer" value={importer ?? ""} onChange={(e) => changeImporter(e.target.value)}>
+                  {importer ? null : (
+                    <option value="" disabled>
+                      Choose…
+                    </option>
+                  )}
+                  {candidates.map((candidate) => (
+                    <option key={candidate.name} value={candidate.name}>
+                      {candidate.label} ({Math.round(candidate.confidence * 100)}% match)
+                    </option>
+                  ))}
+                  {others.length ? (
+                    <optgroup label={preview || notRecognised ? "Do not recognise this file" : "All importers"}>
+                      {others.map((item) => (
+                        <option key={item.name} value={item.name}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
+                </select>
+                {current ? (
                   <span className="hint">
-                    {preview.importer.label} v{preview.importer.version} — reads the file format; no layout of
-                    a particular tool is assumed.
+                    {current.importer.label} v{current.importer.version} — reads the file format; no layout of a
+                    particular tool is assumed.
                   </span>
-                </div>
-                <ImporterOptions options={options} choices={choices} onChange={changeOption} />
+                ) : null}
               </div>
-            </section>
+              <ImporterOptions options={options} choices={choices} onChange={changeOption} />
+            </div>
+          </section>
+        ) : null}
 
+        {current ? (
+          <>
             <section className="panel">
               <header>
                 <h2>2 · Column mapping</h2>
                 <span className="muted">{fields.length} fields detected</span>
                 <span className="spacer" />
-                <button className="btn small" onClick={() => changeMapping(preview.suggested_mapping)}>
+                <button className="btn small" onClick={() => changeMapping(current.suggested_mapping)}>
                   Use suggested mapping
                 </button>
               </header>
@@ -220,7 +263,7 @@ export function ImportWizard({
                     fields={fields}
                     mapping={mapping}
                     onChange={changeMapping}
-                    missingFields={preview.mapping_missing_fields}
+                    missingFields={current.mapping_missing_fields}
                   />
                 ) : null}
               </div>
@@ -229,7 +272,7 @@ export function ImportWizard({
             <section className="panel">
               <header>
                 <h2>3 · Preview</h2>
-                <span className="muted">first {preview.records.length} records, as they would be stored</span>
+                <span className="muted">first {current.records.length} records, as they would be stored</span>
               </header>
               <div className="table-scroll" style={{ maxHeight: 300 }}>
                 <table className="plain preview-table">
@@ -250,7 +293,7 @@ export function ImportWizard({
                     </tr>
                   </thead>
                   <tbody>
-                    {preview.records.map((record) => (
+                    {current.records.map((record) => (
                       <tr key={record.locator}>
                         <td className="mono">{record.locator}</td>
                         <td className="mono">

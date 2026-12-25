@@ -201,6 +201,58 @@ def test_the_queue_lists_every_record_whatever_its_script_or_state(env, case: st
     assert queue(env, case, field="no such field")["items"][0]["has_field"] is False
 
 
+def test_a_field_whose_letters_were_not_counted_is_not_left_out_in_silence(env, fake, tmp_path: Path) -> None:
+    case = env.make_case()
+    env.ingest(case, write(tmp_path), mapping={**MAPPING, "exclude_from_text": ["text"]})
+    env.use_models(fake)
+    fake.reply = marked
+    fake.requests.clear()
+    count_letters(env, case)
+    counted = env.ok(env.client.post(url(case, "overview"), json={}))["detection"]
+    # What is counted is said: the text with the names of the fields, without this field.
+    assert "the searchable text of a record: its fields with their names, without a field that was left " \
+        "out of that text at the import" in counted["statement"]
+    assert {s["script"]: s["records"] for s in counted["scripts"]} == {"Latin": 8, "Cyrillic": 2, "Han": 1}
+
+    # The two senders with a Cyrillic name are found; Han is nobody's but one sender's.
+    listed = queue(env, case, scripts=["Cyrillic", "Han"])
+    reason = ('5 record(s) hold no Cyrillic or Han letters in their searchable text and are left out by your '
+              'choice of writing systems - and the field "text" is not part of that text: it was left out at '
+              "the import, so its letters were not counted. To have such records given, choose no writing "
+              "system")
+    assert listed["choice_statement"] == reason + "." and reason in listed["coverage_statement"]
+    done = translate(env, case, scripts=["Cyrillic", "Han"])["job"]
+    assert "3 text(s) given" in done["message"] and reason in done["message"]
+    assert done["checkpoint"]["not_given"] == 5
+    # Nothing at all given: the job says what became of the records.
+    none = translate(env, case, scripts=["Greek"])["job"]
+    assert "0 text(s) given in 0 run(s)" in none["message"]
+    assert "3 record(s) in scope had a translation already and were not given" in none["message"]
+    assert "5 record(s) hold no Greek letters" in none["message"] and none["checkpoint"]["not_given"] == 8
+    # As the message says: without the choice they are given.
+    rest = translate(env, case)["job"]["message"]
+    assert "4 text(s) given" in rest and "1 record(s) have nothing in that field" in rest
+    assert queue(env, case)["choice_statement"] == ""
+
+
+def test_a_job_says_how_many_records_it_did_not_reach(env, fake, case: str) -> None:
+    count_letters(env, case)
+    first = translate(env, case, max_records=2)["job"]
+    assert "2 text(s) given" in first["message"] and first["checkpoint"]["not_given"] == 6
+    assert "6 more record(s) without a translation were not reached, because this job was to give at most 2" \
+        in first["message"]
+    chosen = translate(env, case, scripts=["Cyrillic"])["job"]["message"]
+    # The field is part of what was counted here, so nothing is said of a field left out.
+    assert "5 record(s) hold no Cyrillic letters" in chosen and "not part of" not in chosen
+    # Nothing in the scope at all: a filter of the examiner's, or a dataset withdrawn meanwhile.
+    fewer = translate(env, case, scope={"artifact_types": ["no such type"]})["job"]
+    assert "8 record(s) of the dataset are outside the chosen scope" in fewer["message"]
+    assert "0 text(s) given" in fewer["message"] and fewer["checkpoint"]["not_given"] == 8
+    rest = translate(env, case)["job"]["message"]
+    assert "outside the chosen scope" not in rest
+    assert "not reached" not in rest and "3 record(s) in scope had a translation already" in rest
+
+
 # --- a model's translations -------------------------------------------------------------
 
 def test_each_request_is_a_recorded_run_and_each_translation_a_record_of_it(env, fake, case: str) -> None:

@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True      # no compiled files in the folders verify_bundle.py checks
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "backend" / "tests"), str(ROOT / "samples" / "synthetic")]
 
 import httpx  # noqa: E402
@@ -27,6 +28,7 @@ from fake_inference import FakeInference  # noqa: E402
 from generate import generate  # noqa: E402
 
 from forai.config import load_config  # noqa: E402
+from forai.listening import SET_ANOTHER_PORT, CannotListen, listen  # noqa: E402
 from forai.main import create_app  # noqa: E402
 
 EVIDENCE = {"messages.csv": "SYN-EV-01", "calls.jsonl": "SYN-EV-01", "locations.tsv": "SYN-EV-01",
@@ -219,6 +221,13 @@ def main() -> None:
     parser.add_argument("--token-delay", type=float, default=0.03)
     args = parser.parse_args()
 
+    # The port first: nothing is written, and nobody waits, for a server that cannot answer there.
+    try:
+        sockets = listen("127.0.0.1", args.port)
+    except CannotListen as exc:
+        said = str(exc).replace(SET_ANOTHER_PORT, "give another one with --port")
+        print(f"The demonstration was not started. {said}", file=sys.stderr)
+        sys.exit(exc.code)
     data_dir = args.data_dir or Path(tempfile.mkdtemp(prefix="forai-demo-"))
     samples = data_dir / "_synthetic"
     generate(samples, args.scale)
@@ -231,9 +240,13 @@ def main() -> None:
     app = create_app(config)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port,
                                            log_level="warning", access_log=False, proxy_headers=False))
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": sockets}, daemon=True)
     thread.start()
     while not server.started:
+        if not thread.is_alive():
+            print("The demonstration was not started: its server ended while it started; see the lines "
+                  "above.", file=sys.stderr)
+            sys.exit(3)
         time.sleep(0.05)
     base = f"http://127.0.0.1:{args.port}"
     seed(base, fake_url, samples)

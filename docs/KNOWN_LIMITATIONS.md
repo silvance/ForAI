@@ -1,6 +1,6 @@
 # Known limitations
 
-Version 0.1.0 (Phase 1). This list is meant to be complete and unflattering. If you find
+Version 0.1.0 (Phases 1 to 3, and Phase 4 as far as it is done). This list is meant to be complete and unflattering. If you find
 something that belongs here and is missing, that is a defect in this document.
 
 ## Status of the software as a whole
@@ -11,8 +11,10 @@ something that belongs here and is missing, that is a defect in this document.
   forensic soundness or evidentiary reliability. There is a procedure with which a
   laboratory compares its installation with known answers (`VALIDATION.md`); what it does
   not cover is listed under "The validation procedure" below.
-* **No compatibility with any forensic product is claimed.** The importers read generic
-  CSV and JSON. They were developed against synthetic files only. No export from a
+* **No compatibility with any forensic product is claimed.** The importers read file
+  formats ("Ingestion" below lists them), not the layout of any tool. They were developed
+  against files this project generates, and a handful written by two office and picture
+  programs. No export from a
   commercial or open-source forensic tool has been tested, and field-mapping suggestions
   are generic column-name heuristics.
 * **Model output is not evidence.** The citation check proves only that the model pointed
@@ -24,12 +26,12 @@ something that belongs here and is missing, that is a defect in this document.
 
 | What | Why | How to close the gap |
 | --- | --- | --- |
-| Behaviour with the models that will be used | one small real chat model (2 billion parameters, 4-bit) and one small real embedding model were run on a CPU, over the synthetic data, for the smoke test and a handful of questions (see "What was run against a real server" below). That is a first look, not an evaluation: answer quality, citation behaviour and resistance to planted instructions differ from model to model, and nothing was measured systematically | run `scripts/smoke_ollama.py` and the manual checks in `docs/OFFLINE_INSTALL.md` §5 on the target workstation with the models you will use |
+| Behaviour with the models that will be used | one small real chat model (2 billion parameters, 4-bit) and one small real embedding model were run on a CPU, over the synthetic data, for the smoke test and a handful of questions (see "What was run against a real server" below). That is a first look, not an evaluation: answer quality, citation behaviour and resistance to planted instructions differ from model to model, and nothing was measured systematically | run `scripts/smoke_ollama.py` and the checks in `docs/OFFLINE_INSTALL.md`, "Verify the installation with a model server", on the target workstation with the models you will use |
 | The named first model ("Qwen4-35B-A3B") | not available to test; nothing depends on its name. In particular the token estimate (below) has not been compared with its tokenizer | same as above, with that model selected; look at the "token estimate" line of the smoke test |
 | GPU inference, large models, memory pressure, speed | the test machine had no GPU; the largest model run was 1.4 GB | observe on the workstation |
 | Other Ollama versions, other servers | one Ollama version (0.40.25, Linux) was run. No other OpenAI-compatible server was tried; only Ollama's own `/v1` routes | repeat the smoke test after every server upgrade |
-| Windows, the platform this is meant for | **run on a hosted Windows Server 2025 machine, never on a workstation.** On every push a GitHub Actions workflow runs, on that machine: the backend test suite (Python 3.12); the frontend type check, tests and build; and `.github/scripts/windows-install-check.ps1`, which builds the offline bundle into a folder with a space in its name, installs it with `install-offline.bat` (through the Python launcher and with `-Python`), runs the installer again over the existing environment, starts the workbench with `start-forai.ps1` and with `start-forai.bat`, checks that a second copy on the same data directory is refused and that a stopped copy leaves no lock behind, and runs `scripts/demo.py` to a case that passes verification. The first runs found defects that Linux could not show (see `CHANGELOG.md`, "Fixed"); they are fixed. **Not run on Windows:** Windows 10 or 11; the target workstation; a GPU; Ollama, with any model; a browser (the interface was driven in headless Chromium on Linux only); security software other than what the hosted image carries; a data directory on another volume, a removable drive or a network share; installation paths that are very long or contain non-ASCII characters; an installation on a machine with no network at all (the hosted machine has one; pip ran with the package index disabled) | on the workstation: install from the bundle, run `pwsh .github\scripts\windows-install-check.ps1 -Bundle <bundle folder>` from a copy of the repository, run `scripts\smoke_ollama.py` with the models you will use, and walk through the user guide in the browser you will use |
-| Offline installation | a Linux bundle and a Windows bundle were each built, verified, installed with the package index disabled and run (demo data, fake model) on the machine that built them. Neither machine was physically air-gapped, and no bundle was carried to another machine | repeat on the target machine; watch for any outbound connection attempt |
+| Windows, the platform this is meant for | **run on a hosted Windows Server 2025 machine, never on a workstation.** On every push a GitHub Actions workflow runs, on that machine: the backend test suite (Python 3.12); the frontend type check, tests and build; and `.github/scripts/windows-install-check.ps1`, which builds the offline bundle into a folder with a space in its name, installs it with `install-offline.bat` (through the Python launcher and with `-Python`), runs the installer again over the existing environment, starts the workbench with `start-forai.ps1` and with `start-forai.bat`, checks that a second copy on the same data directory is refused and that a stopped copy leaves no lock behind, and runs `scripts/demo.py` to a case that passes verification. The first runs found defects that Linux could not show (see `CHANGELOG.md`, "Fixed"); they are fixed. **Not run on Windows:** Windows 10 or 11; the target workstation; a GPU; Ollama, with any model; a browser with a window (the browser tests use Chromium without one, see "Real browsers" below); security software other than what the hosted image carries; a data directory on another volume, a removable drive or a network share; installation paths that are very long or contain non-ASCII characters; an installation on a machine with no network at all (the hosted machine has one; pip ran with the package index disabled) | on the workstation: install from the bundle, run `pwsh .github\scripts\windows-install-check.ps1 -Bundle <bundle folder>` from a copy of the repository, run `scripts\smoke_ollama.py` with the models you will use, and walk through the user guide in the browser you will use |
+| Offline installation | a Linux bundle and a Windows bundle were each built, verified, installed with the package index disabled and run (demo data, fake model) on the machine that built them. Neither machine was physically air-gapped, and no bundle was carried to another machine. See "The offline bundle and its installation" below | go through the steps of `docs/OFFLINE_INSTALL.md` on the target machine; watch for any outbound connection attempt |
 | Apple Silicon inference server on a LAN | future arrangement; only the endpoint policy that would permit it is implemented and tested | a later phase (see `docs/ROADMAP.md`) |
 | Performance at case scale | a generated case of 1,000,000 short records was used on one Linux machine ("At the size of a case" below), never one of long records, of several gigabytes of exports, or of more than a million. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **Beyond 120,000 records nothing has been measured on Windows** (the checks also print the times of a case of 50,000 records there); each move of a full log took 1 to 3 s there, and how that grows with a case of millions of records is not known. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. `scripts\measure_case.py --records N` does the same for nearly every request of the pages. Compare with the figures here before planning an import of millions of records |
 | GPU memory behaviour | out-of-memory handling is tested only by simulating the server's error message | observe with the real model and context size |
@@ -530,6 +532,16 @@ unless configured.
   written by a phone application, no mailbox written by a mail program, **no picture
   taken by a camera or a phone**. Compare the preview with what you
   know the file holds.
+* **Which evidence item a dataset belongs to is fixed at the import** and cannot be corrected
+  afterwards but by withdrawing the dataset and importing the file again. The item of a
+  registered *file* is never changed: giving the file again under another item says so.
+  Datasets made before December 2026 from a file with an evidence item are linked to that item
+  also where "— not linked —" was chosen in the import dialog; which those are cannot be told
+  afterwards.
+* The log of an import names the importer, not whether it was one that recognised the file or
+  one that the examiner chose although it did not.
+* No time is read out of a line of a text file: a line that begins with a time and goes on has
+  no placed time, whatever is mapped.
 * One record per row / array element / line / element / message. Relationships between
   records (threads, attachments, parent/child items) are not modelled.
 * **SQLite.** One table per import. **Only the one file is read, as it stands**: a
@@ -899,8 +911,9 @@ unless configured.
 
 ## AI answers
 
-* One question-answering workflow only. No summarisation of whole datasets, timelines,
-  entity extraction, translation, triage or image analysis.
+* This section is about answers on the page AI Analysis. Names, summaries, ratings,
+  translations, lists of contradictions and descriptions of pictures have sections of their
+  own below.
 * **The context budget rests on an estimate, not on the model's tokenizer.** The estimate
   counts digits, punctuation, line breaks and non-word letter runs singly, a word at a
   token per two letters, and a character outside ASCII at what was measured for its
@@ -985,10 +998,13 @@ unless configured.
   finding stay as they are; the finding is not flagged.
 * Record tables do not show which rows are bookmarked; use the *Bookmarked only* filter or
   the Notes page.
-* One examiner at a time is assumed. Two browser windows editing the same item are kept
-  apart by a version check (the second save is refused), not merged.
-* Notes are plain text. No formatting, no attachments, no export of notes or findings on
-  their own yet (they are in the case archive); reports are Phase 3.
+* Two people, or two browser windows, editing the same item are kept apart by a version
+  check (the second save is refused), not merged.
+* A text selected in a record becomes the quotation of a new note up to 4,000 characters. A
+  longer selection is not taken, and the dialog says so; it is not cut, because a quotation has
+  no way to say that it is only the beginning of what was selected.
+* Notes are plain text. No formatting and no attachments. They leave the workbench in a
+  report or in the case archive.
 
 ## Timeline
 
@@ -1024,8 +1040,9 @@ unless configured.
 ## Entities
 
 * **The patterns are narrow on purpose and miss things.** A telephone number is
-  recognised only with a leading `+` or `00`, or as three-three-four digits with
-  separators; `5550101`, `555-0101` and national formats of most countries are not.
+  recognised only with a leading `+`, with `00` and a country code followed by groups of at
+  most six digits with separators, or as three-three-four digits with
+  separators (the first digit 2 to 9); `5550101`, `00491715550101`, `555-0101` and national formats of most countries are not.
   Host names are taken only from URLs, `www.` names and e-mail addresses. User names,
   handles, account numbers, IBANs, IMEI/IMSI, vehicle registrations, postal addresses
   and coordinates are not looked for at all. Absence from the list is never evidence of
@@ -1105,7 +1122,8 @@ unless configured.
 * The comparison is across evidence items or across datasets, nothing finer or coarser
   (not across source files of one dataset, not across custodians). A record with no
   evidence item is left out of the comparison across items, and counted.
-* The distance is at most one day and the list at most 1,000 values, nearest first; the
+* The distance is at most one day and the page lists at most 200 values, nearest first, of the
+  whole case but withdrawn datasets (the filters of the page are not applied); the
   statement says when more were found than are listed.
 * Neither list is part of a report, and neither is given to a model.
 * Not measured on a large case: the shared-identifier list is one grouped query over all
@@ -1240,7 +1258,11 @@ unless configured.
   gives it everything.
 * The letters are counted over the whole text of a record, not over the field being
   translated: a record whose sender name is in another script is found by the filter
-  although its message is not.
+  although its message is not. The names of the fields are counted with it. **A field left out
+  of the searchable text at the import is not counted at all**: with a writing system ticked, a
+  batch passes over records whose letters of that system stand in such a field only. The page
+  and the result of the job say how many records the choice leaves out and that the field was
+  not counted, but not which of them hold such letters.
 * The language the model names for the original is its guess, stored and shown as one.
   The small real model tried named none (see "What was run against a real server").
 * A model that hands back the text untranslated is noticed only as far as "identical to
@@ -1443,6 +1465,11 @@ unless configured.
   template, numbering or table of contents.
 * **The layout is generic**: the ten parts the requirements name, in a fixed order. No
   agency template (question Q-14), no logo, no signature block, no page numbers in DOCX.
+* **A report file written again after an update can differ from the one written before.** The
+  stored report does not change, and the same version of the workbench gives the same file for
+  it; but the inventory's table of datasets got a column (the evidence item chosen at the import,
+  which the stored report always held), so a file written now is not byte for byte the one
+  written earlier. The log holds the hash of each file as it was written.
 * **A report says what the case holds, not what was read.** The workbench does not record
   which records an examiner looked at; the examination scope is the examiner's own
   statement beside counts of the case.
@@ -1497,12 +1524,16 @@ unless configured.
 
 ## Interface
 
+* **A few lists still end without saying so**: the names of the timestamp fields offered as a
+  filter of the timeline (200), the tags offered on the Notes page (500), and the identifiers
+  marked in one record's text (2,000). Each is ordered so that the most frequent or the first
+  come first.
 * English only. No accessibility audit has been carried out.
 * Evidence text and model output are always shown as plain text; Markdown is not rendered.
 
 ## Operations
 
-* Single process, single user. A second instance on the same data directory refuses to
+* One server process. A second instance on the same data directory refuses to
   start (operating-system file lock on `forai.lock`). The lock does not work across
   machines on a network share; do not share a data directory.
 * Case archives and side-by-side translation files stay in the exports directory when a
@@ -1528,6 +1559,14 @@ unless configured.
   during an import holds the log as it was until it has finished, so the log grows past
   the limit for that time. If the workbench is stopped hard during an import, the next
   start reads the log back, and the import goes on from its last batch as before.
+* A misspelled environment variable (`FORAI_SESION_HOURS`) is not noticed: scripts have
+  `FORAI_...` variables of their own. A misspelled key in `forai.toml` is.
+* **A port that another program uses** is refused in one sentence on Linux. On Windows the
+  sentence follows from how Python reports such an error there; it was not seen on one when this
+  was written. Two programs on Windows can hold one port for different addresses of the machine;
+  the browser is therefore opened only where this server answers, but nothing keeps an examiner
+  from typing the address by hand. `scripts/demo.py`, which is not the workbench, does not look
+  at who uses its port.
 * No automatic backup. Export cases, or copy the data directory while the workbench is
   stopped.
 * Database migrations go forward only.
@@ -1535,6 +1574,27 @@ unless configured.
 * FastAPI depends on the `opentelemetry-api` package. Only the API (no-op interfaces) is
   installed — no SDK and no exporter — so nothing is collected or sent; a test fails if
   that changes.
+
+## The offline bundle and its installation
+
+`docs/OFFLINE_INSTALL.md` is the procedure. What it does not do, or was not tried:
+
+* **The list in the bundle protects against damage, not against somebody who changes a file and its line
+  in the list.** Only the SHA-256 of the archive or of the list, carried by another way on paper, shows
+  that; nothing is signed. The script that checks is itself in the bundle.
+* `.venv` is not checked by anything after the installation, and neither is Python. A file at the top
+  of the folder that is not of the bundle is mentioned, not refused.
+* `check-bundle.bat`, the installer in its present form and the update were written on Linux. Their logic was
+  run there under PowerShell 7.4; under Windows PowerShell 5.1 they are run by the project's check on
+  a hosted Windows Server machine only. **Not run**: Windows 10 or 11; a machine without any Python (it
+  is hidden from the script there); a policy that permits only signed scripts, or one that
+  restricts PowerShell's language, under which the scripts do not run; a path longer than 260 characters.
+* No bundle was carried to another machine. Two builds from one checkout on one machine are the same, bit
+  for bit; builds on two machines were not compared.
+* The installation record holds what the program compared, at that time. It compares the names and versions
+  of the installed packages, not their files.
+* An update from one version to another was not tried as a whole. The check on Windows installs the same version
+  a second time beside the first and opens the case.
 
 ## The validation procedure
 

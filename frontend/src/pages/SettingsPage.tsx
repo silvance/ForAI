@@ -6,7 +6,7 @@ import { ErrorNote, Note } from "../components/common";
 import { Icon } from "../components/Icon";
 import { formatBytes } from "../lib/format";
 import type { ThemeChoice } from "../lib/theme";
-import { AccountsAdmin, OwnAccount } from "../components/Accounts";
+import { AccountsAdmin, announceWorkbenchLogChanged, OwnAccount } from "../components/Accounts";
 import { useApp } from "../state/app";
 import { useSession } from "../state/session";
 
@@ -572,6 +572,10 @@ export function SettingsPage() {
       .catch(setError);
   }, []);
 
+  const inferenceSaved = () => {
+    void app.refreshStatus();
+    announceWorkbenchLogChanged();
+  };
   const policy = app.status?.policy;
   const themes: { value: ThemeChoice; label: string }[] = [
     { value: "system", label: "System" },
@@ -631,7 +635,7 @@ export function SettingsPage() {
                 <InferenceForm initial={settings.inference} onSaved={() => undefined} />
               </fieldset>
             ) : settings ? (
-              <InferenceForm initial={settings.inference} onSaved={() => void app.refreshStatus()} />
+              <InferenceForm initial={settings.inference} onSaved={inferenceSaved} />
             ) : (
               <span className="muted">Loading…</span>
             )}

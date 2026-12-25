@@ -257,6 +257,9 @@ def thread(conn: sqlite3.Connection, thread_id: int) -> dict[str, Any]:
         " JOIN comm_messages m ON m.artifact_id = mp.artifact_id"
         " JOIN comm_participants p ON p.id = mp.participant_id WHERE m.thread_id = ?"
         " GROUP BY p.id ORDER BY sent + received DESC, p.name LIMIT 200", (thread_id,))]
+    everybody = len(people) if len(people) < 200 else conn.execute(
+        "SELECT COUNT(DISTINCT mp.participant_id) FROM comm_message_participants mp JOIN comm_messages m"
+        " ON m.artifact_id = mp.artifact_id WHERE m.thread_id = ?", (thread_id,)).fetchone()[0]
     profile = profiles.current(conn, row["dataset_id"])
     state = conn.execute("SELECT * FROM comm_dataset_state WHERE dataset_id = ?",
                          (row["dataset_id"],)).fetchone()
@@ -275,6 +278,7 @@ def thread(conn: sqlite3.Connection, thread_id: int) -> dict[str, Any]:
             "withdrawn": bool(row["withdrawn"]), "basis": row["basis"],
             "basis_label": BASIS_LABELS[row["basis"]], "label": row["label"],
             "thread_key": row["thread_key"], **dict(counts), "participants": people,
+            "participants_total": everybody,
             "profile": profile, "statement": statement,
             "stale": bool(profile and state and pending(conn, profile, state))}
 

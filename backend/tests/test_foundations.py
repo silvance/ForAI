@@ -264,8 +264,6 @@ def test_the_page_cache_of_an_import_is_a_setting_and_only_an_import_gets_it(tmp
     assert load_config(env={"FORAI_DATA_DIR": str(tmp_path)}).import_cache_mb == 256
     chosen = load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_CACHE_MB": "64"})
     assert chosen.import_cache_mb == 64
-    negative = load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_CACHE_MB": "-5"})
-    assert negative.import_cache_mb == 0
     plain = connect(tmp_path / "a.db")
     default = plain.execute("PRAGMA cache_size").fetchone()[0]
     plain.close()
@@ -290,7 +288,7 @@ def test_the_store_gives_the_page_cache_to_an_import_and_to_nothing_else(env) ->
 def test_an_import_lets_the_log_grow_and_moves_it_into_the_database_when_done(env, synthetic_dir: Path,
                                                                              tmp_path: Path) -> None:
     assert load_config(env={"FORAI_DATA_DIR": str(tmp_path)}).import_wal_mb == 256
-    assert load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_WAL_MB": "-1"}).import_wal_mb == 0
+    assert load_config(env={"FORAI_DATA_DIR": str(tmp_path), "FORAI_IMPORT_WAL_MB": "0"}).import_wal_mb == 0
     uuid = env.make_case()
     case = env.state.store.get(uuid)
     with env.state.store.open_db(case) as conn:

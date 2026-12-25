@@ -156,10 +156,12 @@ function thread(extra: Partial<CommThread> = {}): CommThread {
       { name: "Mara Voss", sent: 3, received: 1 },
       { name: "Idris Kalu", sent: 1, received: 3 },
     ],
+    participants_total: 2,
     profile,
     statement: "4 message(s); 3 are shown in order of their time (UTC). 1 have no usable time and are listed separately in the order of the source: where they belong in the conversation is not known.",
     stale: false,
     summaries: [],
+    summaries_total: 0,
     ...extra,
   };
 }
@@ -352,6 +354,41 @@ describe("CommunicationsPage", () => {
     expect(await screen.findByRole("dialog", { name: "Record ART-102" })).toBeInTheDocument();
   });
 
+  it("says how many of the undated messages it shows, and offers the next until all are shown", async () => {
+    current = thread({ messages: 353, dated: 3, undated: 350 });
+    const calls = install();
+    const plain = fetch;
+    const all = Array.from({ length: 350 }, (_, i) => message(i + 1, `undated ${i + 1}`, { ts_utc: null, artifact_id: 1000 + i }));
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (!String(input).endsWith("/messages") || !body.undated) return plain(input, init);
+      calls.push({ url: String(input), method: "POST", body });
+      const start = (body.position ?? 1) - 1;
+      const items = all.slice(start, start + body.limit);
+      return json(200, { thread_id: 1, undated: true, items, next_position: null, body_field: "Body" });
+    });
+    show({ t: "1" });
+    const list = await screen.findByRole("list", { name: "Messages without a usable time" });
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(200));
+    expect(screen.getByRole("heading", { name: "Without a usable time (350)" })).toBeInTheDocument();
+    expect(screen.getByText("200 of 350 shown.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show the next messages without a usable time (from 201 of 350)" }));
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(350));
+    expect(within(list).getByText("undated 350")).toBeInTheDocument();
+    expect(calls.filter((c) => c.body.undated).map((c) => c.body.position)).toEqual([1, 201]);
+    expect(screen.queryByText(/of 350 shown/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /without a usable time/ })).toBeNull();
+  });
+
+  it("says when not every participant or summary of a conversation is shown", async () => {
+    current = thread({ participants_total: 230, summaries: [summary], summaries_total: 51 });
+    install();
+    show({ t: "1" });
+    expect(await screen.findByText(/The 2 of 230 participants with the most messages/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Summaries written by a model (51)" })).toBeInTheDocument();
+    expect(screen.getByText(/The newest 1 of 51 are shown/)).toBeInTheDocument();
+  });
+
   it("selecting a row puts the conversation into the address", async () => {
     install();
     const user = userEvent.setup();
@@ -422,7 +459,7 @@ describe("CommunicationsPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "Conversation profiles" });
     expect(within(dialog).getByText("No profile")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Set up…" }));
-    expect(await within(dialog).findByText(/suggestion from the field names alone/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/sender and recipients are the fields mapped as actor and recipients at the import, where there are any; the others come from the field names alone/)).toBeInTheDocument();
     expect(calls.some((c) => c.url.endsWith("/profile"))).toBe(false);
     expect(within(dialog).getByLabelText("Thread identifier")).toHaveValue("conversation_id");
     expect(within(dialog).getByText("e.g. c-17")).toBeInTheDocument();

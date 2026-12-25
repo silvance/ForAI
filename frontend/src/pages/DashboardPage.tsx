@@ -53,7 +53,7 @@ export function DashboardPage() {
                 </div>
                 <div className="panel stat">
                   <div className="value">{formatCount(current.counts.ai_runs)}</div>
-                  <div className="label">AI runs (all require review)</div>
+                  <div className="label">AI runs, reviewed or not</div>
                 </div>
               </div>
               <div className="kv">

@@ -52,8 +52,8 @@ temporary folder, and removes that at the end. The workbench you use may stay op
 
 | Step | What you do | What you should see | If not |
 | --- | --- | --- | --- |
-| 1 | `python scripts\verify_bundle.py` (with the Python of `.venv`) | `... files listed, 0 problem(s)` | the program files are not the ones of the bundle: copy it again. A run on altered files says nothing about the bundle |
-| 2 | note the SHA-256 of the bundle's zip, or of `SHA256SUMS.txt`, in your installation record | the same value as when it was built | as in step 1 |
+| 1 | `scripts\check-bundle.bat`. Linux: `python3 -I scripts/verify_bundle.py` | `... files listed, 0 problem(s)` | the program files are not the ones of the bundle: install it again. A run on altered files says nothing about the bundle |
+| 2 | compare the SHA-256 of `SHA256SUMS.txt` that step 1 shows with the page printed when the bundle was built (`docs/OFFLINE_INSTALL.md`, step 3) | the same value. The installation record and the record of this run hold it too | as in step 1 |
 | 3 | `scripts\validate-forai.bat --record D:\Records\2025-06-02` - or double-click it: the record then goes into a new folder under `validation-records`. Linux: `scripts/validate-forai.sh` | `Comparing 22 datasets with known answers, 2 times.` | `The validation could not be run, and nothing follows from it:` and the reason in one sentence. Remove the reason and start again |
 | 4 | wait | `Run 1: ... comparisons agreed and 0 did not.` and the same for run 2 | each that did not agree is named with what was expected and what was found: see "When something differs" |
 | 5 | | `The two runs gave the same.` | as in step 4 |

@@ -656,7 +656,9 @@ def test_the_readers_process_is_known_as_each_system_reports_it() -> None:
             assert _starts_the_reader(as_reported(reader), watched)
             assert not _starts_the_reader(as_reported(other), watched)
             assert not _starts_the_reader(as_reported(another_file), watched)
-    assert _starts_the_reader([b"python", b"/x/_pdf_child.py", b"/tmp/in/a.pdf"], Path("/tmp/in/a.pdf"))
+    # (A path is compared as this system writes it.)
+    assert _starts_the_reader([b"python", b"/x/_pdf_child.py", os.fsencode(Path("/tmp/in/a.pdf"))],
+                              Path("/tmp/in/a.pdf"))
 
 
 def test_a_file_the_pdf_readers_process_opens_is_noticed(

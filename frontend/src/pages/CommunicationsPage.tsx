@@ -75,7 +75,7 @@ function NotInAConversation({
       <div className="stack">
         <div className="muted">
           Records of profiled datasets that have neither a thread identifier nor a sender or recipient. They are in no
-          conversation; they are still records of the case and are found by search, on the timeline and in Evidence.
+          conversation; they are still records of the case, found under Search and on the Timeline.
         </div>
         <ErrorNote error={error} />
         <ul className="ent-mentions" aria-label="Records in no conversation">

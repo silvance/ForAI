@@ -97,6 +97,7 @@ function detail(entity: EntityRow): EntityDetail {
     spellings: [{ raw: entity.inferred ? "Mara Voss" : "+1 (555) 010-0199", mentions: 2 }],
     found_together: [{ id: 2, kind: "phone", kind_label: "phone", value: "5550100199", shared_records: 1 }],
     found_together_limited: false,
+    spellings_total: 2,
     groups: [],
     coverage,
   };

@@ -122,8 +122,9 @@ function ProfileForm({
       <h3 className="com-form-title">{data.name}</h3>
       {active ? null : (
         <Note kind="warn">
-          The selections below are a suggestion from the field names alone. Check each against the example values before
-          saving.
+          The selections below are a suggestion: sender and recipients are the fields mapped as actor and recipients at
+          the import, where there are any; the others come from the field names alone. Check each against the example
+          values before saving.
         </Note>
       )}
       <table className="ent-table com-profile-form">

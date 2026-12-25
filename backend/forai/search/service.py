@@ -156,7 +156,8 @@ def scope_report(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
     if undated:
         warnings.append(
             f"{undated} artifact(s) in the selected scope have no usable timestamp and are "
-            "excluded by the date filter. Enable 'include undated' to search them.")
+            "excluded by the date filter. Tick \"Include records with no usable timestamp\" "
+            "to search them.")
     unknown_tz = 0
     if scope.has_date_range:
         cond, cond_params = where(scope, ignore_dates=True)

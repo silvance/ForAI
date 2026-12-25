@@ -222,6 +222,33 @@ describe("ReportsPage", () => {
     expect(sent.include_drafts).toBe(false);
   });
 
+  it("offers every confirmed finding, also those behind the first page of the server", async () => {
+    const calls = install();
+    const plain = fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith("/annotations/query")) return plain(input, init);
+      const body = JSON.parse(String(init?.body));
+      calls.push({ url: String(input), method: "POST", body });
+      const newest = body.before_id ?? 701;
+      const items = Array.from({ length: Math.min(500, newest - 1) }, (_, i) => newest - 1 - i).map((id) => ({
+        id, item_uuid: `f-${id}`, kind: "finding", status: "confirmed", title: `Finding ${id}`, origin: "examiner",
+      }));
+      const least = items[items.length - 1].id;
+      return json(200, { items, next_before_id: least > 1 ? least : null });
+    });
+    const user = userEvent.setup();
+    mount();
+    expect(await screen.findByText("Every confirmed finding (700)")).toBeInTheDocument();
+    expect(calls.filter((c) => c.url.endsWith("/annotations/query")).map((c) => c.body)).toEqual([
+      { kind: "finding", limit: 500 },
+      { kind: "finding", limit: 500, before_id: 201 },
+    ]);
+    await user.click(screen.getByLabelText("Only the ones I choose"));
+    expect(screen.getByText("0 of 700 chosen. A report holds at most 500.")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Finding 1"));
+    expect(screen.getByText("1 of 700 chosen. A report holds at most 500.")).toBeInTheDocument();
+  });
+
   it("stores a report and goes to it", async () => {
     const calls = install();
     const user = userEvent.setup();

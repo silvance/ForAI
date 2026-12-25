@@ -70,6 +70,8 @@ backend/forai/
   audit.py                  hash-chained append-only log
   integrity.py              whole-case verification: the log plus the records it vouches for
   instance.py               one running server per data directory (OS file lock)
+  listening.py              the server's sockets, taken before anything else; whether it is this
+                            server that answers where a browser is about to be opened
   auth/                     only where accounts are switched on: accounts in the registry
                             (accounts.py), sessions in memory and the slowing of failed
                             sign-ins (sessions.py)
@@ -121,7 +123,9 @@ frontend/e2e/               browser tests (Playwright); server.py starts the rea
 samples/synthetic/          generator + generated fictional data
 samples/validation/         generator + files with known contents + expected.json, their right
                             answers (docs/VALIDATION.md)
-scripts/                    launch, offline bundle, smoke test, toy-model builder, demo,
+scripts/                    launch, offline bundle (build_offline_bundle.py; check-bundle.* before
+                            Python is there and verify_bundle.py after, the same check twice;
+                            install-offline.*; installation_record.py), smoke test, toy-model builder, demo,
                             measurement of an import (measure_import.py) and of nearly
                             every request at the size of a case (measure_case.py); validate.py: the
                             validation run of a laboratory (validate-forai.*)
@@ -386,6 +390,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   client.ts`) add it: never call `setInterval` for a request without them, and send every
   request through `send`/`api`/`uploadRaw`, never `fetch`. What an examiner chose is
   stored with `writeOwned`, never `writeJson`: the next examiner uses the same browser.
+* A configuration value is refused, never corrected: a new key goes through `whole` or `switch`
+  in `config.load_config` (`ConfigError`: one sentence that names the key, the file or variable
+  and the limits). A list that ends at a limit is given with its total, and the page says "N of
+  M" or offers the rest (`tests/test_what_a_list_leaves_out.py`).
 * The commands `--first-account` and `--reset-password` are run by examiners through
   `scripts/start-forai.*`: one sentence and an exit code for every outcome, answers as
   lines of standard input when it is not a console. A new one gets a line in
@@ -429,9 +437,26 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   new result that has one right answer, gets a known answer there and a check in
   `scripts/validate.py` (`tests/test_validate.py` fails for an importer without a file). The
   check must be seen to say no.
+* `check-bundle.ps1` and `verify_bundle.py` call the same things a problem, in the same words: a change
+  to one is a change to both, with its case in `tests/test_offline_bundle.py::CHECKS`. A program that
+  checks the bundle, or that the installer starts, takes no module from it or from the current folder (`-I`,
+  `PYTHONSAFEPATH`), and a script that is run by hand leaves no compiled files in it
+  (`sys.dont_write_bytecode`). Nothing in a bundle names the machine it was built on or holds a time, and the
+  same checkout gives the same bundle.
+* What `docs/OFFLINE_INSTALL.md` puts between backticks under "What you should see" is looked for, as
+  written, in what the scripts print: by a test, and by `windows-install-check.ps1` on Windows, which reads it
+  from the document and does the steps in its order. A new step goes into both, or into `BY_PEOPLE` in the test
+  with the reason. A record (installation, validation) holds what a program did and saw, never what a
+  person was supposed to do.
 * A validation run "agreed" or "did not agree"; what was not compared is "not looked at", with the
   reason. Neither the record nor `docs/VALIDATION.md` calls the workbench validated, sound or
   certified, and what a run does not show stands in the record itself (`NOT_SHOWN`).
+* The user guide, the deployment guide and `forai.example.toml` are held beside the code by
+  `tests/test_documents_and_code.py`: configuration keys, the settings with their defaults and
+  limits, the navigation, the shortcuts, the messages quoted in the guide's last section, the
+  options of the commands. A label, a limit, a message or an option is changed together with the
+  sentence that names it; the test is not loosened. A list that can be cut says how many of how
+  many it shows, or pages (`tests/test_what_a_list_leaves_out.py`).
 * Keep `CHANGELOG.md` and `docs/KNOWN_LIMITATIONS.md` current in the same change.
 
 ## Verifying inference behaviour
@@ -461,7 +486,7 @@ is not finished because it works on Linux.
   backend suite (and the PDF tests once more with a virtual environment's interpreter,
   which is a launcher there: `.github/scripts/pdf-behind-launcher.py`), the frontend
   checks, and `.github/scripts/windows-install-check.ps1`
-  (offline bundle, `install-offline.bat`, both start scripts, the second-copy refusal,
+  (the steps of `docs/OFFLINE_INSTALL.md` from the archive to an update, the second-copy refusal,
   the demonstration). Read its result after pushing (`gh api
   repos/<owner>/<repo>/actions/runs`) and fix what it finds before calling a change done.
   Never skip or weaken a test to get it green on one platform.

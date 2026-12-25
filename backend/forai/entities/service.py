@@ -308,6 +308,9 @@ def detail(conn: sqlite3.Connection, entity_id: int, scope: Scope) -> dict[str, 
     spellings = [dict(row) for row in conn.execute(
         f"SELECT m.raw, COUNT(*) AS mentions {joined} WHERE m.entity_id = ? AND {cond}"
         " GROUP BY m.raw ORDER BY mentions DESC, m.raw LIMIT 50", [entity_id, *params])]
+    written = len(spellings) if len(spellings) < 50 else conn.execute(
+        f"SELECT COUNT(DISTINCT m.raw) {joined} WHERE m.entity_id = ? AND {cond}",
+        [entity_id, *params]).fetchone()[0]
     # Which other identifiers stand in the same records. A fact about records, nothing more.
     together = [dict(row) for row in conn.execute(
         "SELECT e.id, e.kind, e.value, COUNT(DISTINCT m2.artifact_id) AS shared_records"
@@ -327,7 +330,8 @@ def detail(conn: sqlite3.Connection, entity_id: int, scope: Scope) -> dict[str, 
         "mentions": totals["mentions"], "records": totals["records"],
         "first_utc": times["first_utc"], "last_utc": times["last_utc"],
         "records_without_time": times["undated"] or 0,
-        "datasets": datasets, "spellings": spellings, "found_together": together,
+        "datasets": datasets, "spellings": spellings, "spellings_total": written,
+        "found_together": together,
         "found_together_limited": totals["records"] > _COOCCURRENCE_RECORDS,
         "groups": groups, "coverage": coverage(conn, scope),
     }

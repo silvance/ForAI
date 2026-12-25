@@ -116,6 +116,13 @@ def list_runs(conn: sqlite3.Connection, *, conversation_id: int | None = None, l
     return [{**dict(r), "review": _review(conn, r["id"])} for r in rows]
 
 
+def count_runs(conn: sqlite3.Connection, conversation_id: int | None = None) -> int:
+    if conversation_id is None:
+        return int(conn.execute("SELECT COUNT(*) FROM ai_runs").fetchone()[0])
+    return int(conn.execute("SELECT COUNT(*) FROM ai_runs WHERE conversation_id = ?",
+                            (conversation_id,)).fetchone()[0])
+
+
 def get_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM ai_runs WHERE id = ?", (run_id,)).fetchone()
     if row is None:

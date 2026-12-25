@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 from pathlib import Path
 
+from forai.config import ConfigError, said
 from forai.ingest.base import Importer, SniffResult
 
 _IMPORTERS: dict[str, Importer] = {}
@@ -35,9 +36,15 @@ def load_builtin(extra_modules: tuple[str, ...] = ()) -> None:
                    "forai.ingest.importers.xlsx_sheet", "forai.ingest.importers.xml_generic",
                    "forai.ingest.importers.html_text", "forai.ingest.importers.email_message",
                    "forai.ingest.importers.docx_paragraphs", "forai.ingest.importers.pdf_pages",
-                   "forai.ingest.importers.image_files",
-                   *extra_modules):
+                   "forai.ingest.importers.image_files"):
         importlib.import_module(module)
+    for module in extra_modules:
+        try:
+            importlib.import_module(module)
+        except Exception as exc:  # noqa: BLE001 - it is not our code: anything can come from it
+            raise ConfigError(f"The importer module {said(module)} named in extra_importer_modules cannot "
+                              f"be loaded ({type(exc).__name__}: {said(exc)}). Correct the entry or "
+                              "remove it.") from exc
 
 
 def detect(path: Path, head: bytes) -> list[tuple[Importer, SniffResult]]:

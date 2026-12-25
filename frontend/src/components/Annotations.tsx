@@ -4,18 +4,20 @@
 import { useEffect, useState } from "react";
 
 import { post, put } from "../api/client";
-import type { Annotation, AnnotationDetail, AnnotationLink, AnnotationList } from "../api/types";
+import type { Annotation, AnnotationDetail, AnnotationLink } from "../api/types";
 import {
   ANNOTATIONS_CHANGED,
   KIND_LABEL,
+  MAX_QUOTE,
   STATUS_LABEL,
+  allAnnotations,
   announceAnnotationsChanged,
   headline,
   linkRef,
   parseTags,
   type Draft,
 } from "../lib/annotations";
-import { formatUtc } from "../lib/format";
+import { formatCount, formatUtc } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { buildHash } from "../lib/router";
 import { selectedText } from "../lib/unseen";
@@ -167,6 +169,11 @@ export function AnnotationEditor({
         </div>
         <div className="field" role="group" aria-label="Linked records and AI runs">
           <span className="label">Refers to</span>
+          {draft?.notice ? (
+            <Note kind="warn" role="alert">
+              {draft.notice}
+            </Note>
+          ) : null}
           {links.length === 0 ? <span className="muted">Nothing linked.</span> : null}
           {links.map((link, index) => (
             <div className="ann-link" key={`${link.type}-${link.id}`}>
@@ -179,7 +186,7 @@ export function AnnotationEditor({
                     : "Optional: text quoted from the model's answer (checked against the answer)"
                 }
                 value={link.quote}
-                maxLength={4000}
+                maxLength={MAX_QUOTE}
                 onChange={(e) => setLinks(links.map((l, i) => (i === index ? { ...l, quote: e.target.value } : l)))}
               />
               {aiAssisted && link.type === "ai_run" ? (
@@ -240,10 +247,8 @@ export interface RecordAnnotations {
 export function useRecordAnnotations(caseUuid: string, artifactId: number | null): RecordAnnotations {
   const { notifyError } = useApp();
   const [busy, setBusy] = useState(false);
-  const { data, error, reload } = useLoad<AnnotationList>(
-    artifactId === null
-      ? null
-      : () => post<AnnotationList>(`/api/cases/${caseUuid}/annotations/query`, { artifact_id: artifactId, limit: 200 }),
+  const { data, error, reload } = useLoad<Annotation[]>(
+    artifactId === null ? null : () => allAnnotations(caseUuid, { artifact_id: artifactId }),
     [caseUuid, artifactId],
   );
   useEffect(() => {
@@ -252,7 +257,7 @@ export function useRecordAnnotations(caseUuid: string, artifactId: number | null
     return () => window.removeEventListener(ANNOTATIONS_CHANGED, onChange);
   }, [reload]);
 
-  const items = data?.items ?? [];
+  const items = data ?? [];
   const bookmark = items.find((item) => item.kind === "bookmark" && item.status === "active") ?? null;
   const toggleBookmark = async () => {
     if (artifactId === null) return;
@@ -298,13 +303,18 @@ export function RecordNotes({
     // Text selected in the record becomes the quotation; the server checks that it
     // really occurs in the record before the note is stored.
     const selection = selectedText().trim();
+    const tooLong = selection.length > MAX_QUOTE;
     setDraft({
       kind,
       title: "",
       body: "",
       tags: [],
       origin: "examiner",
-      links: [{ type: "artifact", id: artifactId, quote: selection.length <= 4000 ? selection : "" }],
+      links: [{ type: "artifact", id: artifactId, quote: tooLong ? "" : selection }],
+      // Not cut to what fits: a quotation cannot say that it is only the beginning.
+      notice: tooLong
+        ? `The text you selected was not taken: it is longer than the ${formatCount(MAX_QUOTE)} characters a quotation can hold. Close this and select a shorter passage, or type or paste one into the field below.`
+        : undefined,
     });
   };
 

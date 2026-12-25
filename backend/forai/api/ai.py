@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -98,14 +98,19 @@ async def cancel_chat(run_uuid: str, case: CaseRef = Depends(get_case),
 
 
 @router.get("/conversations")
-def conversations(case: CaseRef = Depends(get_case),
+def conversations(limit: int = Query(default=500, ge=1, le=500),
+                  before_id: int | None = Query(default=None, ge=1, le=2**62),
+                  case: CaseRef = Depends(get_case),
                   state: AppState = Depends(get_state)) -> dict[str, Any]:
+    """The newest first, a page at a time, and how many there are."""
     with state.store.open_db(case) as conn:
         rows = conn.execute(
             "SELECT c.*, (SELECT COUNT(*) FROM ai_runs r WHERE r.conversation_id = c.id) AS runs,"
             " (SELECT MAX(finished_at) FROM ai_runs r WHERE r.conversation_id = c.id) AS last_run_at"
-            " FROM conversations c ORDER BY c.id DESC LIMIT 500").fetchall()
-    return {"conversations": [dict(r) for r in rows]}
+            " FROM conversations c WHERE c.id < ? ORDER BY c.id DESC LIMIT ?",
+            (2**63 - 1 if before_id is None else before_id, limit)).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+    return {"conversations": [dict(r) for r in rows], "total": total}
 
 
 @router.get("/ai-runs")
@@ -114,7 +119,8 @@ def list_runs(conversation_id: int | None = None, limit: int = 100, before_id: i
               state: AppState = Depends(get_state)) -> dict[str, Any]:
     with state.store.open_db(case) as conn:
         return {"runs": records.list_runs(conn, conversation_id=conversation_id,
-                                          limit=max(1, min(limit, 500)), before_id=before_id)}
+                                          limit=max(1, min(limit, 500)), before_id=before_id),
+                "total": records.count_runs(conn, conversation_id)}
 
 
 @router.get("/ai-runs/{run_id}")

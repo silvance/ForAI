@@ -22,8 +22,9 @@ not make findings.
 ## What it does
 
 * **Cases** – one folder and SQLite database per case; create, archive, reopen, export to
-  a hash-manifested archive, import (the archive and the database in it are checked
-  before anything is accepted), delete with typed confirmation. Source files registered
+  a hash-manifested archive, import (a damaged archive, or a database of another structure,
+  is refused; one whose log and records disagree is imported and shown with what was found),
+  delete with typed confirmation. Source files registered
   by path without copying stay outside the case folder and outside its archive.
 * **Ingestion** – importers behind a plug-in interface, each for a file format and none
   for a particular tool: delimited text, JSON / JSON Lines, plain text, SQLite (one
@@ -36,14 +37,14 @@ not make findings.
   keys are kept. Source files are only ever read, and are hashed before and after each
   import; duplicates are flagged, never dropped; imports show progress and can be
   cancelled and resumed.
-* **Review** – virtualised artifact table with filters, and a source viewer showing the
-  original record, its normalised fields, its locator in the source file and its hashes.
+* **Review** – a list of records with filters, loaded page by page, and a source viewer showing
+  the original record, its normalised fields, its locator in the source file and its hashes.
 * **Search** – full-text (FTS5), exact keyword, regular expression, semantic and hybrid,
   all under the same scope filters, each result stating what was and was not searched.
 * **Evidence-grounded chat** – retrieval inside the examiner's scope; the server assigns
   per-request reference labels, fences evidence as untrusted data, and after generation
-  checks every citation, and every quotation of eight or more characters, against what
-  was actually supplied. Statements are shown as cited, uncited, citing something that
+  checks every citation, and in the sentences that cite only supplied records every quotation
+  of eight or more characters, against what was actually supplied. Statements are shown as cited, uncited, citing something that
   does not exist, or quoting text that is not in the cited record.
 * **Audit** – state changes, and every AI run in full (examiner, model name and digest,
   settings, prompt template version, complete prompt, passages, response, validation),
@@ -102,7 +103,8 @@ model of casework size, Windows 10 or 11, a second machine - is in
 backend/     FastAPI service (Python ≥ 3.11), tests, lockfiles
 frontend/    React + TypeScript user interface (built to static files)
 samples/     synthetic datasets and files with known answers, with their generators — fictional only
-scripts/     launch scripts, offline bundle builder and verifier, endpoint smoke test, demo
+scripts/     launch and installation scripts, offline bundle builder and verifier, validation run,
+             measurements, endpoint smoke test, demo
 docs/        architecture, schema, threat model, roadmap, guides, limitations
 ```
 
@@ -138,15 +140,15 @@ PYTHONPATH=backend backend/.venv/bin/python -m forai   # real run; needs Ollama 
 
 | | |
 | --- | --- |
-| [User guide](docs/USER_GUIDE.md) | working with cases, imports, search, AI answers, audit |
+| [User guide](docs/USER_GUIDE.md) | for the examiner: every page, every setting on it, what a message means |
 | [Offline installation](docs/OFFLINE_INSTALL.md) | building and installing the air-gapped bundle, Ollama and models |
-| [Deployment and configuration](docs/DEPLOYMENT.md) | settings, data layout, endpoint policy, Ollama notes |
+| [Deployment and configuration](docs/DEPLOYMENT.md) | configuration file, commands, data layout, endpoint policy, Ollama notes, use by several examiners |
 | [A validation run in your laboratory](docs/VALIDATION.md) | known-answer data, the record to sign, your own files; what a run does not show |
 | [Known limitations](docs/KNOWN_LIMITATIONS.md) | what is untested, unsupported or weak |
 | [Architecture](docs/ARCHITECTURE.md) · [Database schema](docs/DATABASE_SCHEMA.md) | how it is built |
 | [Threat model](docs/THREAT_MODEL.md) | what is defended, and what is not |
 | [Importer development](docs/IMPORTER_DEVELOPMENT.md) | adding a format |
-| [Roadmap](docs/ROADMAP.md) · [Phase 1 plan](docs/PHASE1_PLAN.md) · [Decisions](docs/DECISIONS.md) | scope, deviations, open questions |
+| [Roadmap](docs/ROADMAP.md) · plans of [Phase 1](docs/PHASE1_PLAN.md), [2](docs/PHASE2_PLAN.md), [3](docs/PHASE3_PLAN.md), [4](docs/PHASE4_PLAN.md) · [Decisions](docs/DECISIONS.md) | scope, deviations, open questions |
 | [Changelog](CHANGELOG.md) · [AGENTS.md](AGENTS.md) | history; rules for contributors and coding agents |
 
 ## Ground rules

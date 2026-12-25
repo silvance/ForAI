@@ -29,6 +29,8 @@ if (-not (Test-Path -LiteralPath $python)) {
 # write compiled files into the (hash-checked) source folders.
 $env:PYTHONPATH = Join-Path $root "backend"
 $env:PYTHONUTF8 = "1"
+# Take no module from the folder it is started in: only what the bundle lists is checked.
+$env:PYTHONSAFEPATH = "1"
 $env:PYTHONDONTWRITEBYTECODE = "1"
 $env:PIP_NO_INDEX = "1"
 $env:OTEL_SDK_DISABLED = "true"

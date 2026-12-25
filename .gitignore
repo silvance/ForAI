@@ -22,6 +22,10 @@ forai-data/
 *.f32
 # Offline bundle output
 /offline-bundle/
+/offline-bundle.zip
+/offline-bundle-hashes.txt
+# Records of installations
+/installation-records/
 # Records of validation runs
 /validation-records/
 # Local config

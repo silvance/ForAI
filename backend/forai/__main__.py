@@ -21,10 +21,11 @@ from forai import __version__
 from forai.audit import Actor
 from forai.auth import accounts
 from forai.cases import CaseStore
-from forai.config import AppConfig, load_config, reachable_here, start_refusal
+from forai.config import AppConfig, ConfigError, load_config, reachable_here, start_refusal
 from forai.db.core import is_busy, latest_version
 from forai.errors import AppError
 from forai.instance import AlreadyRunning, InstanceLock
+from forai.listening import SET_ANOTHER_PORT, CannotListen, answers_as, listen
 from forai.main import create_app, frontend_available
 
 
@@ -151,6 +152,8 @@ def reset_password(config: AppConfig, username: str) -> None:
 def _configuration(path: Path | None) -> AppConfig:
     try:
         return load_config(path)
+    except ConfigError as exc:                  # a whole sentence already
+        _stop(str(exc), 4)
     except (OSError, ValueError) as exc:        # tomllib.TOMLDecodeError is a ValueError
         said = " ".join(str(exc).split())
         hint = (" In forai.toml a Windows path is written with / or with \\\\ in place of each \\."
@@ -164,6 +167,25 @@ def address_of(config: AppConfig) -> str:
     if host is None:
         host = f"[{config.host.strip('[]')}]" if ":" in config.host else config.host
     return f"{'https' if config.tls_certificate is not None else 'http'}://{host}:{config.port}/"
+
+
+def _open_browser(server: uvicorn.Server, url: str, started_as: str, allowed_host: str) -> None:
+    """Opens the page once this server answers at its address, and not on anybody else's."""
+    while not server.started:
+        if server.should_exit:
+            return
+        time.sleep(0.05)
+    if answers_as(url, started_as, allowed_host):
+        webbrowser.open(url)
+    else:
+        print(f"The browser was not opened: what answers at {url} is not this workbench. Another program may "
+              f"be using the port; end this one with Ctrl+C, and {SET_ANOTHER_PORT}.", file=sys.stderr,
+              flush=True)
+
+
+def _refuse(sentence: str, code: int) -> NoReturn:
+    print(f"ForAI Workbench was not started. {sentence}", file=sys.stderr)
+    sys.exit(code)
 
 
 def main() -> None:
@@ -197,8 +219,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     refusal = start_refusal(config)
     if refusal:
-        print(f"ForAI Workbench was not started. {refusal}", file=sys.stderr)
-        sys.exit(4)
+        _refuse(refusal, 4)
     # A second copy on the same data directory - the launch script started twice - is
     # refused when the application starts (forai/main.py); asked here first, so that the
     # examiner gets one sentence instead of a start-up traceback that ends with it.
@@ -206,10 +227,15 @@ def main() -> None:
     try:
         probe.acquire()
     except AlreadyRunning as exc:
-        print(f"ForAI Workbench was not started. {exc}", file=sys.stderr)
-        sys.exit(3)
+        _refuse(str(exc), 3)
     probe.release()
-    app = create_app(config)
+    try:
+        sockets = listen(config.host, config.port)
+        app = create_app(config)
+    except ConfigError as exc:
+        _refuse(str(exc), 4)
+    except CannotListen as exc:
+        _refuse(str(exc), exc.code)
     tls = config.tls_certificate is not None
     url = address_of(config)
     print(f"ForAI Workbench {__version__}\n  data directory: {config.data_dir}\n  address: {url}")
@@ -219,12 +245,21 @@ def main() -> None:
               + "with the command start-forai --first-account SIGN-IN-NAME.")
     if not frontend_available(config):
         print("  note: no built user interface found (frontend/dist); API only.", file=sys.stderr)
+    server = uvicorn.Server(uvicorn.Config(
+        app, host=config.host, port=config.port, log_level="info", access_log=False,
+        proxy_headers=False,        # a client's address is the connection's, whatever is sent
+        ssl_certfile=str(config.tls_certificate) if tls else None,
+        ssl_keyfile=str(config.tls_key) if tls else None))
     if args.open_browser:
-        threading.Timer(1.5, webbrowser.open, args=(url,)).start()
-    uvicorn.run(app, host=config.host, port=config.port, log_level="info", access_log=False,
-                proxy_headers=False,        # a client's address is the connection's, whatever is sent
-                ssl_certfile=str(config.tls_certificate) if tls else None,
-                ssl_keyfile=str(config.tls_key) if tls else None)
+        allowed = config.allowed_hosts[0] if config.allowed_hosts else "127.0.0.1"
+        threading.Thread(target=_open_browser, args=(server, url, app.state.forai.started_as, allowed),
+                         daemon=True).start()
+    try:
+        server.run(sockets=sockets)
+    except KeyboardInterrupt:       # as uvicorn.run does: it was stopped, and said so
+        pass
+    if not server.started:
+        sys.exit(3)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True      # no compiled files in the folders verify_bundle.py checks
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "scripts")]
 
 from measure_import import disk_flush_ms, rate  # noqa: E402
@@ -914,6 +915,7 @@ def try_indexes(figures: Figures, database: Path, statements: list[str], work: P
 
 _MODEL = """
 import collections, sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import fake_inference
 fake_inference.DIM = int(sys.argv[2])

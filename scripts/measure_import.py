@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True      # no compiled files in the folders verify_bundle.py checks
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "samples" / "synthetic")]
 
 from generate import generate  # noqa: E402

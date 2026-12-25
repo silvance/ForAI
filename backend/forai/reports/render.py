@@ -310,9 +310,10 @@ def sections(content: dict[str, Any]) -> list[tuple[str, list[Any]]]:
     blocks.append(("table", ["Source file", "Evidence item", "Size (bytes)", "SHA-256", "Registered"],
                    [[s["original_filename"], s["evidence_number"], s["size_bytes"], s["sha256"],
                      f"{s['registered_at']} by {s['registered_by']}"] for s in evidence["sources"]]))
-    blocks.append(("table", ["Dataset", "Read by", "Declared tool (not verified)", "State", "Records",
-                             "Warnings", "Flagged as duplicates"],
-                   [[d["name"], f"{d['importer']} {d['importer_version']}",
+    # A dataset's evidence item is the one chosen when it was imported, which need not be its file's.
+    blocks.append(("table", ["Dataset", "Evidence item", "Read by", "Declared tool (not verified)", "State",
+                             "Records", "Warnings", "Flagged as duplicates"],
+                   [[d["name"], d["evidence_number"], f"{d['importer']} {d['importer_version']}",
                      " ".join(filter(None, [d["source_tool"], d["source_tool_version"]])),
                      d["status"] + (" - WITHDRAWN: " + d["withdrawn_reason"] if d["withdrawn"] else ""),
                      d["record_count"], d["warning_count"], d["duplicate_count"]]

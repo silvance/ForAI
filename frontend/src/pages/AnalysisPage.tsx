@@ -21,7 +21,7 @@ import { ReviewControls } from "../components/ReviewControls";
 import { ScopeFilters } from "../components/ScopeFilters";
 import { SourceViewer } from "../components/SourceViewer";
 import { findingDraftFromRun, type Draft } from "../lib/annotations";
-import { formatUtc, formatUtcSeconds, shortHash } from "../lib/format";
+import { formatCount, formatUtc, formatUtcSeconds, shortHash } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { buildHash } from "../lib/router";
 import { buildScope, describeScope, emptyFilters, type FilterState } from "../lib/scope";
@@ -225,11 +225,28 @@ function RunCard({
   );
 }
 
+const RUNS_PAGE = 200;
+
+interface RunPage {
+  runs: RunListItem[];
+  total: number;
+}
+
+interface ConversationPage {
+  conversations: Conversation[];
+  total: number;
+}
+
 export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: Record<string, string> }) {
   const app = useApp();
   const base = `/api/cases/${caseUuid}`;
   const facets = useLoad(() => get<Facets>(`${base}/facets`), [caseUuid]);
-  const conversations = useLoad(() => get<{ conversations: Conversation[] }>(`${base}/conversations`), [caseUuid]);
+  const conversations = useLoad(() => get<ConversationPage>(`${base}/conversations`), [caseUuid]);
+  // Conversations older than the first page, as far as they were asked for.
+  const [older, setOlder] = useState<{ first: ConversationPage; items: Conversation[] } | null>(null);
+  const conversationList = conversations.data
+    ? [...conversations.data.conversations, ...(older?.first === conversations.data ? older.items : [])]
+    : [];
 
   const [filters, setFilters] = useState<FilterState>(emptyFilters);
   const [conversationId, setConversationId] = useState<number | null>(
@@ -238,6 +255,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
   const [runs, setRuns] = useState<RunDetail[]>([]);
   const [runsError, setRunsError] = useState<unknown>(null);
   const [runsLoading, setRunsLoading] = useState(false);
+  const [runsTotal, setRunsTotal] = useState(0);
   const [question, setQuestion] = useState("");
   const [retrieval, setRetrieval] = useState<"hybrid" | "fulltext" | "semantic">("hybrid");
   const [topK, setTopK] = useState("");
@@ -260,16 +278,18 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
       const mine = loadToken.current;
       if (id === null) {
         setRuns([]);
+        setRunsTotal(0);
         setRunsError(null);
         return;
       }
       setRunsLoading(true);
       try {
-        const list = await get<{ runs: RunListItem[] }>(`${base}/ai-runs?conversation_id=${id}&limit=200`);
+        const list = await get<RunPage>(`${base}/ai-runs?conversation_id=${id}&limit=${RUNS_PAGE}`);
         const details = await Promise.all(list.runs.map((run) => get<RunDetail>(`${base}/ai-runs/${run.id}`)));
         if (loadToken.current !== mine) return;
         details.sort((a, b) => a.id - b.id);
         setRuns(details);
+        setRunsTotal(list.total);
         setRunsError(null);
       } catch (err) {
         if (loadToken.current === mine) setRunsError(err);
@@ -280,13 +300,45 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
     [base],
   );
 
+  const loadOlderRuns = async () => {
+    if (conversationId === null || !runs.length) return;
+    const mine = loadToken.current;
+    setRunsLoading(true);
+    try {
+      const list = await get<RunPage>(
+        `${base}/ai-runs?conversation_id=${conversationId}&limit=${RUNS_PAGE}&before_id=${runs[0].id}`,
+      );
+      const details = await Promise.all(list.runs.map((run) => get<RunDetail>(`${base}/ai-runs/${run.id}`)));
+      if (loadToken.current !== mine) return;
+      details.sort((a, b) => a.id - b.id);
+      setRuns((current) => [...details, ...current]);
+      setRunsTotal(list.total);
+    } catch (err) {
+      if (loadToken.current === mine) app.notifyError(err);
+    } finally {
+      if (loadToken.current === mine) setRunsLoading(false);
+    }
+  };
+  const loadOlderConversations = async () => {
+    const first = conversations.data;
+    const last = conversationList[conversationList.length - 1];
+    if (!first || !last) return;
+    try {
+      const page = await get<ConversationPage>(`${base}/conversations?before_id=${last.id}`);
+      setOlder((current) => ({ first, items: [...(current?.first === first ? current.items : []), ...page.conversations] }));
+    } catch (err) {
+      app.notifyError(err);
+    }
+  };
+
   useEffect(() => {
     void loadRuns(conversationId);
   }, [conversationId, loadRuns]);
 
   useEffect(() => {
     threadEnd.current?.scrollIntoView?.({ block: "end" });
-  }, [runs.length, live?.text, live?.run]);
+    // To the newest one, not to where older ones were put in above.
+  }, [runs[runs.length - 1]?.id, live?.text, live?.run]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -425,12 +477,12 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
       </div>
       <div className="pane-body">
         <div style={{ maxHeight: 220, overflow: "auto", borderBottom: "1px solid var(--border)" }}>
-          {(conversations.data?.conversations ?? []).length === 0 ? (
+          {conversationList.length === 0 ? (
             <div className="faint" style={{ padding: 10 }}>
               No conversations yet.
             </div>
           ) : null}
-          {(conversations.data?.conversations ?? []).map((conversation) => (
+          {conversationList.map((conversation) => (
             <button
               key={conversation.id}
               className="conv-item"
@@ -448,6 +500,17 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
               </div>
             </button>
           ))}
+          {conversations.data && conversationList.length < conversations.data.total ? (
+            <div className="row wrap" style={{ padding: 10 }}>
+              <span className="muted">
+                {formatCount(conversationList.length)} of {formatCount(conversations.data.total)} conversations shown, the
+                newest first.
+              </span>
+              <button className="btn small" onClick={() => void loadOlderConversations()}>
+                Show older conversations
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="filter-group">
@@ -462,7 +525,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
           </h3>
           {app.pinned.length === 0 ? (
             <span className="faint">
-              Pin records from Search to make sure the model is given them with your next question.
+              Pin records from Search to have the model given them with every question until you unpin them.
             </span>
           ) : (
             <div className="row wrap">
@@ -499,7 +562,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
         <h2>
           {conversationId === null
             ? "New conversation"
-            : (conversations.data?.conversations.find((c) => c.id === conversationId)?.title ?? `Conversation ${conversationId}`)}
+            : (conversationList.find((c) => c.id === conversationId)?.title ?? `Conversation ${conversationId}`)}
         </h2>
         <span className="spacer" />
         <details style={{ position: "relative" }}>
@@ -526,6 +589,17 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
             </Empty>
           ) : null}
           {runsLoading && runs.length === 0 ? <span className="muted">Loading conversation…</span> : null}
+          {runs.length > 0 && runs.length < runsTotal ? (
+            <div className="row wrap">
+              <span className="muted">
+                The newest {formatCount(runs.length)} of the {formatCount(runsTotal)} questions of this conversation are
+                shown.
+              </span>
+              <button className="btn small" disabled={runsLoading} onClick={() => void loadOlderRuns()}>
+                Show earlier questions
+              </button>
+            </div>
+          ) : null}
           {runs.map((run) => (
             <RunCard
               key={run.id}
@@ -764,7 +838,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
           onClose={() => setFindingDraft(null)}
           onSaved={(saved) => {
             setFindingDraft(null);
-            app.notify(`Draft finding saved. It is under Notes & Findings (${saved.item.title}).`, "ok");
+            app.notify(`Draft finding saved. It is under Notes (${saved.item.title}).`, "ok");
           }}
         />
       ) : null}

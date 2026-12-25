@@ -272,6 +272,14 @@ def run_summary(ctx: JobContext) -> None:
                                f"as AI run #{run_id}")
 
 
+def count_for_thread(conn: sqlite3.Connection, thread: dict[str, Any]) -> int:
+    return int(conn.execute(
+        "SELECT COUNT(*) FROM ai_runs WHERE kind = ? AND json_extract(retrieval_json, '$.dataset_id') = ?"
+        " AND json_extract(retrieval_json, '$.basis') = ?"
+        " AND json_extract(retrieval_json, '$.thread_key') = ?",
+        (TASK.id, thread["dataset_id"], thread["basis"], thread["thread_key"])).fetchone()[0])
+
+
 def for_thread(conn: sqlite3.Connection, thread: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
     """The summaries recorded for a conversation, newest first. They are found by what the
     conversation is (dataset, basis, key), so they survive the conversations being rebuilt."""

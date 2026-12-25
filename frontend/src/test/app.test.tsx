@@ -120,7 +120,14 @@ describe("application shell", () => {
     renderApp("#/");
     await screen.findByText(/No examiner profile is set/);
     await userEvent.keyboard("?");
-    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
+    const help = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    // A page has one name: the one in the navigation.
+    const pages = within(screen.getByRole("navigation", { name: "Main navigation", hidden: true }))
+      .getAllByRole("link", { hidden: true })
+      .map((link) => link.textContent?.replace(link.querySelector(".key")?.textContent ?? "", ""));
+    expect(pages).toHaveLength(16);
+    expect(pages).toContain("Notes");
+    for (const page of pages) expect(within(help).getByText(`Go to ${page}`)).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
   });

@@ -20,7 +20,8 @@ import { CopyButton, Empty, ErrorNote, Modal, Note } from "../components/common"
 import { Icon } from "../components/Icon";
 import { Panes } from "../components/Panes";
 import { ReportDocument } from "../components/ReportDocument";
-import { formatBytes, formatUtc } from "../lib/format";
+import { allAnnotations } from "../lib/annotations";
+import { formatBytes, formatCount, formatUtc } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { useApp } from "../state/app";
@@ -31,6 +32,9 @@ const FORMATS: { id: ReportFormat; label: string; hint: string }[] = [
   { id: "csv", label: "CSV", hint: "Findings and their references, one row per reference. An apostrophe is put in where a spreadsheet could take a piece of a value for a formula; the JSON file holds every value as stored." },
   { id: "json", label: "JSON", hint: "The stored report itself, byte for byte; its SHA-256 is the report's content hash." },
 ];
+
+/** What the server takes into one report; more are refused, never left out. */
+const MAX_FINDINGS = 500;
 
 function Outline({ outline, stored }: { outline: ReportOutline; stored: boolean }) {
   return (
@@ -74,10 +78,7 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
 
   const list = useLoad<ReportList>(() => get(`${base}/reports`), [caseUuid]);
   const stored = useLoad<ReportView>(selected ? () => get(`${base}/reports/${selected}`) : null, [caseUuid, selected]);
-  const findings = useLoad<{ items: Annotation[] }>(
-    () => post(`${base}/annotations/query`, { kind: "finding", limit: 500 }),
-    [caseUuid],
-  );
+  const findings = useLoad<Annotation[]>(() => allAnnotations(caseUuid, { kind: "finding" }), [caseUuid]);
 
   const [request, setRequest] = useState<ReportRequest>(emptyRequest);
   const [preview, setPreview] = useState<ReportView | null>(null);
@@ -92,12 +93,14 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
 
   const choosable = useMemo(
     () =>
-      (findings.data?.items ?? []).filter(
+      (findings.data ?? []).filter(
         (item) => item.status === "confirmed" || (request.include_drafts && item.status === "draft"),
       ),
     [findings.data, request.include_drafts],
   );
-  const confirmedCount = (findings.data?.items ?? []).filter((item) => item.status === "confirmed").length;
+  const confirmedCount = (findings.data ?? []).filter((item) => item.status === "confirmed").length;
+
+  const chosenCount = choosable.filter((item) => request.finding_uuids?.includes(item.item_uuid)).length;
 
   const body = (): ReportRequest => ({
     ...request,
@@ -208,13 +211,20 @@ export function ReportsPage({ caseUuid, params }: { caseUuid: string; params: Re
             <legend>Findings</legend>
             <label className="check">
               <input type="radio" name="report-findings" checked={request.finding_uuids === null} onChange={() => change({ finding_uuids: null })} />
-              Every confirmed finding ({confirmedCount})
+              Every confirmed finding ({findings.data ? formatCount(confirmedCount) : "…"})
             </label>
             <label className="check">
               <input type="radio" name="report-findings" checked={request.finding_uuids !== null} onChange={() => change({ finding_uuids: [] })} />
               Only the ones I choose
             </label>
-            {request.finding_uuids !== null ? (
+            {findings.error ? <ErrorNote error={findings.error} /> : null}
+            {request.finding_uuids !== null && findings.data && choosable.length > 0 ? (
+              <span className="hint">
+                {formatCount(chosenCount)} of {formatCount(choosable.length)} chosen. A report holds at
+                most {MAX_FINDINGS}.
+              </span>
+            ) : null}
+            {request.finding_uuids !== null && findings.data ? (
               <ul className="report-pick">
                 {choosable.length === 0 ? <li className="muted">No confirmed finding in this case.</li> : null}
                 {choosable.map((item) => (

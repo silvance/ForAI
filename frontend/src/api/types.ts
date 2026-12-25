@@ -167,7 +167,18 @@ export interface SourceFile {
   detected_encoding: string;
   registered_at: string;
   already_registered?: boolean;
+  /** Where the file was registered before: under which item, and whether a choice made now was not applied. */
+  notice?: string;
+  evidence_choice_ignored?: boolean;
   datasets?: { id: number; name: string; status: string; withdrawn: number; record_count: number }[];
+}
+
+/** An importer this workbench has (GET /api/importers), whether it recognises a file or not. */
+export interface ImporterInfo {
+  name: string;
+  label: string;
+  version: string;
+  extensions: string[];
 }
 
 export interface TimestampOptions {
@@ -277,6 +288,7 @@ export interface Job {
   finished_at: string | null;
   active: boolean;
   params: Record<string, unknown>;
+  checkpoint?: Record<string, unknown>;
 }
 
 export interface MetadataCondition {
@@ -407,7 +419,9 @@ export interface ArtifactDetail extends ArtifactSummary {
     detected_encoding: string;
   };
   evidence_item: { id: number; evidence_number: string; description: string } | null;
+  /** The first of them; same_content_total is how many there are. */
   same_content: number[];
+  same_content_total: number;
   translations?: { field: string; target_language: string; origin: "model" | "examiner"; status: "active" | "withdrawn"; version: number }[];
 }
 
@@ -765,6 +779,7 @@ export interface EntityDetail {
   records_without_time: number;
   datasets: { id: number; name: string; records: number }[];
   spellings: { raw: string; mentions: number }[];
+  spellings_total: number;
   found_together: { id: number; kind: string; kind_label: string; value: string; shared_records: number }[];
   found_together_limited: boolean;
   groups: EntityGroupRef[];
@@ -1030,10 +1045,12 @@ export interface CommThread {
   attachments: number;
   zone_unknown: number;
   participants: { name: string; sent: number; received: number }[];
+  participants_total: number;
   profile: CommProfile | null;
   statement: string;
   stale: boolean;
   summaries: CommSummary[];
+  summaries_total: number;
 }
 
 export interface CommMessage {
@@ -1240,6 +1257,8 @@ export interface TranslationQueue {
   coverage_statement: string;
   target_language: string;
   not_examined: number;
+  /** What the choice of writing systems leaves out, in words; empty when nothing. */
+  choice_statement: string;
   order: string;
 }
 

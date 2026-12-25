@@ -412,13 +412,21 @@ export function TranslationPage({ caseUuid, params }: { caseUuid: string; params
           </Note>
         </div>
       ) : lastJob && lastJob.message ? (
-        <div className="ent-job faint" data-testid="translation-last-job">
-          Last job: {lastJob.message}
-        </div>
+        Number(lastJob.checkpoint?.not_given) > 0 ? (
+          <div className="ent-job" data-testid="translation-last-job">
+            <Note kind="warn">
+              Last job: not every record was given to the model. {lastJob.message}
+            </Note>
+          </div>
+        ) : (
+          <div className="ent-job faint" data-testid="translation-last-job">
+            Last job: {lastJob.message}
+          </div>
+        )
       ) : null}
       {list ? (
         <div className="ent-coverage">
-          <Note kind={list.counts.model || list.not_examined ? "warn" : "info"}>
+          <Note kind={list.counts.model || list.not_examined || list.choice_statement ? "warn" : "info"}>
             <span data-testid="translation-coverage">{list.coverage_statement}</span> <span className="faint">{list.order}</span>
           </Note>
         </div>
@@ -502,7 +510,10 @@ export function TranslationPage({ caseUuid, params }: { caseUuid: string; params
               {formatCount(counts.none)} of {formatCount(counts.in_scope)} record(s) in scope have none.
             </p>
             {scripts.length ? (
-              <Note kind="info">Only records with letters in: {scripts.join(", ")} (your choice under “Writing systems”).</Note>
+              <Note kind={list?.choice_statement ? "warn" : "info"}>
+                Only records with letters in: {scripts.join(", ")} (your choice under “Writing systems”).{" "}
+                {list?.choice_statement}
+              </Note>
             ) : (
               <div className="muted">
                 No writing system is chosen, so every record is taken, including text that may already be in {target}.

@@ -167,7 +167,7 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
   // with everything else.
   const [olderSources, setOlderSources] = useState<{ first: SourcePage; pages: SourcePage[] } | null>(null);
   const datasets = useLoad(() => get<{ datasets: Dataset[] }>(`${base}/datasets`), [caseUuid]);
-  const jobs = useLoad(() => get<{ jobs: Job[] }>(`${base}/jobs`), [caseUuid]);
+  const jobs = useLoad(() => get<{ jobs: Job[]; total?: number }>(`${base}/jobs`), [caseUuid]);
 
   const [editing, setEditing] = useState<EvidenceItem | "new" | null>(null);
   const [wizard, setWizard] = useState<SourceFile | null>(null);
@@ -201,6 +201,10 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
   const anyActive = jobList.some((job) => job.active || job.status === "queued" || job.status === "running");
   const wasActive = useRef(false);
 
+  const refreshDatasets = () => {
+    void datasets.reload();
+    void app.refreshCase();
+  };
   const refreshAll = () => {
     void datasets.reload();
     void jobs.reload();
@@ -226,6 +230,18 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
     wasActive.current = anyActive;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anyActive]);
+
+  // A short import can end between the answer about the datasets and the one about the jobs:
+  // no job runs then, and the dataset would stand here as being read for good. Asked again,
+  // once for each list of jobs that shows none running.
+  const askedAgainFor = useRef<unknown>(null);
+  useEffect(() => {
+    if (!jobs.data || anyActive || askedAgainFor.current === jobs.data) return;
+    if (!datasets.data?.datasets.some((d) => d.status === "pending" || d.status === "ingesting")) return;
+    askedAgainFor.current = jobs.data;
+    refreshDatasets();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobs.data, datasets.data, anyActive]);
 
   const startUpload = async (file: File) => {
     if (readOnly) return;
@@ -505,6 +521,11 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
                 <Icon name="refresh" />
               </button>
             </header>
+            {(jobs.data?.total ?? 0) > jobList.length ? (
+              <p className="muted" style={{ padding: "0 10px" }}>
+                The newest {formatCount(jobList.length)} of {formatCount(jobs.data?.total ?? 0)} are listed.
+              </p>
+            ) : null}
             <div className="table-scroll" style={{ maxHeight: 320 }}>
               <table className="plain" aria-label="Jobs">
                 <thead>

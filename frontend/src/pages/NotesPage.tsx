@@ -1,4 +1,4 @@
-// Notes & Findings: the examiner's bookmarks, notes and findings for the open case.
+// Notes: the examiner's bookmarks, notes and findings for the open case.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -561,7 +561,7 @@ export function NotesPage({ caseUuid, params }: { caseUuid: string; params: Reco
         minWidth={800}
         empty={
           <Empty title={loading ? "Loading…" : "Nothing here yet"}>
-            Bookmark a record or add a note from the record view in Search, Evidence or AI Analysis; draft a finding
+            Bookmark a record or add a note from the record view in Search, Timeline or AI Analysis; draft a finding
             there, here, or from a model&apos;s answer.
           </Empty>
         }

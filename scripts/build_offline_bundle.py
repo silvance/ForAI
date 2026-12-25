@@ -11,7 +11,13 @@ What goes into the bundle:
     frontend/dist/      the built user interface (run `npm ci && npm run build` first)
     wheels/             every Python dependency as a wheel for the target platform
     scripts/ docs/ samples/ and the top-level documents
+    BUNDLE_TARGET.txt   the platform and the Python version it is for
+    BUNDLE_MANIFEST.json what it was built from: version, commit, lock files, wheels
     SHA256SUMS.txt      a hash of every file, for checking the copy after transfer
+
+Beside the bundle, <output>-hashes.txt is written: the values to compare on the offline
+machine, to be printed and carried separately. Neither it nor the bundle names the machine,
+its user or its folders, and none of them holds a time: the same files give the same bundle.
 
 What does NOT go into it, and must be staged separately on the offline machine:
 
@@ -23,6 +29,10 @@ not in backend/requirements.lock.txt is refused. Which entries of the lock apply
 are for one Python version or one operating system only) is decided for the TARGET
 machine, not for the machine running this script.
 
+In a git checkout only files that git knows, or would know, are taken: what .gitignore names
+stays out. Text files get the line ends they have in the repository's own checkout, whatever
+the settings of git on this machine.
+
 The automated tests are not part of the bundle (their dependencies are not downloaded);
 ``backend/tests/fake_inference.py`` is, because ``scripts/demo.py`` uses it.
 """
@@ -31,6 +41,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -39,8 +51,15 @@ import tempfile
 import zipfile
 from email import message_from_string
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+_SPEC = importlib.util.spec_from_file_location("verify_bundle", Path(__file__).with_name("verify_bundle.py"))
+assert _SPEC is not None and _SPEC.loader is not None
+sys.dont_write_bytecode = True
+verify_bundle = sys.modules[_SPEC.name] = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(verify_bundle)
+
 COPY_DIRS = ("backend/forai", "docs", "scripts", "samples/synthetic", "samples/validation")
 COPY_FILES = ("backend/pyproject.toml", "backend/requirements.lock.txt",
               "backend/tests/fake_inference.py", "README.md", "CHANGELOG.md", "AGENTS.md",
@@ -54,12 +73,65 @@ TARGETS = {
     "macos-arm64": ["macosx_14_0_arm64", "macosx_13_0_arm64", "macosx_12_0_arm64",
                     "macosx_11_0_arm64"],
 }
-UNFINISHED = "BUNDLE_INCOMPLETE.txt"  # present from the first file until the last wheel
+UNFINISHED = verify_bundle.UNFINISHED    # present from the first file until the list is written
 SKIP = {"__pycache__", ".pytest_cache", ".ruff_cache", "node_modules", ".venv"}
+# Everything a bundle has at its top. A folder with anything else is not only a bundle: with a
+# .venv or a forai-data in it, it is an installation, and there may be cases in it.
+AT_THE_TOP = {name.split("/")[0] for name in (*COPY_DIRS, *COPY_FILES)} | {
+    "frontend", "wheels", "BUNDLE_TARGET.txt", verify_bundle.LIST, verify_bundle.MANIFEST, UNFINISHED}
+CRLF_ENDS = {".bat", ".ps1"}
+LF_ENDS = {".py", ".sh", ".md", ".toml", ".txt", ".sql", ".html"}
+AS_THEY_ARE = ("samples/synthetic/data/", "samples/validation/data/")  # evidence-like: byte for byte
 
 
-def copy_tree(src: Path, dst: Path) -> None:
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*SKIP, "*.pyc"))
+def with_line_ends(rel: str, data: bytes) -> bytes:
+    """The line ends a file has in a proper checkout (.gitattributes), whatever this one has."""
+    suffix = Path(rel).suffix.lower()
+    if rel.startswith(AS_THEY_ARE) or suffix not in CRLF_ENDS | LF_ENDS:
+        return data
+    data = data.replace(b"\r\n", b"\n")
+    return data.replace(b"\n", b"\r\n") if suffix in CRLF_ENDS else data
+
+
+def git(*arguments: str) -> str | None:
+    """What git says of this folder, or None where it is no checkout of its own or git is missing."""
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), *arguments], capture_output=True,  # noqa: S603, S607
+                              check=False)
+    except OSError:
+        return None
+    return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
+
+
+def built_from() -> tuple[str, list[str], list[str] | None]:
+    """The commit; the files that differ from it, among those that go into the bundle or that
+    the interface is built from; and the files to take (None: every file that is there)."""
+    if git("rev-parse", "--show-prefix") != "\n":        # not a checkout, or a folder inside another one
+        return "unknown: not built from a git checkout", [], None
+    commit = (git("rev-parse", "HEAD") or "unknown").strip()
+    changed = git("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--",
+                  *COPY_DIRS, *COPY_FILES, "frontend") or ""
+    known = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *COPY_DIRS) or ""
+    return (commit, sorted(line[3:] for line in changed.split("\0") if line),
+            sorted({name for name in known.split("\0") if name and (ROOT / name).is_file()}))
+
+
+def files_to_copy(known: list[str] | None) -> list[str]:
+    if known is None:
+        known = [path.relative_to(ROOT).as_posix() for rel in COPY_DIRS for path in (ROOT / rel).rglob("*")
+                 if path.is_file() and not SKIP & set(path.relative_to(ROOT).parts) and path.suffix != ".pyc"]
+    dist = ROOT / "frontend" / "dist"
+    page = [path.relative_to(ROOT).as_posix() for path in dist.rglob("*") if path.is_file()]
+    return sorted([*known, *(rel for rel in COPY_FILES if (ROOT / rel).is_file()), *page])
+
+
+def older_than_its_source(dist: Path) -> str:
+    """A source file of the interface that is newer than the built one, if there is one."""
+    built = (dist / "index.html").stat().st_mtime
+    frontend = dist.parent
+    source = [*(frontend / "src").rglob("*"), frontend / "index.html", frontend / "package-lock.json"]
+    return next((path.relative_to(ROOT).as_posix() for path in source
+                 if path.is_file() and ".test." not in path.name and path.stat().st_mtime > built), "")
 
 
 def sha256(path: Path) -> str:
@@ -116,6 +188,12 @@ def requirements_for_target(lock_text: str, environment: dict[str, str]) -> tupl
     return "\n".join(kept) + "\n", dropped
 
 
+def wheel_metadata(wheel: Path) -> Any:
+    with zipfile.ZipFile(wheel) as zf:
+        name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
+        return message_from_string(zf.read(name).decode("utf-8", "replace"))
+
+
 def _canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -132,29 +210,64 @@ def missing_requirements(wheels: Path, environment: dict[str, str]) -> list[str]
     present: set[str] = set()
     for wheel in sorted(wheels.glob("*.whl")):
         present.add(_canonical(wheel.name.split("-")[0]))
-        with zipfile.ZipFile(wheel) as zf:
-            metadata = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
-            headers = message_from_string(zf.read(metadata).decode("utf-8", "replace"))
-        for text in headers.get_all("Requires-Dist") or []:
+        for text in wheel_metadata(wheel).get_all("Requires-Dist") or []:
             requirement = Requirement(text)
             if requirement.marker is None or requirement.marker.evaluate({**environment, "extra": ""}):
                 needed.setdefault(_canonical(requirement.name), wheel.name)
     return sorted(f"{name} (needed by {wheel})" for name, wheel in needed.items() if name not in present)
 
 
-def main() -> int:
+def write_archive(out: Path, archive: Path) -> None:
+    """The same bundle gives the same archive: fixed times and rights, and stored uncompressed,
+    because what compression gives depends on the library of this machine."""
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as zf:
+        for name in sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()):
+            member = zipfile.ZipInfo(f"{out.name}/{name}", (1980, 1, 1, 0, 0, 0))
+            member.create_system = 3
+            member.external_attr = (0o100755 if name.endswith(".sh") else 0o100644) << 16
+            zf.writestr(member, (out / name).read_bytes())
+
+
+def hashes_page(out: Path, archive: Path | None, manifest: dict[str, Any]) -> str:
+    """For paper: what the offline side compares with."""
+    differs = manifest["differs_from_commit"]
+    commit = manifest["commit"] + (f", with changes to {len(differs)} file(s)" if differs else "")
+    values = [(archive.name, sha256(archive))] if archive else []
+    values += [(name, sha256(out / name)) for name in (
+        verify_bundle.LIST, "scripts/check-bundle.bat", "scripts/check-bundle.ps1")]
+    return "\n".join([
+        "ForAI Workbench: an offline bundle, and the values to compare on the offline machine",
+        "Print this page and carry it separately from the bundle (docs/OFFLINE_INSTALL.md).", "",
+        f"Workbench version:  {manifest['workbench']}", f"Built from commit:  {commit}",
+        f"For:                {', '.join(manifest['target']['platforms'])}, "
+        f"Python {manifest['target']['python']}",
+        f"Files in the list:  {manifest['files']}", "",
+        *(f"SHA-256 of {name}\n    {digest}" for name, digest in values), "",
+        "SHA-256 of the Python installer (Get-FileHash)", "    " + "_" * 64,
+        "SHA-256 of the Ollama installer, if used", "    " + "_" * 64, "",
+        "Built by, date, signature:       " + "_" * 40,
+        "Transferred by, date, signature: " + "_" * 40, ""])
+
+
+def python_version(text: str) -> str:
+    if not re.fullmatch(r"3\.(1[1-9]|[2-9][0-9])", text):
+        raise argparse.ArgumentTypeError("give it as 3.12, and not older than 3.11")
+    return text
+
+
+def main(given: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--target", choices=sorted(TARGETS), default="windows",
                         help="the offline machine (default: windows)")
     parser.add_argument("--platform", action="append", default=[],
                         help="explicit pip platform tag(s) instead of --target; repeatable")
-    parser.add_argument("--python-version", default="3.12",
+    parser.add_argument("--python-version", default="3.12", type=python_version,
                         help="Python version installed on the offline machine (default: 3.12)")
     parser.add_argument("--output", type=Path, default=ROOT / "offline-bundle")
     parser.add_argument("--zip", action="store_true", help="also write <output>.zip")
     parser.add_argument("--allow-missing-ui", action="store_true",
                         help="build even if frontend/dist does not exist (API only)")
-    args = parser.parse_args()
+    args = parser.parse_args(given)
 
     platforms = args.platform or TARGETS[args.target]
     label = ", ".join(platforms)
@@ -162,6 +275,11 @@ def main() -> int:
     if not (dist / "index.html").is_file() and not args.allow_missing_ui:
         print("frontend/dist is missing. Build the UI first:\n"
               "    cd frontend && npm ci && npm run build", file=sys.stderr)
+        return 2
+    newer = older_than_its_source(dist) if (dist / "index.html").is_file() else ""
+    if newer:
+        print(f"frontend/dist is older than {newer}: it was built from other sources. Build the UI "
+              "again:\n    cd frontend && npm ci && npm run build", file=sys.stderr)
         return 2
 
     if subprocess.run([sys.executable, "-m", "pip", "--version"], check=False,  # noqa: S603
@@ -173,23 +291,21 @@ def main() -> int:
     out: Path = args.output.resolve()
     unfinished = out / UNFINISHED
     if out.exists():
-        ours = (out / "SHA256SUMS.txt").is_file() or unfinished.is_file()
-        if not ours and any(out.iterdir()):
-            print(f"{out} exists and is not a previous bundle; refusing to overwrite it.",
-                  file=sys.stderr)
+        there = {entry.name for entry in out.iterdir()} if out.is_dir() else {out.name}
+        others = sorted(there - AT_THE_TOP)
+        if there and (others or not there & {verify_bundle.LIST, UNFINISHED}):
+            print(f"{out} exists and is not only a bundle"
+                  + (f" (it also holds {', '.join(others[:5])})" if others else "")
+                  + "; it is left as it is. Name another folder with --output.", file=sys.stderr)
             return 2
         shutil.rmtree(out)
     out.mkdir(parents=True)
     unfinished.write_text("This bundle was not completed. Do not use it.\n", encoding="utf-8")
 
-    for rel in COPY_DIRS:
-        copy_tree(ROOT / rel, out / rel)
-    for rel in COPY_FILES:
-        if (ROOT / rel).is_file():
-            (out / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / rel, out / rel)
-    if (dist / "index.html").is_file():
-        copy_tree(dist, out / "frontend" / "dist")
+    commit, changed, known = built_from()
+    for rel in files_to_copy(known):
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).write_bytes(with_line_ends(rel, (ROOT / rel).read_bytes()))
 
     wheels = out / "wheels"
     wheels.mkdir()
@@ -217,22 +333,55 @@ def main() -> int:
         print("The lock does not cover everything the target needs; the offline install would "
               "fail. Missing:\n  " + "\n  ".join(missing), file=sys.stderr)
         return 1
-    unfinished.unlink()
     (out / "BUNDLE_TARGET.txt").write_text(
-        f"platform={label}\npython={args.python_version}\n", encoding="utf-8")
-    files = sorted(p for p in out.rglob("*") if p.is_file())
-    with open(out / "SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as fh:
-        for path in files:
-            fh.write(f"{sha256(path)}  {path.relative_to(out).as_posix()}\n")
-    print(f"bundle written to {out} ({len(files)} files, "
-          f"{len(list(wheels.iterdir()))} wheels for {label} / Python {args.python_version})")
+        f"platform={label}\npython={args.python_version}\n", encoding="utf-8", newline="\n")
+    entries = []
+    for wheel in sorted(wheels.glob("*.whl")):
+        headers = wheel_metadata(wheel)
+        entries.append({"file": wheel.name, "name": headers["Name"], "version": headers["Version"],
+                        "sha256": sha256(wheel)})
+    version = re.search(r'^__version__ = "([^"]+)"', (out / "backend" / "forai" / "__init__.py").read_text(
+        encoding="utf-8"), re.M)
+    files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p != unfinished)
+    files = sorted([*files, verify_bundle.MANIFEST])
+    locks = {rel: hashlib.sha256((ROOT / rel).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+             for rel in ("backend/requirements.lock.txt", "frontend/package-lock.json")
+             if (ROOT / rel).is_file()}
+    manifest = {
+        "manifest": "offline bundle of ForAI Workbench", "format": 1,
+        "workbench": version[1] if version else "unknown", "commit": commit, "differs_from_commit": changed,
+        "target": {"platforms": platforms, "python": args.python_version}, "lock_files": locks,
+        "user_interface": "included" if (out / "frontend" / "dist" / "index.html").is_file() else "missing",
+        "wheels": entries, "files": len(files)}
+    (out / verify_bundle.MANIFEST).write_text(
+        json.dumps(manifest, indent=1, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n")
+    with open(out / verify_bundle.LIST, "w", encoding="utf-8", newline="\n") as fh:
+        for name in files:
+            fh.write(f"{sha256(out / name)}  {name}\n")
+    unfinished.unlink()
+    result = verify_bundle.check(out)
+    if result.problems or result.noted:
+        unfinished.write_text("This bundle was not completed. Do not use it.\n", encoding="utf-8")
+        print("The bundle does not agree with its own list:\n  " + "\n  ".join(
+            result.problems + result.noted), file=sys.stderr)
+        return 1
+    print(f"bundle written to {out} ({len(files)} files, {len(entries)} wheels for {label} / "
+          f"Python {args.python_version})")
+    print(f"built from commit: {commit}")
+    for name in changed:
+        print(f"  not as in that commit: {verify_bundle.shown(name)}")
 
+    archive = out.with_name(out.name + ".zip")
     if args.zip:
-        archive = out.with_suffix(".zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
-            for path in sorted(p for p in out.rglob("*") if p.is_file()):
-                zf.write(path, Path(out.name) / path.relative_to(out))
-        print(f"archive: {archive}  sha256={sha256(archive)}")
+        write_archive(out, archive)
+    elif archive.exists():
+        print(f"note: {archive.name} beside it is of an earlier build (no --zip was given).")
+    page = out.with_name(out.name + "-hashes.txt")
+    page.write_text(hashes_page(out, archive if args.zip else None, manifest), encoding="utf-8")
+    if args.zip:
+        print(f"SHA-256 of {archive.name}: {sha256(archive)}")
+    print(f"SHA-256 of {verify_bundle.LIST}: {result.list_sha256}")
+    print(f"The values to compare are in {page}: print it and carry it separately.")
     return 0
 
 

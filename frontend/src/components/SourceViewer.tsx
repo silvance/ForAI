@@ -3,7 +3,7 @@
 
 import { get } from "../api/client";
 import type { ArtifactDetail } from "../api/types";
-import { describeTsStatus, formatBytes, formatUtc } from "../lib/format";
+import { describeTsStatus, formatBytes, formatCount, formatUtc } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { useApp } from "../state/app";
@@ -95,7 +95,7 @@ export function SourceViewer({
             aria-pressed={annotations.bookmark !== null}
             disabled={readOnly || annotations.busy}
             onClick={() => void annotations.toggleBookmark()}
-            title="Bookmarks are listed under Notes & Findings and can be used as a search filter."
+            title="Bookmarks are listed under Notes and can be used as a search filter."
           >
             <Icon name="bookmark" /> {annotations.bookmark ? "Bookmarked" : "Bookmark"}
           </button>
@@ -103,7 +103,7 @@ export function SourceViewer({
             className={`btn small${isPinned ? " active" : ""}`}
             aria-pressed={isPinned}
             onClick={() => togglePin(data.id)}
-            title="Pinned records are always given to the model with your next AI question."
+            title="A pinned record is given to the model with every AI question until you unpin it."
           >
             <Icon name="pin" /> {isPinned ? "Pinned for AI question" : "Pin for AI question"}
           </button>
@@ -304,6 +304,11 @@ export function SourceViewer({
             Identical content does not establish that the records share an origin or author. All copies are kept.
           </p>
           <div className="row wrap">
+            {data.same_content_total > data.same_content.length ? (
+              <span className="muted">
+                The first {data.same_content.length} of {formatCount(data.same_content_total)}:
+              </span>
+            ) : null}
             {data.same_content.map((id) =>
               onOpenArtifact ? (
                 <button key={id} className="linklike mono" onClick={() => onOpenArtifact(id)}>

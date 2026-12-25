@@ -23,6 +23,8 @@ rem Run from source in this folder; never contact a package index or a proxy, an
 rem not write compiled files into the hash-checked source folders.
 set "PYTHONPATH=%CD%\backend"
 set "PYTHONUTF8=1"
+rem Take no module from the folder it is started in: only what the bundle lists is checked.
+set "PYTHONSAFEPATH=1"
 set "PYTHONDONTWRITEBYTECODE=1"
 set "PIP_NO_INDEX=1"
 set "OTEL_SDK_DISABLED=true"

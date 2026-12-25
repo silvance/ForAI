@@ -157,7 +157,15 @@ function Detail({
           <div className="k">Datasets</div>
           <div className="v">{d.datasets.map((x) => `${x.name} (${formatCount(x.records)})`).join(", ") || "—"}</div>
           <div className="k">As written</div>
-          <div className="v mono">{d.spellings.map((x) => `${x.raw} ×${x.mentions}`).join("   ")}</div>
+          <div className="v mono">
+            {d.spellings.map((x) => `${x.raw} ×${x.mentions}`).join("   ")}
+            {d.spellings_total > d.spellings.length ? (
+              <span className="muted">
+                {" "}
+                (the {d.spellings.length} most frequent of {formatCount(d.spellings_total)} spellings)
+              </span>
+            ) : null}
+          </div>
         </div>
         <span className="faint">The times are those of the records that mention the identifier, not of the identifier itself.</span>
 

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Annotation, RunDetail } from "../api/types";
-import { AnnotationEditor } from "../components/Annotations";
+import { AnnotationEditor, RecordNotes, useRecordAnnotations } from "../components/Annotations";
 import { findingDraftFromRun, headline, parseTags } from "../lib/annotations";
 import { buildScope, emptyFilters } from "../lib/scope";
 import { interpretKey } from "../lib/shortcuts";
@@ -183,6 +183,63 @@ describe("AnnotationEditor", () => {
     const put = calls.find((c) => c.method === "PUT");
     expect(put?.url).toBe(`/api/cases/c1/annotations/${existing.item_uuid}`);
     expect(put?.body).toMatchObject({ expected_version: 3, body: "new text", reason: "typo" });
+  });
+});
+
+describe("the notes of a record", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function Notes() {
+    return <RecordNotes caseUuid="c1" artifactId={6} state={useRecordAnnotations("c1", 6)} />;
+  }
+  const show = () =>
+    render(
+      <AppProvider>
+        <Notes />
+      </AppProvider>,
+    );
+  const select = (text: string) => {
+    const range = { cloneContents: () => document.createDocumentFragment() };
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      rangeCount: 1, toString: () => text, getRangeAt: () => range,
+    } as unknown as Selection);
+  };
+
+  it("says that a selection is too long to be quoted, and takes one that fits", async () => {
+    installFetch((call) => (call.url.endsWith("/annotations/query") ? json(200, { items: [], next_before_id: null }) : undefined));
+    show();
+    select("x".repeat(4000));
+    await userEvent.click(await screen.findByRole("button", { name: "Add note" }));
+    let dialog = screen.getByRole("dialog", { name: "New note" });
+    expect(within(dialog).getByLabelText("Quoted text from ART-6")).toHaveValue("x".repeat(4000));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    select("x".repeat(4001));
+    await userEvent.click(screen.getByRole("button", { name: "Draft finding" }));
+    dialog = screen.getByRole("dialog", { name: "New finding" });
+    // Where the quotation would stand, which is empty: a part of it would look like all of it.
+    const refersTo = within(dialog).getByRole("group", { name: "Linked records and AI runs" });
+    expect(within(refersTo).getByRole("alert")).toHaveTextContent("The text you selected was not taken: it is longer than the 4,000 characters a quotation can hold.");
+    expect(within(refersTo).getByLabelText("Quoted text from ART-6")).toHaveValue("");
+  });
+
+  it("lists every one of them, also those behind the first page of the server", async () => {
+    const note = (id: number) => annotation({ id, item_uuid: `n-${id}`, kind: "note", status: "active", title: "", body: `note ${id}` });
+    const calls = installFetch((call) => {
+      if (!call.url.endsWith("/annotations/query")) return undefined;
+      return call.body?.before_id === 2
+        ? json(200, { items: [note(1)], next_before_id: null })
+        : json(200, { items: [note(3), note(2)], next_before_id: 2 });
+    });
+    show();
+    expect(await screen.findByText("note 1")).toBeInTheDocument();
+    expect(screen.getAllByText(/^note \d$/)).toHaveLength(3);
+    expect(calls.filter((c) => c.url.endsWith("/annotations/query"))).toHaveLength(2);
   });
 });
 

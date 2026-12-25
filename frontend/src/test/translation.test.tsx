@@ -150,6 +150,9 @@ function install() {
             '2 of 4 record(s) in scope have a translation of the field "text" into English: 1 by a model and not reviewed, 1 written or confirmed by an examiner. 2 have none.',
           target_language: "English",
           not_examined: 0,
+          choice_statement: body.scripts?.length
+            ? '3 record(s) hold no Cyrillic letters in their searchable text - and the field "text" is not part of that text.'
+            : "",
           order: "In order of record number.",
         });
       }
@@ -300,6 +303,8 @@ describe("TranslationPage", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Translate with the model/ }));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Only records with letters in: Cyrillic");
+    // What this leaves out is said before the job is started.
+    await waitFor(() => expect(dialog).toHaveTextContent('3 record(s) hold no Cyrillic letters in their searchable text - and the field "text" is not part of that text.'));
     expect(dialog).toHaveTextContent("may be wrong, incomplete or invented");
     expect(calls.some((c) => c.url.endsWith("/translation/translate"))).toBe(false);
     const most = within(dialog).getByLabelText(/Translate at most/);
@@ -324,6 +329,23 @@ describe("TranslationPage", () => {
     jobs = [{ ...jobs[0], status: "complete", message: "4 text(s) given in 1 run(s); 3 translation(s) stored, 1 not translated" }];
     expect(await screen.findByTestId("translation-last-job", undefined, { timeout: 4000 })).toHaveTextContent("1 not translated");
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/translation/queue")).length).toBeGreaterThan(before));
+  });
+
+  it("does not show a job that left records out as if all was done", async () => {
+    const params = { dataset_id: 1, field: "text", target_language: "English" };
+    jobs = [{ id: 9, kind: "translation", status: "complete", progress_current: 0, progress_total: 0, error: "", params,
+      checkpoint: { not_given: 4 }, message: "0 text(s) given in 0 run(s); 4 record(s) hold no Greek letters" }];
+    install();
+    show();
+    const said = await screen.findByTestId("translation-last-job");
+    expect(said).toHaveTextContent("Last job: not every record was given to the model. 0 text(s) given in 0 run(s); 4 record(s) hold no Greek letters");
+    expect(said.querySelector(".note.warn")).not.toBeNull();
+    cleanup();
+    jobs = [{ ...jobs[0], checkpoint: { not_given: 0 }, message: "4 text(s) given" }];
+    show();
+    const all = await screen.findByTestId("translation-last-job");
+    expect(all).toHaveTextContent("Last job: 4 text(s) given");
+    expect(all).not.toHaveTextContent("not every record");
   });
 
   it("shows the original beside the model's text, with what the checks found", async () => {

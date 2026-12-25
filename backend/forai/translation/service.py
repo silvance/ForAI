@@ -29,7 +29,7 @@ from forai.rag import service as rag
 from forai.search.filters import Scope, where
 from forai.translation import records
 from forai.translation.detect import DETECTOR_VERSION, detect
-from forai.translation.work import examined_up_to
+from forai.translation.work import examined_up_to, letters_not_counted, script_choice
 from forai.util import sha256_hex, utc_now
 
 State = Literal["none", "model", "examiner", "withdrawn"]
@@ -96,7 +96,8 @@ def overview(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
         f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.id <= ? AND EXISTS"
         " (SELECT 1 FROM artifact_scripts s WHERE s.artifact_id = a.id)", [*params, upto]).fetchone()[0]
     statement = (f"The letters of {examined} of {in_scope} record(s) in scope have been counted by "
-                 "writing system.")
+                 "writing system. What is counted is the searchable text of a record: its fields with "
+                 "their names, without a field that was left out of that text at the import.")
     if examined < in_scope:
         statement += (f" {in_scope - examined} have NOT been examined; they are in no count below and "
                       "cannot be chosen by writing system until they are.")
@@ -182,6 +183,7 @@ def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
             params[f"st{index}"] = name
         extra += f" AND {_STATE} IN ({', '.join(f':st{i}' for i in range(len(names)))})"
     not_examined = 0
+    choice = ""
     if query.scripts:
         names = sorted(set(query.scripts))
         for index, name in enumerate(names):
@@ -190,6 +192,14 @@ def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
                   f" s.script IN ({', '.join(f':sc{i}' for i in range(len(names)))}))")
         not_examined = conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.id > :upto",
                                     {**params, "upto": examined_up_to(conn)}).fetchone()[0]
+        chosen = conn.execute(
+            "SELECT COUNT(*) FROM artifacts a WHERE " + cond + " AND EXISTS (SELECT 1 FROM artifact_scripts s"
+            " WHERE s.artifact_id = a.id AND s.script IN ("
+            + ", ".join(f":sc{i}" for i in range(len(names))) + "))", params).fetchone()[0]
+        left_out = counts["in_scope"] - not_examined - chosen
+        if left_out > 0:
+            choice = script_choice(names, left_out, query.field, letters_not_counted(
+                conn, query.dataset_id, query.field)) + "."
     total = conn.execute(f"SELECT COUNT(*) FROM artifacts a{_JOIN} WHERE {cond}{extra}",
                          params).fetchone()[0]
     rows = conn.execute(
@@ -228,9 +238,11 @@ def queue(conn: sqlite3.Connection, query: QueueQuery) -> dict[str, Any]:
     if not_examined:
         statement += (f" The letters of {not_examined} record(s) in scope have not been counted; the "
                       "choice by writing system cannot show them.")
+    if choice:
+        statement += f" {choice}"
     return {"items": items, "total": total, "next_offset": shown if shown < total else None,
             "counts": counts, "coverage_statement": statement, "target_language": target,
-            "not_examined": not_examined, "order": "In order of record number."}
+            "not_examined": not_examined, "choice_statement": choice, "order": "In order of record number."}
 
 
 def _with_run(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str, Any]:

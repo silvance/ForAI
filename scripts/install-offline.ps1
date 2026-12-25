@@ -4,15 +4,26 @@
 .DESCRIPTION
     1. Checks that the Python named in BUNDLE_TARGET.txt is installed (64-bit).
     2. Checks every file in the bundle against SHA256SUMS.txt.
+       (check-bundle.bat does that before Python is there; here it is done again.)
     3. Creates a Python virtual environment in .venv inside the bundle folder.
     4. Installs the bundled wheels with hash checking and with the package index disabled.
     5. Creates forai.toml from the example if there is none.
+    6. Writes a record of what it compared, to be completed and signed.
     Nothing is installed outside the bundle folder.
+.PARAMETER ListSha256
+    The SHA-256 of SHA256SUMS.txt written down when the bundle was built; another one is refused.
+.PARAMETER Record
+    Folder for the record. Default: a new one under installation-records, in the bundle folder.
+.PARAMETER NameMachine
+    Put this machine's name into the record. It is left out otherwise.
 .PARAMETER Python
     Full path to python.exe. Default: the Python launcher, "py -<version from BUNDLE_TARGET.txt>".
 #>
 param(
-    [string]$Python = ""
+    [string]$Python = "",
+    [string]$ListSha256 = "",
+    [string]$Record = "",
+    [switch]$NameMachine
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -25,11 +36,14 @@ function Get-PythonInfo($exe, $pre) {
     # was reported as missing (first run on Windows Server 2025, Windows PowerShell 5.1).
     $info = ""
     try {
-        $lines = @(& $exe @pre -c $probe 2>$null)
+        $lines = @(& $exe @pre -I -c $probe 2>$null)
         if ($LASTEXITCODE -eq 0 -and $lines.Count -gt 0) { $info = "$($lines[0])".Trim() }
     } catch { $info = "" }
     return $info
 }
+
+# A folder named with -Record is meant from where the installer was started.
+if ($Record -ne "") { $Record = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Record) }
 
 Push-Location -LiteralPath $root
 try {
@@ -62,11 +76,16 @@ try {
     Write-Host "Using 64-bit Python $version."
 
     Write-Host "Checking bundle integrity..."
-    & $exe @pre (Join-Path $root "scripts\verify_bundle.py") $root
-    if ($LASTEXITCODE -ne 0) { throw "The bundle does not match SHA256SUMS.txt. Do not install it; copy it again." }
+    # -I: Python takes no module from the current folder, from the script's or from PYTHONPATH.
+    $given = @()
+    if ($ListSha256 -ne "") { $given = @("--list-sha256", $ListSha256) }
+    & $exe @pre -I (Join-Path $root "scripts\verify_bundle.py") $root @given
+    if ($LASTEXITCODE -ne 0) { throw "The bundle was not found to be as it was built; see the lines above. Nothing was installed." }
 
     $venvPython = Join-Path $root ".venv\Scripts\python.exe"
+    $reused = @()
     if (Test-Path -LiteralPath $venvPython) {
+        $reused = @("--reused")
         $existing = Get-PythonInfo $venvPython @()
         if ($existing -ne "$version 64") {
             throw "The existing environment in .venv was made with a different Python ($existing). Delete the .venv folder and run this installer again."
@@ -74,7 +93,7 @@ try {
         Write-Host "Reusing the existing virtual environment."
     } else {
         Write-Host "Creating virtual environment..."
-        & $exe @pre -m venv (Join-Path $root ".venv")
+        & $exe @pre -I -m venv (Join-Path $root ".venv")
         if ($LASTEXITCODE -ne 0) { throw "Could not create the virtual environment." }
     }
 
@@ -83,11 +102,12 @@ try {
     $env:PIP_NO_CACHE_DIR = "1"
     $env:PIP_DISABLE_PIP_VERSION_CHECK = "1"
     $env:PIP_CONFIG_FILE = "nul"
-    & $venvPython -m pip install --no-index --find-links (Join-Path $root "wheels") `
+    & $venvPython -I -m pip install --no-index --find-links (Join-Path $root "wheels") `
         --require-hashes --only-binary=:all: -r (Join-Path $root "backend\requirements.lock.txt")
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
 
     $env:PYTHONPATH = Join-Path $root "backend"
+    $env:PYTHONSAFEPATH = "1"
     $env:PYTHONDONTWRITEBYTECODE = "1"
     & $venvPython -m forai --version
     if ($LASTEXITCODE -ne 0) { throw "The application did not start; see the message above." }
@@ -98,6 +118,14 @@ try {
         Copy-Item -LiteralPath $example -Destination $config
         Write-Host "Created forai.toml. Edit data_dir before creating cases."
     }
+
+    Write-Host "Writing the installation record..."
+    $where = @("--new-record")
+    if ($Record -ne "") { $where = @("--record", $Record) }
+    if ($NameMachine) { $where += "--name-machine" }
+    & $venvPython -I (Join-Path $root "scripts\installation_record.py") @where @given @reused
+    if ($LASTEXITCODE -eq 1) { throw "What was installed is not what the bundle holds; see the lines above and the record." }
+    if ($LASTEXITCODE -ne 0) { throw "The packages are installed, but no record could be written; see the line above." }
     Write-Host ""
     Write-Host "Installed. Start the workbench with scripts\start-forai.bat"
     exit 0

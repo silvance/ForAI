@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import sys
 import time
 import uuid
@@ -17,6 +18,7 @@ from xml.etree import ElementTree
 import pytest
 from test_annotations import create, revise
 from test_hardening import export_bytes, forced, import_, rebuild
+from test_ingest import _two_items
 from test_integrity import raw, verify, without_triggers
 
 from forai.util import canonical_json
@@ -155,6 +157,30 @@ def test_a_report_holds_confirmed_findings_and_drafts_only_when_asked_and_apart(
     listed = env.ok(env.client.get(f"/api/cases/{case}/reports"))["reports"]
     assert [r["report_uuid"] for r in listed] == [full["report"]["report_uuid"],
                                                   made["report"]["report_uuid"]]
+
+
+def test_the_inventory_names_the_item_of_each_dataset_which_need_not_be_its_files(
+        env, synthetic_dir: Path) -> None:
+    # What is chosen at the import is the dataset's item: another one than the file's, or none.
+    # The stored report always held it; the tables of the page and of the files left it out.
+    case = env.make_case()
+    one, two = _two_items(env, case)
+    source = env.upload(case, synthetic_dir / "locations.tsv", evidence_item_id=one)
+    body = {"importer": "csv_generic", "options": {}, "mapping": {}, "allow_duplicate_source": True}
+    for name, chosen in (("as the file", {}), ("another", {"evidence_item_id": two}),
+                         ("none", {"evidence_item_id": None})):
+        env.ok(env.client.post(f"/api/cases/{case}/sources/{source['id']}/ingest",
+                               json={**body, "name": name, **chosen}), 202)
+        env.wait_jobs(case)
+    report = make(env, case)["report"]
+    sections = {s["heading"]: s["blocks"] for s in json.loads(text_of(env, case, report))}
+    files, datasets = (block for block in sections["2. Evidence inventory"]
+                       if block.get("header", [""])[0] in ("Source file", "Dataset"))
+    assert files["header"][1] == datasets["header"][1] == "Evidence item"
+    assert [row[:2] for row in files["rows"]] == [["locations.tsv", "E1"]]
+    assert [row[:2] for row in datasets["rows"]] == [["as the file", "E1"], ["another", "E2"], ["none", ""]]
+    _, page = file_of(env, case, report, "html")
+    assert re.search(r"<td[^>]*>another</td>\s*<td[^>]*>E2</td>", page.decode("utf-8"))
 
 
 def test_a_preview_stores_nothing_and_an_empty_report_says_so(env, case: str) -> None:

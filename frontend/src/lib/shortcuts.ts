@@ -51,7 +51,7 @@ export const SHORTCUT_HELP: { keys: string[]; text: string }[] = [
   { keys: ["g", "u"], text: "Go to Pictures" },
   { keys: ["g", "o"], text: "Go to Documents" },
   { keys: ["g", "a"], text: "Go to AI Analysis" },
-  { keys: ["g", "n"], text: "Go to Notes & Findings" },
+  { keys: ["g", "n"], text: "Go to Notes" },
   { keys: ["g", "p"], text: "Go to Reports" },
   { keys: ["g", "l"], text: "Go to Audit Log" },
   { keys: ["g", "t"], text: "Go to Settings" },

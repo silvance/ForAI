@@ -1,6 +1,14 @@
 // Helpers for the examiner's bookmarks, notes and findings.
 
-import type { Annotation, AnnotationKind, AnnotationLink, AnnotationStatus, RunDetail } from "../api/types";
+import { post } from "../api/client";
+import type {
+  Annotation,
+  AnnotationKind,
+  AnnotationLink,
+  AnnotationList,
+  AnnotationStatus,
+  RunDetail,
+} from "../api/types";
 
 export const ANNOTATIONS_CHANGED = "forai:annotations-changed";
 
@@ -8,6 +16,25 @@ export const ANNOTATIONS_CHANGED = "forai:annotations-changed";
 export function announceAnnotationsChanged(): void {
   window.dispatchEvent(new Event(ANNOTATIONS_CHANGED));
 }
+
+/** Every item the query finds, however many pages of the server that is. */
+export async function allAnnotations(caseUuid: string, query: Record<string, unknown>): Promise<Annotation[]> {
+  const items: Annotation[] = [];
+  let before: number | null = null;
+  do {
+    const page: AnnotationList = await post<AnnotationList>(`/api/cases/${caseUuid}/annotations/query`, {
+      ...query,
+      limit: 500,
+      ...(before === null ? {} : { before_id: before }),
+    });
+    items.push(...(page.items ?? []));
+    before = page.next_before_id ?? null;
+  } while (before !== null);
+  return items;
+}
+
+/** The longest text of a record that a note can hold as its quotation. */
+export const MAX_QUOTE = 4000;
 
 export const KIND_LABEL: Record<AnnotationKind, string> = {
   bookmark: "Bookmark",
@@ -32,6 +59,8 @@ export interface Draft {
   origin: "examiner" | "ai_assisted";
   /** Text the examiner may choose to copy into the statement (a model's answer). */
   insertable?: string;
+  /** What was selected and not taken as the quotation, said where the quotation would stand. */
+  notice?: string;
 }
 
 export function parseTags(text: string): string[] {

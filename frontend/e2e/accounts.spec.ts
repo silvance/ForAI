@@ -125,3 +125,32 @@ test("signing out takes everything off the page and ends the session", async ({ 
   await page.goto("/");
   await expect(page.getByRole("form", { name: "Sign in" })).toBeVisible();
 });
+
+test("an administrator changes the name and the organization of an account, and the log says so", async ({ page, guard }) => {
+  await page.goto("/");
+  await signIn(page, ADMINISTRATOR.name, ADMINISTRATOR.password);
+  guard.expect("console error", NO_MODEL_SERVER);
+  await goTo(page, "Settings");
+  await expect(page.getByRole("main")).toContainText("The model list could not be loaded");
+  const accounts = page.getByRole("table", { name: "Accounts" });
+  const log = page.getByRole("table", { name: "Workbench log" });
+  await expect(log).toContainText("account.created");
+  await expect(log).not.toContainText("account.changed");
+
+  await accounts.getByRole("row").filter({ hasText: "E2E-2" }).getByRole("button", { name: "Change name or organization…" }).click();
+  const form = page.getByRole("form", { name: `Name and organization of ${EXAMINER.name}` });
+  await form.getByRole("textbox", { name: "Examiner name" }).fill("Ben Newname");
+  await form.getByRole("textbox", { name: "Organization" }).fill("Second Lab");
+  await form.getByRole("button", { name: "Save for ben" }).click();
+  await expect(page.getByText("ben: the name is now “Ben Newname” and the organization is now “Second Lab”.")).toBeVisible();
+  await expect(accounts.getByRole("row").filter({ hasText: "E2E-2" })).toContainText(/Ben Newname.*Second Lab/s);
+  await expect(log).toContainText("account.changed");
+
+  // One's own name: at the top of the page and under Your account at once.
+  const own = accounts.getByRole("row").filter({ has: page.getByRole("cell", { name: ADMINISTRATOR.name, exact: true }) });
+  await own.getByRole("button", { name: "Change name or organization…" }).click();
+  await page.getByRole("form", { name: `Name and organization of ${ADMINISTRATOR.name}` }).getByRole("textbox", { name: "Examiner name" }).fill("Ada Newname");
+  await page.getByRole("button", { name: "Save for ada" }).click();
+  await expect(page.getByRole("banner")).toContainText("Ada Newname (E2E-1)");
+  await expect(page.getByRole("main").locator("section").first()).toContainText("Ada Newname");
+});

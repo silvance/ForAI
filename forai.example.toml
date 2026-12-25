@@ -1,13 +1,15 @@
 # ForAI Workbench configuration. Copy to forai.toml (next to the scripts folder) and edit.
-# Every key is optional; the values shown are the defaults unless noted.
+# Every key is optional; the values shown are the defaults unless noted. A key that does not
+# exist, or a value outside its limits, stops the start with a sentence that names it.
 # Settings here cannot be changed from the user interface. Model, endpoint address and
 # generation settings are NOT here: they are set in the application under Settings.
 
 # Where cases, the registry and exports are stored. Put this on the fast evidence volume.
-# Windows paths need doubled backslashes or forward slashes.
+# Windows paths need doubled backslashes or forward slashes. A relative path is meant from
+# the folder the workbench is started in (the start scripts: the folder of the program).
 data_dir = "forai-data"                 # example: "E:/ForAI/data"
 
-# Address the workbench itself listens on. 127.0.0.1 is this machine only. Any other
+# Address the workbench itself listens on. 127.0.0.1 (or ::1) is this machine only. Any other
 # address is refused at start unless accounts are switched on and a certificate is set
 # (see "Use by several examiners" below and docs/DEPLOYMENT.md).
 host = "127.0.0.1"
@@ -26,13 +28,13 @@ allowed_hosts = ["127.0.0.1", "localhost", "[::1]"]
 accounts = false
 
 # Certificate and private key for HTTPS, as PEM files. Both or neither. Required for any
-# host other than 127.0.0.1. The workbench does not make them: use a certificate your
+# host that is not this machine itself. The workbench does not make them: use a certificate your
 # organisation issues for the name in allowed_hosts, and a key without a password.
 # tls_certificate = "E:/ForAI/tls/forai.pem"
 # tls_key = "E:/ForAI/tls/forai.key"
 
 # A session that is not used for this long ends (what an open page asks by itself is not
-# use); and every session ends after session_hours.
+# use); and every session ends after session_hours. 1 to 1440 minutes, 1 to 168 hours.
 session_idle_minutes = 30
 session_hours = 12
 
@@ -47,7 +49,8 @@ allow_public_inference = false
 # The workbench reads these files and never writes to these folders.
 import_roots = []                        # example: ["E:/Exports", "F:/CaseExports"]
 
-# Background ingestion/indexing jobs that may run at the same time.
+# Background jobs (imports, embeddings, batches for a model) that may run at the same time,
+# of all cases together.
 max_concurrent_jobs = 2
 
 # Memory, in MiB, that an import may use to keep pages of the case database at hand
@@ -64,6 +67,10 @@ import_wal_mb = 256
 
 # Largest single file accepted by browser upload, in bytes (default 64 GiB).
 max_upload_bytes = 68719476736
+
+# Folder with the built user interface. Set only if it is not in frontend/dist of the
+# program's folder; without one the program answers requests and shows no pages.
+# frontend_dist = "E:/ForAI/frontend/dist"
 
 # Additional importer modules to load (see docs/IMPORTER_DEVELOPMENT.md).
 extra_importer_modules = []

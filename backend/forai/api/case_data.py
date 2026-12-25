@@ -125,6 +125,7 @@ class IngestBody(BaseModel):
     mapping: Mapping
     source_tool: str = Field(default="", max_length=200)
     source_tool_version: str = Field(default="", max_length=100)
+    # null: the dataset is linked to no item. Left out: to that of the source file, if any.
     evidence_item_id: int | None = None
     allow_duplicate_source: bool = False
 
@@ -202,6 +203,7 @@ def start_ingest(source_id: int, body: IngestBody, case: CaseRef = Depends(get_o
             conn, case, actor, source_id, name=body.name, importer_name=body.importer,
             options=body.options, mapping=body.mapping, source_tool=body.source_tool,
             source_tool_version=body.source_tool_version, evidence_item_id=body.evidence_item_id,
+            evidence_item_said="evidence_item_id" in body.model_fields_set,
             allow_duplicate_source=body.allow_duplicate_source)
     job_id = state.jobs.submit(case, "ingest", {"dataset_id": dataset_id}, actor,
                                exclusive=f"ingest:{dataset_id}")
@@ -257,7 +259,9 @@ def withdraw_dataset(dataset_id: int, body: WithdrawBody, case: CaseRef = Depend
 @router.get("/jobs")
 def list_jobs(case: CaseRef = Depends(get_case),
               state: AppState = Depends(get_state)) -> dict[str, Any]:
-    return {"jobs": state.jobs.list(case)}
+    with state.store.open_db(case) as conn:
+        total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    return {"jobs": state.jobs.list(case), "total": total}
 
 
 @router.post("/jobs/{job_id}/cancel")
@@ -388,6 +392,9 @@ def get_artifact(artifact_id: int, case: CaseRef = Depends(get_case),
         item["same_content"] = [r["id"] for r in conn.execute(
             "SELECT id FROM artifacts WHERE record_sha256 = ? AND id != ? ORDER BY id LIMIT 50",
             (item["record_sha256"], artifact_id))]
+        item["same_content_total"] = conn.execute(
+            "SELECT COUNT(*) FROM artifacts WHERE record_sha256 = ? AND id != ?",
+            (item["record_sha256"], artifact_id)).fetchone()[0]
         # What exists, not the texts: a translation is read beside its original, on its page.
         item["translations"] = [dict(r) for r in conn.execute(
             "SELECT field, target_language, origin, status, version FROM translations_current"

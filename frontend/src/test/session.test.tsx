@@ -1,11 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { get } from "../api/client";
 import { AccountsAdmin, OwnAccount } from "../components/Accounts";
 import { passwordReady } from "../pages/SignInPage";
-import { AppProvider } from "../state/app";
+import { AppProvider, useApp } from "../state/app";
 import { SessionGate, useSession } from "../state/session";
 
 const ADA = { id: 1, username: "ada", examiner_name: "Ada Admin", examiner_id: "EX-ADA", organization: "Lab", role: "administrator" };
@@ -285,6 +285,52 @@ describe("accounts in Settings", () => {
     expect(screen.getByText(/2 account\(s\); 2 session\(s\) open now/)).toBeInTheDocument();
     // One's own password is not set from the list: that takes the current password.
     expect(screen.getAllByRole("button", { name: "Set password…" })).toHaveLength(1);
+  });
+
+  it("changes a name and an organization, says what was changed, and shows the entry of the log", async () => {
+    let ben = { ...BEN, disabled: false, must_change_password: false, created_at: "2025-01-01T00:00:00Z", created_by: "EX-ADA" };
+    let entries = [{ seq: 1, ts: "2025-01-01T00:00:00Z", actor_name: "Ada", actor_id: "EX-ADA", action: "account.created", payload_json: "{}" }];
+    const calls = server({
+      "GET /api/session": () => json(200, { ...OUT, signed_in: true, account: ADA }),
+      "GET /api/status": () => json(404, {}),
+      "GET /api/cases": () => json(200, { cases: [] }),
+      "GET /api/accounts": () => json(200, { accounts: [ben], signed_in: 1 }),
+      "GET /api/audit?newest_first=true&limit=200": () => json(200, { entries, verification: { ok: true }, accounts: null }),
+      "PATCH /api/accounts/2": (body) => {
+        // The server stores a name without what cannot be seen; the page says what is stored.
+        ben = { ...ben, ...(body as object), examiner_name: "Ben Married" };
+        entries = [{ ...entries[0], seq: 2, action: "account.changed" }, ...entries];
+        return json(200, ben);
+      },
+    });
+    const Said = () => <div role="status">{useApp().toasts.map((toast) => toast.text)}</div>;
+    render(
+      <SessionGate>
+        <AppProvider>
+          <AccountsAdmin />
+          <Said />
+        </AppProvider>
+      </SessionGate>,
+    );
+    const log = await screen.findByRole("table", { name: "Workbench log" });
+    expect(within(log).queryByText("account.changed")).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Change name or organization…" }));
+    const form = screen.getByRole("form", { name: "Name and organization of ben" });
+    const save = within(form).getByRole("button", { name: "Save for ben" });
+    expect(save).toBeDisabled();                     // nothing is changed yet
+    const name = within(form).getByLabelText("Examiner name");
+    expect(name).toHaveValue("Ben Examiner");
+    await userEvent.clear(name);
+    expect(save).toBeDisabled();
+    await userEvent.type(name, " Ben Married\u200b");
+    await userEvent.type(within(form).getByLabelText("Organization"), "Lab Two");
+    await userEvent.click(save);
+    expect(await screen.findByText("ben: the name is now “Ben Married” and the organization is now “Lab Two”.")).toBeInTheDocument();
+    expect(calls.find((c) => c.key === "PATCH /api/accounts/2")?.body).toEqual({ examiner_name: "Ben Married\u200b", organization: "Lab Two" });
+    expect(screen.queryByRole("form", { name: "Name and organization of ben" })).toBeNull();
+    expect(await within(screen.getByRole("table", { name: "Accounts" })).findByText("Ben Married")).toBeInTheDocument();
+    // The log below shows the entry without being asked to.
+    expect(await within(screen.getByRole("table", { name: "Workbench log" })).findByText("account.changed")).toBeInTheDocument();
   });
 
   it("disables an account, gives a role and sets a password through the server", async () => {

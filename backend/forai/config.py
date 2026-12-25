@@ -6,14 +6,21 @@ here on purpose: they cannot be changed through the API or the UI.
 
 from __future__ import annotations
 
+import difflib
 import ipaddress
 import os
+import re
 import ssl
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 DEFAULT_PORT = 8765
+
+
+class ConfigError(ValueError):
+    """Something in the configuration that the workbench does not start with. The message
+    is one sentence or two for the person starting it: what is wrong, and where."""
 
 
 @dataclass(frozen=True)
@@ -137,14 +144,42 @@ def start_refusal(config: AppConfig) -> str | None:
     return None
 
 
-def _as_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+def said(value: object, limit: int = 120) -> str:
+    """What somebody wrote, on one line and without characters that a console acts on."""
+    text = "".join(ch if ch.isprintable() else f"\\u{ord(ch):04x}" for ch in str(value))
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _as_hosts(value: object) -> list[str]:
+    """Names for ``allowed_hosts``. In one text they are separated by ``;`` or by what
+    separates a list on this machine (``:`` outside Windows), but never inside the brackets
+    of an IPv6 address; one that was written without brackets is given them, because that
+    is how a browser sends it."""
+    if isinstance(value, str):
+        parts = []
+        for part in value.split(";"):
+            parts += [part] if _is_ipv6(part) else re.findall(
+                rf"(?:\[[^\]]*\]|[^{re.escape(os.pathsep)}])+", part)
+    else:
+        parts = [str(v) for v in (value or [])]  # type: ignore[union-attr]
+    names = [part.strip() for part in parts if part.strip()]
+    return [f"[{name}]" if _is_ipv6(name) else name for name in names]
+
+
+def _is_ipv6(text: str) -> bool:
+    try:
+        ipaddress.IPv6Address(text.strip())
+    except ValueError:
+        return False
+    return True
 
 
 def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> AppConfig:
-    """Load configuration. Precedence: environment > TOML file > defaults."""
+    """Load configuration. Precedence: environment > TOML file > defaults.
+
+    A key the workbench does not know and a value it cannot use raise ``ConfigError``:
+    nothing that was written is left out or changed silently. An unknown ``FORAI_...``
+    variable cannot be told from one that a script uses for itself, and is not refused."""
     env = dict(os.environ if env is None else env)
     raw: dict[str, object] = {}
     cfg_path = path or (Path(env["FORAI_CONFIG"]) if env.get("FORAI_CONFIG") else None)
@@ -153,12 +188,48 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
     if cfg_path is not None:
         with open(cfg_path, "rb") as fh:
             raw = tomllib.load(fh)
+        known = [f.name for f in fields(AppConfig)]
+        for key in raw:
+            if key not in known:
+                near = difflib.get_close_matches(key.lower(), known, n=1)
+                meant = f"; {near[0]} was probably meant" if near else ""
+                raise ConfigError(f"The configuration file {said(cfg_path, 400)} has a key that does not "
+                                  f"exist, {said(key)}{meant}. Correct or remove it.")
 
     def pick(key: str, default: object) -> object:
         env_key = f"FORAI_{key.upper()}"
         if env_key in env:
             return env[env_key]
         return raw.get(key, default)
+
+    def where(key: str) -> str:
+        """The setting as it was given: the variable, or the key and the file."""
+        env_key = f"FORAI_{key.upper()}"
+        return env_key if env_key in env else f"{key} in {said(cfg_path, 400)}"
+
+    def whole(key: str, value: object, low: int, high: int | None) -> int:
+        allowed = f"{low} to {high}" if high is not None else f"at least {low}"
+        try:
+            if isinstance(value, bool | float):
+                raise ValueError
+            number = int(str(value))
+        except ValueError:
+            raise ConfigError(f"The value of {where(key)} is not a whole number: {said(value)} "
+                              f"(permitted: {allowed}).") from None
+        if number < low or (high is not None and number > high):
+            raise ConfigError(f"The value of {where(key)} is outside its limits: {said(value)} "
+                              f"(permitted: {allowed}).")
+        return number
+
+    def switch(key: str, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        word = str(value).strip().lower()
+        if word in {"1", "true", "yes", "on"}:
+            return True
+        if word in {"", "0", "false", "no", "off"}:
+            return False
+        raise ConfigError(f"The value of {where(key)} is neither true nor false: {said(value)}.")
 
     def as_list(value: object) -> list[str]:
         if isinstance(value, str):
@@ -175,22 +246,22 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
     return AppConfig(
         data_dir=data_dir,
         host=str(pick("host", "127.0.0.1")),
-        port=int(str(pick("port", DEFAULT_PORT))),
-        allowed_hosts=tuple(as_list(pick("allowed_hosts", ["127.0.0.1", "localhost", "[::1]"]))),
-        allow_lan_inference=_as_bool(pick("allow_lan_inference", False)),
-        allow_public_inference=_as_bool(pick("allow_public_inference", False)),
+        port=whole("port", pick("port", DEFAULT_PORT), 1, 65535),
+        allowed_hosts=tuple(_as_hosts(pick("allowed_hosts", ["127.0.0.1", "localhost", "[::1]"]))),
+        allow_lan_inference=switch("allow_lan_inference", pick("allow_lan_inference", False)),
+        allow_public_inference=switch("allow_public_inference", pick("allow_public_inference", False)),
         import_roots=tuple(
             Path(p).expanduser().resolve() for p in as_list(pick("import_roots", []))
         ),
-        max_concurrent_jobs=max(1, int(str(pick("max_concurrent_jobs", 2)))),
-        import_cache_mb=min(65536, max(0, int(str(pick("import_cache_mb", 256))))),
-        import_wal_mb=min(65536, max(0, int(str(pick("import_wal_mb", 256))))),
-        max_upload_bytes=int(str(pick("max_upload_bytes", 64 * 1024**3))),
+        max_concurrent_jobs=whole("max_concurrent_jobs", pick("max_concurrent_jobs", 2), 1, None),
+        import_cache_mb=whole("import_cache_mb", pick("import_cache_mb", 256), 0, 65536),
+        import_wal_mb=whole("import_wal_mb", pick("import_wal_mb", 256), 0, 65536),
+        max_upload_bytes=whole("max_upload_bytes", pick("max_upload_bytes", 64 * 1024**3), 1, None),
         frontend_dist=frontend_dist if frontend_dist.is_dir() else None,
         extra_importer_modules=tuple(as_list(pick("extra_importer_modules", []))),
-        accounts=_as_bool(pick("accounts", False)),
+        accounts=switch("accounts", pick("accounts", False)),
         tls_certificate=as_path(pick("tls_certificate", "")),
         tls_key=as_path(pick("tls_key", "")),
-        session_idle_minutes=min(24 * 60, max(1, int(str(pick("session_idle_minutes", 30))))),
-        session_hours=min(7 * 24, max(1, int(str(pick("session_hours", 12))))),
+        session_idle_minutes=whole("session_idle_minutes", pick("session_idle_minutes", 30), 1, 24 * 60),
+        session_hours=whole("session_hours", pick("session_hours", 12), 1, 7 * 24),
     )

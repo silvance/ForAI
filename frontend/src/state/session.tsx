@@ -18,6 +18,8 @@ export interface SessionState {
   encrypted: boolean;
   idleMinutes: number | null;
   signOut: () => Promise<void>;
+  /** Asks again who is signed in: after a change to the own account. */
+  refresh: () => Promise<void>;
 }
 
 const NONE: SessionState = {
@@ -27,6 +29,7 @@ const NONE: SessionState = {
   encrypted: false,
   idleMinutes: null,
   signOut: async () => undefined,
+  refresh: async () => undefined,
 };
 
 const SessionContext = createContext<SessionState>(NONE);
@@ -87,9 +90,10 @@ export function SessionGate({ children }: { children: ReactNode }) {
             encrypted: info.encrypted,
             idleMinutes: info.idle_minutes ?? null,
             signOut,
+            refresh,
           }
         : NONE,
-    [info, signOut],
+    [info, signOut, refresh],
   );
 
   if (!info) {
