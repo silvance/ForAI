@@ -980,7 +980,10 @@ def test_one_more_change_costs_the_same_however_many_came_before(document) -> No
         return time.perf_counter() - started
 
     seconds(100)
-    small, large = seconds(5_000), seconds(20_000)
+    # The least of three for each size: one reading is what the machine did meanwhile as
+    # well (on a hosted Windows machine 20,000 once took ten times as long as 5,000), the
+    # least of several is the work itself.
+    small, large = (min(seconds(n) for _ in range(3)) for n in (5_000, 20_000))
     # (Measured before the change: 0.2 and 2.8 seconds. Linear, with room for a busy machine.)
     assert large < max(8 * small, 0.4), (small, large)
 
