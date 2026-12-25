@@ -348,6 +348,18 @@ _NEVER = (
 )
 
 
+def _starts_the_reader(command: Any, path: Path) -> bool:
+    """Whether a process that is started is the PDF reader's, given the file that is watched.
+    Python reports the arguments as they are given to the system: a list where that takes one, and
+    on Windows one line, in which an argument with a space stands in quotation marks. (Taken for a
+    list there, every character was an argument, and the reader's own process was reported as
+    something the importer had opened: seen on the hosted Windows machine.)"""
+    if isinstance(command, str):
+        return "_child.py" in command and str(path) in command
+    given = [os.fsdecode(one) for one in command]
+    return str(path) in given and any("_child.py" in one for one in given)
+
+
 class _Watched:
     """An audit hook, which Python has for the life of a process: it says nothing unless a file is watched."""
 
@@ -379,9 +391,7 @@ class _Watched:
             ):
                 cls.seen.append(f"sqlite3.connect {name}")
         elif event == "subprocess.Popen":
-            if str(cls.path) not in [str(one) for one in arguments[1]] or "_child.py" not in " ".join(
-                map(str, arguments[1])
-            ):
+            if not _starts_the_reader(arguments[1], cls.path):
                 cls.seen.append(f"subprocess.Popen {arguments[1]!r}")
         elif event.startswith(_NEVER):
             cls.seen.append(f"{event} {arguments!r}"[:200])

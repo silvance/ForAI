@@ -639,6 +639,26 @@ def test_records_that_are_lost_with_an_error_are_noticed(
             examine(make("xml_generic", "damaged", SEED, number), folder)
 
 
+def test_the_readers_process_is_known_as_each_system_reports_it() -> None:
+    """Python reports a started process with its arguments as a list, and on Windows as one line.
+    The line was taken for a list: on the hosted Windows machine the PDF reader's own process was
+    reported as something an importer had opened, for every PDF file."""
+    from subprocess import list2cmdline
+
+    from generated_inputs.check import _starts_the_reader
+
+    for folder in (Path("C:/Users/an examiner/in"), Path("/tmp/in")):
+        watched = folder / "a.pdf"
+        reader = ["python.exe", "-I", str(folder.parent / "importers" / "_pdf_child.py"), str(watched), "24"]
+        other = ["python.exe", "-I", str(folder.parent / "elsewhere.py"), str(watched)]
+        another_file = [*reader[:3], str(folder / "b.pdf"), "24"]
+        for as_reported in (list, list2cmdline):
+            assert _starts_the_reader(as_reported(reader), watched)
+            assert not _starts_the_reader(as_reported(other), watched)
+            assert not _starts_the_reader(as_reported(another_file), watched)
+    assert _starts_the_reader([b"python", b"/x/_pdf_child.py", b"/tmp/in/a.pdf"], Path("/tmp/in/a.pdf"))
+
+
 def test_a_file_the_pdf_readers_process_opens_is_noticed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

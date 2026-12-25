@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True      # no compiled files in the folders verify_bundle.py checks
 sys.path.insert(0, str(ROOT / "backend"))
 
 try:
@@ -233,24 +234,66 @@ class Listener:
 # Runs before the workbench in the server's process: Python reports each of its own socket
 # calls to this hook, which writes them down and changes nothing. The server ends when the
 # process that started it closes its standard input, or is itself ended.
+#
+# On Windows that is asked again and again, and not waited for in a read. Seen on the hosted
+# Windows machine: with a thread waiting in a read of standard input, the server was still
+# running after 90 seconds and had not written a line. Windows lets nobody else look at a pipe
+# while a read of it waits, and a library that looks at the standard handles when it is loaded
+# then waits as well. (The cause was not seen there, only the standstill; so a server that has
+# not begun to answer writes down where each of its threads stands, once, for the sentence that
+# says so.)
 STARTER = r"""
-import json, os, runpy, signal, sys, threading, time
+import faulthandler, json, os, runpy, signal, sys, threading, time
 seen = open(sys.argv[1], "a", encoding="utf-8", buffering=1)
+stands = open(sys.argv[2], "w", encoding="utf-8")
+faulthandler.dump_traceback_later(float(sys.argv[3]), file=stands)
 def watch(event, args):
     if event in ("socket.connect", "socket.sendto", "socket.getaddrinfo", "socket.gethostbyname"):
         where = args[1] if event in ("socket.connect", "socket.sendto") else args[:2]
         where = where if isinstance(where, tuple) else (where,)
         seen.write(json.dumps([event, *[str(part) for part in where[:2]]]) + "\n")
 sys.addaudithook(watch)
+def starter_ended():
+    if os.name == "nt":
+        import _winapi, msvcrt
+        try:
+            pipe = msvcrt.get_osfhandle(0)
+            while True:
+                _winapi.PeekNamedPipe(pipe, 0)
+                time.sleep(0.25)
+        except BrokenPipeError:
+            return True
+        except OSError:
+            return False        # standard input is no pipe: there is nobody to end with
+    try:
+        while os.read(0, 4096):
+            pass
+    except OSError:
+        pass
+    return True
 def end_with_starter():
-    sys.stdin.buffer.read()
-    signal.raise_signal(signal.SIGINT)
-    time.sleep(10)
-    os._exit(0)
+    if starter_ended():
+        signal.raise_signal(signal.SIGINT)
+        time.sleep(10)
+        os._exit(0)
 threading.Thread(target=end_with_starter, daemon=True).start()
 sys.argv = ["forai"]
 runpy.run_module("forai", run_name="__main__", alter_sys=True)
 """
+STANDS_AFTER = 30                       # seconds after which a server that is starting says where it stands
+
+
+def where_it_stood(text: str) -> str:
+    """What a server wrote down about its threads, as a part of one sentence: of each thread
+    the innermost places, the file by its name alone."""
+    threads: list[list[str]] = []
+    for line in text.splitlines():
+        if "(most recent call first)" in line:
+            threads.append([])
+        elif threads and (found := re.match(r'\s*File "(.*)", line (\d+) in (.*)', line)):
+            name = re.split(r"[\\/]", found[1])[-1]
+            threads[-1].append(f"{name}:{found[2]} {found[3]}")
+    return " | ".join(" < ".join(places[:6]) for places in threads if places)[:1500]
 
 
 def free_port(asked: int) -> int:
@@ -277,6 +320,7 @@ class Workbench:
                  allow_lan: bool = False):
         self.data_dir, self.watch, self.log = data_dir, data_dir.parent / f"{data_dir.name}.connections", \
             data_dir.parent / f"{data_dir.name}.log"
+        self.stands = data_dir.parent / f"{data_dir.name}.stands"
         data_dir.parent.mkdir(parents=True, exist_ok=True)
         self.watch.write_text("", encoding="utf-8")
         silent = f"http://127.0.0.1:{proxy.port}"
@@ -295,7 +339,8 @@ class Workbench:
                     "OTEL_SDK_DISABLED": "true"})
         with open(self.log, "wb") as out:
             self.process = subprocess.Popen(  # noqa: S603 - this Python, and the text above
-                [sys.executable, "-c", STARTER, str(self.watch)], stdin=subprocess.PIPE, stdout=out,
+                [sys.executable, "-c", STARTER, str(self.watch), str(self.stands), str(STANDS_AFTER)],
+                stdin=subprocess.PIPE, stdout=out,
                 stderr=subprocess.STDOUT, env=env, cwd=data_dir.parent)
         self.base = f"http://127.0.0.1:{port}"
         self.client = httpx.Client(base_url=self.base, timeout=300, trust_env=False,
@@ -316,9 +361,18 @@ class Workbench:
                 time.sleep(0.1)
         lines = [line.strip() for line in self.log.read_text(encoding="utf-8", errors="replace").splitlines()
                  if line.strip()]
-        raise CannotRun("the workbench server did not start"
-                        + (f"; the last thing it said: {lines[-1][:300]}" if lines else
-                           f" within {START_SECONDS} seconds and said nothing"))
+        said = f"; the last thing it said: {lines[-1][:300]}" if lines else ""
+        ended = self.process.poll()
+        if ended is not None:
+            raise CannotRun("the workbench server did not start"
+                            + (said or f": it ended with exit code {ended} and said nothing"))
+        try:
+            stood = where_it_stood(self.stands.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            stood = ""
+        raise CannotRun(f"the workbench server did not start within {START_SECONDS} seconds"
+                        + (said or " and said nothing")
+                        + (f"; where it stood after {STANDS_AFTER} seconds: {stood}" if stood else ""))
 
     def stop(self) -> None:
         self.client.close()

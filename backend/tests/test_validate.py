@@ -431,6 +431,40 @@ def test_a_server_that_does_not_start(validate: Any, capsys: pytest.CaptureFixtu
     assert not (tmp_path / "new").exists()
 
 
+def test_a_server_that_stands_still_says_where(validate: Any, capsys: pytest.CaptureFixture[str],
+                                               monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # On the hosted Windows machine the server of a run stood still while it started and wrote
+    # nothing: ninety seconds, and a sentence from which nobody could tell where. A server that
+    # has not begun to answer writes down where its threads stand, and the sentence gives that.
+    starter = validate.STARTER.replace(
+        'runpy.run_module("forai", run_name="__main__", alter_sys=True)',
+        "def stands_still():\n    time.sleep(600)\nstands_still()")
+    assert starter != validate.STARTER
+    monkeypatch.setattr(validate, "STARTER", starter)
+    monkeypatch.setattr(validate, "START_SECONDS", 6)
+    monkeypatch.setattr(validate, "STANDS_AFTER", 2)
+    said = refused(validate, capsys, "--data-dir", str(tmp_path / "new"))
+    assert "did not start within 6 seconds and said nothing; where it stood after 2 seconds: " in said
+    assert "<string>:" in said and "stands_still" in said and "end_with_starter" in said
+    # The server that stood still ended with the run, and nothing of it is left.
+    assert not (tmp_path / "new").exists()
+
+
+def test_where_a_server_stood_is_one_part_of_a_sentence(validate: Any) -> None:
+    written = ('Thread 0x00001f2c (most recent call first):\n'
+               '  File "C:\\Program Files\\Python312\\Lib\\threading.py", line 355 in wait\n'
+               '  File "<string>", line 20 in end_with_starter\n\n'
+               'Current thread 0x00000a10 (most recent call first):\n'
+               '  File "/opt/forai/backend/forai/search/vector_store.py", line 12 in <module>\n'
+               + "".join(f'  File "<frozen importlib._bootstrap>", line {n} in _load\n' for n in range(9)))
+    stood = validate.where_it_stood(written)
+    assert stood.startswith("threading.py:355 wait < <string>:20 end_with_starter | "
+                            "vector_store.py:12 <module> < ")
+    assert stood.count(" < ") == 6 and "\n" not in stood and "Program Files" not in stood
+    assert validate.where_it_stood("") == "" == validate.where_it_stood("Segmentation fault\n")
+    assert len(validate.where_it_stood(written * 400)) == 1500
+
+
 @pytest.mark.parametrize("text, said", [
     (None, "no expected.json that can be read"),
     ("{", "is not valid JSON"),
