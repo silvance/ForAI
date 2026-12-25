@@ -42,7 +42,7 @@ jobs:
         # launcher on Windows: the reading process is started and ended through it.
         run: python ../.github/scripts/pdf-behind-launcher.py
       - name: Lint
-        run: python -m ruff check . ../scripts ../frontend/e2e
+        run: python -m ruff check . ../scripts ../frontend/e2e ../exe ../.github/scripts
       - name: The validation run of a laboratory, from the source
         # On Windows it is run from the installed bundle (windows-install below).
         if: runner.os == 'Linux'

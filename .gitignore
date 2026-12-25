@@ -24,6 +24,8 @@ forai-data/
 /offline-bundle/
 /offline-bundle.zip
 /offline-bundle-hashes.txt
+# The folder with ForAI.exe (exe/build.py)
+/dist-exe/
 # Records of installations
 /installation-records/
 # Records of validation runs

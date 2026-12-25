@@ -50,6 +50,10 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+# Run by ForAI.exe (exe/entry.py, ``ForAI.exe --validate``): this script and the files with known
+# answers lie among the program's files then, and the server it starts is the program itself.
+PACKED = bool(getattr(sys, "frozen", False))
+BESIDE = Path(sys.executable).resolve().parent if PACKED else ROOT
 sys.dont_write_bytecode = True      # no compiled files in the folders verify_bundle.py checks
 sys.path.insert(0, str(ROOT / "backend"))
 
@@ -338,8 +342,10 @@ class Workbench:
                     "PYTHONPATH": str(ROOT / "backend"), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
                     "OTEL_SDK_DISABLED": "true"})
         with open(self.log, "wb") as out:
+            # ForAI.exe runs the same text for this word, and nothing of a configuration beside it.
+            how = ["--validation-server"] if PACKED else ["-c", STARTER]
             self.process = subprocess.Popen(  # noqa: S603 - this Python, and the text above
-                [sys.executable, "-c", STARTER, str(self.watch), str(self.stands), str(STANDS_AFTER)],
+                [sys.executable, *how, str(self.watch), str(self.stands), str(STANDS_AFTER)],
                 stdin=subprocess.PIPE, stdout=out,
                 stderr=subprocess.STDOUT, env=env, cwd=data_dir.parent)
         self.base = f"http://127.0.0.1:{port}"
@@ -1442,7 +1448,8 @@ def with_model(args: argparse.Namespace, folder: Path, known: Known, proxy: List
     checks.prefix = "model."
     texts: list[dict[str, Any]] = []
     report = folder / "smoke.json"
-    command = [sys.executable, str(ROOT / "scripts" / "smoke_ollama.py"), "--base-url", args.base_url,
+    how = ["--smoke-ollama"] if PACKED else [str(ROOT / "scripts" / "smoke_ollama.py")]
+    command = [sys.executable, *how, "--base-url", args.base_url,
                "--provider", args.provider, "--chat-model", args.chat_model,
                "--embedding-model", args.embedding_model, "--num-ctx", str(args.num_ctx),
                "--report", str(report), *(["--allow-lan"] if args.allow_lan else [])]
@@ -1575,14 +1582,23 @@ def installation(args: argparse.Namespace, about: dict[str, Any]) -> dict[str, A
         except metadata.PackageNotFoundError:
             versions[name] = "not found"
     sums = ROOT / "SHA256SUMS.txt"
-    return {"workbench": about["workbench"], "python": platform.python_version(),
+    program = {}
+    if PACKED:
+        # The program that ran this and was the server: itself, and the list of its files.
+        files = BESIDE / "files.sha256"
+        program = {"program": {"file": Path(sys.executable).name,
+                               "sha256": sha256(Path(sys.executable).read_bytes()),
+                               "files_sha256": sha256(files.read_bytes()) if files.is_file()
+                               else "none: the folder has no files.sha256"}}
+    return {"workbench": about["workbench"], **program, "python": platform.python_version(),
             "python_implementation": platform.python_implementation(), "sqlite": sqlite3.sqlite_version,
             "packages": versions, "importers": about["importers"],
             "operating_system": {"name": platform.system(), "release": platform.release(),
                                  "version": platform.version(), "machine": platform.machine()},
             "machine_name": platform.node() if args.name_machine else "not recorded",
             "bundle_sha256sums": sha256(sums.read_bytes()) if sums.is_file()
-            else "none: not run from an offline bundle"}
+            else "none: not run from an offline bundle"
+            + (" (the folder of a program: see program)" if PACKED else "")}
 
 
 STYLE = """body{font:14px/1.45 sans-serif;margin:2em auto;max-width:75em;padding:0 1em;color:#111;
@@ -1712,7 +1728,7 @@ def arguments(given: list[str] | None) -> argparse.Namespace:
     if args.model and not (args.chat_model or args.embedding_model):
         raise CannotRun("--model needs the name of a model: --chat-model, --embedding-model or both")
     if args.new_record and args.record is None:
-        args.record = ROOT / "validation-records" / datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        args.record = BESIDE / "validation-records" / datetime.now().strftime("%Y-%m-%d_%H%M%S")
     return args
 
 

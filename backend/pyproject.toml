@@ -20,6 +20,10 @@ dev = [
     "ruff>=0.6",
     "httpx2>=2.18",  # used only by the Starlette test client
 ]
+# Only for building the folder with ForAI.exe (exe/build.py). No part of what runs.
+exe = [
+    "pyinstaller>=6.11",
+]
 
 [project.scripts]
 forai = "forai.__main__:main"

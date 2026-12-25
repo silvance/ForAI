@@ -240,8 +240,10 @@ def _refuse(sentence: str, code: int) -> NoReturn:
     sys.exit(code)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="forai", description="ForAI Workbench server")
+def main(program: str = "start-forai") -> None:
+    """``program``: what an examiner types to run this, for the sentences that name a command."""
+    parser = argparse.ArgumentParser(prog="forai" if program == "start-forai" else program,
+                                     description="ForAI Workbench server")
     parser.add_argument("--config", type=Path, help="path to forai.toml")
     parser.add_argument("--open-browser", action="store_true", help="open the UI when ready")
     command = parser.add_mutually_exclusive_group()
@@ -316,11 +318,13 @@ def main() -> None:
         not_started(_no_data_directory(config, exc), 4)
     tls = config.tls_certificate is not None
     url = address_of(config)
-    print(f"ForAI Workbench {__version__}\n  data directory: {said(config.data_dir, 400)}\n  address: {url}")
+    # Written at once: a window shows it line by line, a file that a script reads would not.
+    print(f"ForAI Workbench {__version__}\n  data directory: {said(config.data_dir, 400)}\n  address: {url}",
+          flush=True)
     if config.accounts:
         print("  accounts: on - examiners sign in. The first account is made "
               + ("in a browser on this machine, or " if reachable_here(config.host) else "")
-              + "with the command start-forai --first-account SIGN-IN-NAME.")
+              + f"with the command {program} --first-account SIGN-IN-NAME.", flush=True)
     if not frontend_available(config):
         print("  note: no built user interface found (frontend/dist); API only.", file=sys.stderr)
     server = uvicorn.Server(uvicorn.Config(

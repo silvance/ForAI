@@ -11,6 +11,7 @@ import ipaddress
 import os
 import re
 import ssl
+import sys
 import tomllib
 import unicodedata
 from collections.abc import Callable
@@ -73,6 +74,14 @@ class AppConfig:
     @property
     def tmp_dir(self) -> Path:
         return self.data_dir / "tmp"
+
+
+def own_interface() -> Path:
+    """Where the built user interface lies that came with this program: beside the source,
+    or among the files of ForAI.exe (exe/build.py puts it there)."""
+    packed = getattr(sys, "_MEIPASS", None)
+    base = Path(packed) if packed else Path(__file__).resolve().parents[2]
+    return base / "frontend" / "dist"
 
 
 def is_loopback(host: str) -> bool:
@@ -299,7 +308,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
                           "answer nobody. Name at least 127.0.0.1.")
     data_dir = folder("data_dir", text("data_dir", pick("data_dir", "forai-data")) or "forai-data")
     dist = text("frontend_dist", pick("frontend_dist", ""))
-    default_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    default_dist = own_interface()
     frontend_dist = folder("frontend_dist", dist) if dist else default_dist
     if dist and not frontend_dist.is_dir():
         raise ConfigError(f"The folder {said(frontend_dist, 400)} named by {where('frontend_dist')} does "

@@ -1,0 +1,56 @@
+# Builds the folder with ForAI.exe on Windows, the platform the workbench is meant for, and
+# uses it as a workstation without Python would. The archive is kept with the run.
+name: exe
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: ForAI.exe (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the user interface
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install the locked packages of the program and of its building
+        run: python -m pip install --require-hashes -r backend/requirements.lock.txt -r backend/requirements-exe.lock.txt
+      - name: Build the folder with ForAI.exe, and its archive
+        shell: pwsh
+        run: python exe/build.py --zip --output "C:\ForAI Exe\built"
+      - name: Use it from a copy, with no Python on the path
+        shell: pwsh
+        run: python .github/scripts/exe-check.py "C:\ForAI Exe\built\ForAI"
+      - name: Whether a virus scanner watches files on this machine
+        if: always()
+        shell: pwsh
+        run: |
+          try { Get-MpComputerStatus | Format-List AntivirusEnabled, RealTimeProtectionEnabled }
+          catch { "Get-MpComputerStatus is not available: $_" }
+      - name: Keep the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ForAI-windows-x64
+          path: |
+            C:\ForAI Exe\built\*.zip
+            C:\ForAI Exe\built\*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0

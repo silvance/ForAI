@@ -54,6 +54,7 @@ from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRe
 from forai.ingest.registry import register
 
 _CHILD = Path(__file__).with_name("_pdf_child.py")
+READ_PDF = "--read-pdf"
 # What a record may hold. The reading process is given these numbers and keeps to them;
 # every line it writes is measured against them again here.
 _RECORD_LIMIT = 4 * 1024 * 1024        # characters of one record: a page's text and all else it holds
@@ -291,7 +292,10 @@ def _checked(line: bytes) -> dict[str, Any]:
 def _command(path: Path, pages: int) -> list[str]:
     """What is started to read a file: the interpreter that runs this, in isolated mode;
     a script of this package; the file's path as one argument; the limits."""
-    return [sys.executable, "-I", str(_CHILD), str(path), str(pages), str(_RECORD_LIMIT), str(_VALUE_LIMIT),
+    # ForAI.exe has no interpreter beside it to run a script with: it is started once more,
+    # with the word that makes it run this script and nothing else (exe/entry.py).
+    how = [READ_PDF] if getattr(sys, "frozen", False) else ["-I", str(_CHILD)]
+    return [sys.executable, *how, str(path), str(pages), str(_RECORD_LIMIT), str(_VALUE_LIMIT),
             str(_NAME_LIMIT), str(_MAX_LISTED), str(_MAX_LOG)]
 
 
