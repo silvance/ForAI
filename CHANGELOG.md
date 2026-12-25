@@ -11,6 +11,33 @@ versioning once a first release is tagged.
 Plan and order of work: `docs/PHASE4_PLAN.md`. Each package below says what was run, where, and
 what was not; "Where Phase 4 ends" says it for the phase.
 
+#### Where Phase 4 ends
+
+The plan's three checks (`docs/PHASE4_PLAN.md`, "Acceptance checks"), as they stand:
+
+1. **The checks pass on Linux and on the hosted Windows machine.** The last run of all of
+   them on changed code: backend 2,142 passed and 6 skipped on Windows Server 2025 (Python
+   3.12), 2,148 passed on Linux (Python 3.13), and the PDF tests once more behind a
+   launcher on both; frontend 229 tests on Windows; the browser tests, 47 on Windows and 47
+   on Linux; the installation from the archive to an update, the second-copy refusal, the
+   demonstration and the validation run (676 comparisons, all agreed) on Windows. Of the 6
+   skipped on Windows, five are of the Linux scripts or of names a Windows file system
+   cannot hold (the install check runs the Windows scripts), and one needs something
+   that machine does not have.
+2. **Each package's "done when"**, with what was run, is in its section below. Where one
+   is met by a program and not by a person, the section says so; the roadmap has the list
+   of what each left (`docs/ROADMAP.md`, "Phase 4").
+3. **What was never run** is in `docs/KNOWN_LIMITATIONS.md` and at the end of `AGENTS.md`:
+   a Windows 10 or 11 workstation and its disk, Edge or any browser with a window, Ollama
+   on Windows, a GPU, a model of casework size, a second machine on a real network, a
+   certificate of a real authority, Word or Excel on the files of a report, an export of
+   a forensic tool, a bundle carried to another machine, a machine without any Python.
+   No person has gone through the installation procedure or the validation run and
+   signed its record.
+
+Nothing here makes the workbench validated for casework. Phase 4 wrote the procedures
+with which a laboratory can do that on its own machines.
+
 #### The documents read against the code (package 5)
 
 * The user guide, the deployment guide, `README.md` and the comments of `forai.example.toml` were
@@ -478,31 +505,50 @@ the old code ran out of its eight seconds and stopped part-way:
 
 `.github/workflows/measure-at-size.yml` runs the script with 1,000,000 records on a hosted
 Windows Server machine when asked for (it takes hours and is no part of the checks of a
-push). Its first run took 196 minutes; every request was answered. The figures are in
-`docs/KNOWN_LIMITATIONS.md`, "The same on Windows".
+push). It was run five times: twice whole (196 and 162 minutes), and three times with the
+embedding stopped at 20,000 passages - on the system's volume, there with SQLite's own
+small log, and on the machine's other volume. Every request of every run was answered.
+The figures are in `docs/KNOWN_LIMITATIONS.md`, "The same on Windows".
 
-* What is read took about what it took on Linux. What is written did not: the import
-  1,091 s (Linux 334 s) and slower from file to file, looking for identifiers 876 s
-  (131 s), building conversations 2,731 s (87 s) - 32 minutes for a chat of 420,000
-  messages.
+* What is read took about what it took on Linux. What is written did not, in the first
+  run: the import 1,091 s (Linux 334 s) and slower from file to file, looking for
+  identifiers 876 s (131 s), building conversations 2,731 s (87 s) - 32 minutes for a
+  chat of 420,000 messages.
 * **Looking for identifiers and building conversations open the case as an import does**:
   the write-ahead log may grow to `import_wal_mb` before it is moved into the database,
   and a commit does not wait for the disk. With SQLite's own log of 4 MB, a batch of either
   job, which writes to places spread over whole indexes, filled it, so that every commit
   also moved those pages into the database and flushed it. What these jobs write can be
-  built again, and each batch is in one transaction with the place the job got to. On
-  Linux at 1,000,000 records, timed from the inside before and after: conversations of
-  420,000 messages 36 to 24 s (in commits: 14.0 to 5.0 s), of 230,000 messages 18 to 13 s,
-  identifiers 78 to 69 s (in commits: 9.4 to 3.6 s). `import_cache_mb` and `import_wal_mb`
-  now hold for these two jobs as well, and the write-ahead log grows during them as
-  during an import (`docs/KNOWN_LIMITATIONS.md`).
+  built again, and each batch is in one transaction with the place the job got to.
+  `import_cache_mb` and `import_wal_mb` now hold for these two jobs as well, and the
+  write-ahead log grows during them as during an import (`docs/KNOWN_LIMITATIONS.md`).
+  At 1,000,000 records, before and after:
+
+  | | identifiers | conversations |
+  |---|---|---|
+  | Windows, system's volume, whole runs | 876 to 100 s | 2,731 to 124 s |
+  | Windows, system's volume, shorter runs: small log beside the change | 757 and 101 s | 2,162 and 182 s |
+  | Linux, timed from the inside on one day | 78 to 69 s | 54 to 37 s |
+
+  On Linux, conversations now take 11 times as long for ten times the messages (3.1 s at
+  100,000 records, 34 s at 1,000,000 in a later run of the script); it was 17 times.
+* **The rest of the difference is the volume, not Windows.** On the hosted machine's other
+  volume, where a write is flushed in 0.2 ms instead of 2 to 5, the same case was
+  imported in 327 s at about 3,000 records a second from the first file to the last,
+  identifiers took 81 s and conversations 51 s (Linux with the same code: 232, 66 and
+  34 s). On the system's volume the import still took 878 and 1,333 s after the change
+  and got slower from file to file; with the small log it took 3,322 s.
 * `scripts/measure_case.py --where` says of each job that writes how its time divides
   into writing, committing and the rest; `--wal-mb N` measures with another value of
   `import_wal_mb`. The workflow can be asked for a smaller case, a part of the embedding,
   another value of that setting and a folder on another volume.
 * Left as they are, with their figures in the limitations: the import that gets slower as
-  the case grows on that machine, and the first list of what the filters offer after a
-  start (45 s there).
+  the case grows on a volume that flushes slowly, and the first list of what the filters
+  offer after a start when the database is no longer in the system's memory (45 and 55 s
+  in the two whole runs, 1.4 to 1.8 s in the three shorter ones; the reason is a likely
+  one, not an established one).
+* **Not measured**: a workstation's own disk. Both volumes of the hosted machine are
+  virtual.
 
 #### Added: the application used in a real browser by the checks (package 3b)
 

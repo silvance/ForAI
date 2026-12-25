@@ -151,7 +151,12 @@ data_dir/
 * A case database written by an older version is brought up to date when it is opened.
   One written by a newer version is refused.
 * Put `data_dir` on local NVMe storage. Do not put it on a network share: SQLite's
-  locking is not reliable there.
+  locking is not reliable there. The volume decides how fast a case is written: on one
+  hosted Windows machine a case of a million records was imported in under 6 minutes on one of
+  its volumes and in 15 to 22 on the other, with the same code
+  (`KNOWN_LIMITATIONS.md`, "The same on Windows").
+  `.venv\Scripts\python scripts\measure_case.py --where --data-dir FOLDER --records N`
+  says what a volume does before cases are put on it.
 * Exclude `data_dir` from cloud-sync and from any backup product that uploads off-site,
   and from real-time antivirus scanning if your policy allows (it slows ingestion).
 * Back up by exporting cases, or by copying the folder **while the workbench is stopped**.

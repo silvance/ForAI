@@ -515,7 +515,13 @@ is not finished because it works on Linux.
   records of an import) is where the time goes - measure with `--where` before guessing;
   and a connection that was opened and then failed at its first statement (a file that
   is no database) has to be closed by whoever opened it, or the file cannot be deleted
-  there (`forai.db.connect` does; open a database through it).
+  there (`forai.db.connect` does; open a database through it); and the hosted machine's
+  system volume, where the temporary folder is, flushes ten or more times slower than
+  its other volume: a job that writes batch after batch to places all over an index
+  took 7 to 22 times as long there with SQLite's small log (open the case with
+  `bulk=True` for such a job, as an import does), and a time measured there is that
+  volume's, so measure on both (`measure-at-size.yml`, input `folder`) before
+  concluding anything about Windows.
 * Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
   text file; no file kept open across a rename, delete or case export (Windows refuses
   those while a handle or a memory map is open); read-only files need `force_rmtree`;
