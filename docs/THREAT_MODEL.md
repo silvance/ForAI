@@ -485,8 +485,12 @@ Controls
   is kept of a source file (hash, size, location, name, the path it came from, evidence
   item, detected format, who registered it and when) and of a dataset (name, importer and
   version, mapping, declared tool, evidence item, state, counts, who made it and when,
-  withdrawal) and every review (state, note, who and when) against their log entries; and
-  the database structure, triggers included, against the one this software creates. Two
+  withdrawal) and every review (state, note, who and when) against their log entries;
+  which records are marked as copies of an earlier one against their hashes, because
+  "exclude duplicates" hides records by that mark (an archive in which they differ is not
+  imported at all, `archive_copies_differ`); the hash each record carries against the
+  hash of its stored original, because an archive made elsewhere can bring any hash and
+  a log that fits it (such a case is imported and fails verification); and the database structure, triggers included, against the one this software creates. Two
   structures compare as equal only if they are the same to SQLite: runs of what SQLite
   takes for white space count as one, and nothing else is disregarded.
 * **The first entry counts.** A later one for the same run, record version, source file

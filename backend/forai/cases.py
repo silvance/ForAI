@@ -93,6 +93,10 @@ def _check_imported_database(path: Path) -> None:
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Invalid("the case database in this archive has inconsistent references")
         _check_imported_values(conn)
+        if integrity.wrong_copies(conn) is not None:
+            raise Invalid("the case database in this archive marks records as copies of each other that "
+                          "are not, or leaves copies unmarked, so that \"exclude duplicates\" would hide "
+                          "records; it was not imported", code="archive_copies_differ")
     except sqlite3.Error as exc:
         raise Invalid("archive does not contain a readable case database") from exc
     finally:

@@ -27,6 +27,7 @@ from forai.ingest.mapping import Mapping
 from forai.rag.service import make_embedder
 from forai.search import embedding
 from forai.search import service as search
+from forai.search.facets import facets as count_facets
 from forai.search.filters import Scope, where
 from forai.settings import InferenceSettings, load_inference
 from forai.util import has_surrogate, replace_surrogates, utc_now
@@ -304,7 +305,10 @@ def _decode_cursor(cursor: str) -> list[Any]:
 @router.post("/artifacts/query")
 def query_artifacts(body: ArtifactQuery, case: CaseRef = Depends(get_case),
                     state: AppState = Depends(get_state)) -> dict[str, Any]:
-    """Keyset-paginated artifact listing; stays fast at any depth of a large case."""
+    """Keyset-paginated artifact listing: a page is found from the last row of the one before,
+    so without a filter a page far in takes as long as the first. The first comparison
+    follows from the second; it is there because SQLite finds the place in an index of an
+    expression by a comparison of that expression alone, and otherwise reads up to it."""
     cond, params = where(body.scope)
     expr = _SORTS[body.sort]
     op = ">" if body.direction == "asc" else "<"
@@ -315,7 +319,8 @@ def query_artifacts(body: ArtifactQuery, case: CaseRef = Depends(get_case),
         if body.sort == "id":
             page_cond, page_params = f" AND a.id {op} ?", [last_id]
         else:
-            page_cond, page_params = f" AND ({expr}, a.id) {op} (?, ?)", [value, last_id]
+            page_cond = f" AND {expr} {op}= ? AND ({expr}, a.id) {op} (?, ?)"
+            page_params = [value, value, last_id]
     columns = ", ".join(f"a.{c.strip()}" for c in search.SUMMARY_COLUMNS.split(",")[:-1])
     with state.store.open_db(case) as conn:
         rows = conn.execute(
@@ -396,27 +401,8 @@ def get_artifact(artifact_id: int, case: CaseRef = Depends(get_case),
 @router.get("/facets")
 def facets(case: CaseRef = Depends(get_case), state: AppState = Depends(get_state)) -> dict[str, Any]:
     """Values available for filtering, with counts (withdrawn datasets excluded)."""
-    active = "dataset_id NOT IN (SELECT id FROM datasets WHERE withdrawn = 1)"
     with state.store.open_db(case) as conn:
-        types = [dict(r) for r in conn.execute(
-            f"SELECT artifact_type AS value, COUNT(*) AS count FROM artifacts WHERE {active}"
-            " GROUP BY artifact_type ORDER BY count DESC LIMIT 500")]
-        statuses = [dict(r) for r in conn.execute(
-            f"SELECT ts_status AS value, COUNT(*) AS count FROM artifacts WHERE {active}"
-            " GROUP BY ts_status ORDER BY count DESC")]
-        span = conn.execute(f"SELECT MIN(ts_utc), MAX(ts_utc), COUNT(*), COUNT(ts_utc),"
-                            f" COUNT(injection_flags), COUNT(duplicate_of) FROM artifacts"
-                            f" WHERE {active}").fetchone()
-        datasets = [dict(r) for r in conn.execute(
-            "SELECT id, name, status, withdrawn, record_count, evidence_item_id FROM datasets"
-            " ORDER BY id")]
-        evidence = [dict(r) for r in conn.execute(
-            "SELECT id, evidence_number, description FROM evidence_items ORDER BY id")]
-    return {"artifact_types": types, "timestamp_statuses": statuses, "datasets": datasets,
-            "evidence_items": evidence,
-            "totals": {"artifacts": span[2], "with_timestamp": span[3], "flagged": span[4],
-                       "duplicates": span[5]},
-            "date_range": {"min": span[0], "max": span[1]}}
+        return count_facets(conn)
 
 
 # ---- search and index -------------------------------------------------------------------

@@ -26,7 +26,7 @@ from forai.reports import records as report_records
 from forai.translation import records as translation_records
 from forai.triage import criteria as triage_criteria
 from forai.triage import ratings as triage_ratings
-from forai.util import canonical_json
+from forai.util import canonical_json, sha256_hex
 
 _BATCH = 500
 _MAX_PROBLEMS = 20
@@ -53,7 +53,7 @@ def dataset_digest(conn: sqlite3.Connection, dataset_id: int,
     (records, records with a warning, records that repeat an earlier one) and the digest as
     it stood after each of ``prefixes`` records (without those there are too few for)."""
     digest = hashlib.sha256()
-    counts = {"records": 0, "warnings": 0, "duplicates": 0}
+    counts = {"records": 0, "warnings": 0, "duplicates": 0, "other_hash": 0}
     wanted = set(prefixes)
     at: dict[int, str] = {0: digest.hexdigest()} if 0 in wanted else {}
     last_seq = -1
@@ -78,10 +78,42 @@ def dataset_digest(conn: sqlite3.Connection, dataset_id: int,
             counts["records"] += 1
             counts["warnings"] += row["parse_warnings"] is not None
             counts["duplicates"] += row["duplicate_of"] is not None
+            # What "is a copy of" is decided by. An archive made elsewhere can hold any value
+            # here and a log that fits it, so the hash is worked out again.
+            counts["other_hash"] += _hash_of(row["original_json"]) != row["record_sha256"]
             if counts["records"] in wanted:
                 at[counts["records"]] = digest.hexdigest()
         last_seq = rows[-1]["source_seq"]
     return digest.hexdigest(), counts, at
+
+
+def _hash_of(original: Any) -> str | None:
+    try:
+        return sha256_hex(original)
+    except (TypeError, ValueError, AttributeError):       # not text, or text that cannot be written
+        return None
+
+
+def wrong_copies(conn: sqlite3.Connection) -> tuple[int, int] | None:
+    """How many records say something else of ``duplicate_of`` than their hashes do, and the
+    number of the first; None when all agree. An import writes there the first record of
+    the case - of any of its datasets, a withdrawn one too - with the same
+    ``record_sha256``, and nothing on that first one. "Exclude duplicates" rests on it.
+
+    Looked at from the few that are copies: when each of them names the first of its set,
+    the others are the first ones exactly if there are as many of them as there are sets."""
+    copies, right = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(a.duplicate_of < a.id AND a.duplicate_of = (SELECT MIN(b.id)"
+        " FROM artifacts b WHERE b.record_sha256 = a.record_sha256)), 0) FROM artifacts a"
+        " WHERE a.duplicate_of IS NOT NULL").fetchone()
+    stored = conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
+    sets = conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM artifacts GROUP BY record_sha256)").fetchone()[0]
+    if copies == right and stored - copies == sets:
+        return None
+    count, first = conn.execute(
+        "SELECT COUNT(*), MIN(a.id) FROM artifacts a WHERE a.duplicate_of IS NOT (SELECT NULLIF(MIN(b.id),"
+        " a.id) FROM artifacts b WHERE b.record_sha256 = a.record_sha256)").fetchone()
+    return int(count), int(first)
 
 
 def _payload(entry: sqlite3.Row) -> dict[str, Any]:
@@ -211,6 +243,9 @@ def _verify_dataset(conn: sqlite3.Connection, dataset: sqlite3.Row, of: _Import,
                and type(payload.get("records_stored")) is int]
     _, counts, at = dataset_digest(conn, number, [records_ for _, _, records_, _ in vouched])
     count = counts["records"]
+    if counts["other_hash"]:
+        wrong(f"{counts['other_hash']} record(s) carry a hash that is not the hash of the stored "
+              "original, so that records could count as copies of each other that are not")
     said = 0                 # the most records an entry speaks of
     complete = None
     for seq, action, records_, digest in vouched:
@@ -453,6 +488,12 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
                         "log and is missing" + (f", with its {records_} record(s)"
                                                 if isinstance(records_, int) else ""))
 
+    if (wrong := wrong_copies(conn)) is not None:
+        problem(artifact_id=wrong[1],
+                problem=f"{wrong[0]} record(s) are marked as a copy of another record, or not marked as one, "
+                        f"otherwise than their hashes say, the first of them ART-{wrong[1]}: \"exclude "
+                        "duplicates\" would leave out other records than it says")
+
     # 5. Review decisions on AI runs: what was decided, by whom and when.
     stored: dict[str, list[tuple[Any, ...]]] = {}
     for review in conn.execute("SELECT r.run_uuid, v.status, v.note, v.reviewer_name, v.reviewer_id,"
@@ -525,6 +566,11 @@ def _verify_case(conn: sqlite3.Connection, case_uuid: str) -> dict[str, Any]:
             "every stored record, its normalised timestamps and passage boundaries against the "
             "content hash logged when its import finished; where an import was resumed, against the "
             "hash of every entry it has",
+            "that each record marked as a copy of an earlier one names the first record of the case with "
+            "the same hash, and that no other record has an earlier one with its hash (what \"exclude "
+            "duplicates\" rests on)",
+            "that the hash each record carries is the hash of its stored original (what \"is a copy of\" is "
+            "decided by)",
             "what is kept of a source file (hash, size, location, name, path it came from, evidence "
             "item, detected format, who registered it and when) and of a dataset (name, importer and "
             "version, mapping, declared tool, evidence item, state, counts, who made it and when, "

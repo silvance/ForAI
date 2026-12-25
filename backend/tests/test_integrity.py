@@ -163,6 +163,8 @@ def test_older_case_databases_are_brought_up_to_date_when_opened(env, reviewed_c
                       "DROP TABLE artifact_scripts", "DROP TABLE script_detector_state"):  # migration 9
         conn.execute(statement)
     conn.execute("DROP TABLE reports")  # added by migration 10
+    for name in ("idx_artifacts_duplicates", "idx_artifacts_flagged"):  # added by migration 11
+        conn.execute(f"DROP INDEX {name}")
     conn.execute("PRAGMA user_version = 1")  # as schema version 1 left it
     conn.close()
 

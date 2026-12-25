@@ -578,6 +578,10 @@ Triage answers one question: *in which order should I read these records?* It do
 answer whether a record matters, and it takes nothing away. Open it with **Triage** in the
 navigation or `g` then `r`.
 
+The first time after the workbench was started, and after records were added, every record
+of the case is looked at once for text that reads like an instruction; in a case of a
+million records that takes some seconds, and the page says so while it waits.
+
 ### Criteria
 
 A criterion is your own description of what you are looking for - for example "records
@@ -972,7 +976,8 @@ passage list to see it as imported.
   record against the hash logged when its import finished, every version of your notes,
   bookmarks, findings, identity groups, conversation profiles, triage criteria and
   decisions and translations, every rating and translation by a model against its run,
-  what is kept of each source file, dataset and review, and the database structure. What
+  what is kept of each source file, dataset and review, which records are marked as copies
+  of an earlier one, and the database structure. What
   the log names and the case no longer holds is reported by name.
   The result lists what was covered and what was not. **Resumed imports** are imports
   that were stopped and went on later: the log has an entry for each time one ended, each

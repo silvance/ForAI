@@ -29,10 +29,61 @@ something that belongs here and is missing, that is a defect in this document.
 | Windows, the platform this is meant for | **run on a hosted Windows Server 2025 machine, never on a workstation.** On every push a GitHub Actions workflow runs, on that machine: the backend test suite (Python 3.12); the frontend type check, tests and build; and `.github/scripts/windows-install-check.ps1`, which builds the offline bundle into a folder with a space in its name, installs it with `install-offline.bat` (through the Python launcher and with `-Python`), runs the installer again over the existing environment, starts the workbench with `start-forai.ps1` and with `start-forai.bat`, checks that a second copy on the same data directory is refused and that a stopped copy leaves no lock behind, and runs `scripts/demo.py` to a case that passes verification. The first runs found defects that Linux could not show (see `CHANGELOG.md`, "Fixed"); they are fixed. **Not run on Windows:** Windows 10 or 11; the target workstation; a GPU; Ollama, with any model; a browser (the interface was driven in headless Chromium on Linux only); security software other than what the hosted image carries; a data directory on another volume, a removable drive or a network share; installation paths that are very long or contain non-ASCII characters; an installation on a machine with no network at all (the hosted machine has one; pip ran with the package index disabled) | on the workstation: install from the bundle, run `pwsh .github\scripts\windows-install-check.ps1 -Bundle <bundle folder>` from a copy of the repository, run `scripts\smoke_ollama.py` with the models you will use, and walk through the user guide in the browser you will use |
 | Offline installation | a Linux bundle and a Windows bundle were each built, verified, installed with the package index disabled and run (demo data, fake model) on the machine that built them. Neither machine was physically air-gapped, and no bundle was carried to another machine | repeat on the target machine; watch for any outbound connection attempt |
 | Apple Silicon inference server on a LAN | future arrangement; only the endpoint policy that would permit it is implemented and tested | a later phase (see `docs/ROADMAP.md`) |
-| Performance at case scale | tested with synthetic files of up to about 120 000 records, not with millions of artifacts or multi-gigabyte exports. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **Beyond 120,000 records nothing has been measured on Windows**; each move of a full log took 1 to 3 s there, and how that grows with a case of millions of records is not known. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. Compare with the figures here before planning an import of millions of records |
+| Performance at case scale | a generated case of 1,000,000 short records was used on one Linux machine ("At the size of a case" below), never one of long records, of several gigabytes of exports, or of more than a million. **Import speed** was measured with `scripts/measure_import.py` (a synthetic chat export, no model): about 3,100 to 4,500 records a second on the Linux machines used and **about 2,800 records a second on the hosted Windows Server machine** (120,000 records in 43 s; by quarter of the file about 4,000, 3,900 and 3,500 records a second, the last quarter lower because it includes re-reading the source file and moving the write-ahead log). Before `import_wal_mb` existed the same import took 130 to 180 s there (670 to 910 records a second) and got slower as the case grew, because SQLite moved its write-ahead log into the database after every batch and flushed it: timed from the inside, 162 of 180 s were spent committing. With the log allowed to grow to 256 MiB that was 19 s in the database of 43 s. A larger page cache (`import_cache_mb`) made no measurable difference. **Beyond 120,000 records nothing has been measured on Windows** (the checks also print the times of a case of 50,000 records there); each move of a full log took 1 to 3 s there, and how that grows with a case of millions of records is not known. On that Windows machine a write was flushed to the disk in 3 to 6 ms (Linux: 0.1 to 0.4 ms), SQLite on its own inserted about a third as many rows a second as on Linux, and a request that opened the case database while an import was writing to it was answered after about 40 ms instead of under 1 ms. Why the same code is that much slower there was **not established** beyond these figures. That machine's virus scanner had real-time protection switched off and both drives excluded from scanning, so what real-time scanning of the data directory costs on a workstation is **not measured** | on the workstation, run `.venv\Scripts\python.exe scripts\measure_import.py --data-dir <a folder on the volume that will hold the cases>`; it prints the same figures for that machine and removes what it wrote. `scripts\measure_case.py --records N` does the same for nearly every request of the pages. Compare with the figures here before planning an import of millions of records |
 | GPU memory behaviour | out-of-memory handling is tested only by simulating the server's error message | observe with the real model and context size |
 | A vision model of useful size, pictures from a camera or a phone | one model of 1.4 billion parameters was run on a CPU with generated pictures; the importer has read pictures written by this project and by one imaging library | describe pictures of known content with the model that will be used and compare; import sanitised pictures from the devices of interest and compare the record with what an Exif tool reports |
 | Real browsers | the UI was exercised in headless Chromium only: by hand-written passes on Linux, and by the browser tests (`frontend/e2e`), which use the built interface against the real server with generated data and a scripted model, on hosted Linux and Windows Server machines on every push. That model is a script: the tests show how answers are displayed and recorded, not what a model writes | check current Edge/Chrome/Firefox on the workstation |
+
+## At the size of a case
+
+Measured with `scripts/measure_case.py` (generated, fictional records; a scripted model;
+each request as a page sends it, without a browser or a network) on one Linux machine: 4
+cores, 15 GB of memory, a disk that flushes in half a millisecond, Python 3.13, SQLite
+3.55. Median seconds. The figures at 400,000 are from before the changes described in the
+changelog and are given only where nothing of the request was changed.
+
+| | 100,000 | 400,000 | 1,000,000 |
+|---|---|---|---|
+| import, all datasets | 31 | 120 | 334 |
+| a page of the record list, first or far in, any order | 0.02 | 0.04 | 0.01 to 0.09 |
+| the same with a date range or a field of the original, with count | 0.06 to 0.22 | | 0.5 to 2.1 |
+| "exclude duplicates": list with count | 0.06 to 0.10 | | 0.5 to 1.1 |
+| full text: a rare word / a word in most records | 0.03 / 0.25 | 0.04 / 0.48 | 0.09 / 1.3 |
+| exact text, the whole case read | 0.21 | 0.8 to 1.0 | 1.9 to 2.7 |
+| a regular expression, the whole case read | 0.4 | 1.6 to 1.8 | 4.0 to 6.4 |
+| open a record, dashboard, index status, jobs | 0.01 | 0.01 | 0.01 to 0.02 |
+| timeline: page / summary | 0.02 / 0.25 | | 0.02 / 3.8 |
+| identifiers: job / list | 10.6 / 0.3 | 37.5 / | 131 / 2.5 |
+| conversations: job (65 % of the records) / list | 5.2 / 0.24 | | 87 / 1.6 |
+| triage queue: first after a start / after that | | | 2.0 / 0.1 to 0.7 |
+| comparison across evidence | 0.26 | | 2.0 to 5.2 |
+| semantic search: no filter / with filters | 0.12 / 0.4 | 0.26 / 1.1 | 0.9 / 2.7 to 4.8 |
+| embedding (the workbench's side only, no real model) | 80 | 306 | 971 |
+| **verification** | 3.0 | 11 | 37 |
+| **export** / **import of the archive** | 5.3 / 10 | 23 / 41 | 74 / 148 |
+
+* **What these figures do not show.** The records are short: 195 characters of text on
+  average, 1.6 GB of database for a million. Everything fitted in memory. The same request
+  took up to about twice as long at another time on this machine. Nothing here was
+  measured on Windows, where writing is slower.
+* **After a start** the file has to come from the disk: what the filters offer took 6 to 7
+  seconds the first time at a million records, and 0.01 after that.
+* **Verification, export and the import of an archive** take minutes, not seconds, for a case
+  of a million records and grow with it. The page waits for the answer.
+* **Building conversations** took 17 times as long for ten times the messages, also after
+  the part of it that grew with the square was taken out. What the rest rests on was not
+  established.
+* Left as they are: semantic search under a filter (3 to 5 seconds: most of it is finding
+  the passages the filter allows; reading them in one pass instead of two helped for a
+  period and not for an evidence item); full text for a word that stands in most records
+  (all hits are ranked); a page far in when sorted by time, where many records have no
+  time or the same one (they are read through); exact text with "exclude duplicates" and
+  another filter (7 of the 8 seconds a request may take). A larger page cache for each
+  connection made no consistent difference, and finding a period through the index of
+  times made a week faster and a year slower, so neither was done.
+* One request of exact text reads about 100 million characters a second here, and of a
+  regular expression about 45 million; a case with more text than eight seconds hold is
+  answered in several requests, and each says how far it got.
 
 ## What was run against a real server
 
@@ -1075,9 +1126,12 @@ unless configured.
 
 ## Triage
 
-* The queue looks at the header line of every record in scope to put those with
-  instruction-like text first: on the development machine about a second for 100,000
-  records, each time the queue is loaded (before, a fifth of that).
+* The first time after a start, the queue looks at the header line of every record of the
+  case, to put those with instruction-like text first: 1 to 2 seconds for 1,000,000
+  records on the development machine. After that it is known for the records there are
+  (at most a million such records are remembered; beyond that it is looked up each time).
+  With a rating for most of a case the queue is slower than the figures above, which were
+  taken with 36 ratings: how much was not measured.
 * **A rating is a model's suggestion for the order of reading and can be wrong in both
   directions.** A record that matters can be rated low; a record that does not can be
   rated high. "Low" means the model found nothing, not that the record is irrelevant,

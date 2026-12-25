@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from forai.db import reading
 from forai.entities import service as entities
 from forai.entities.extract import ALL_KINDS, INFERRED_KINDS
 from forai.entities.service import KIND_LABELS
@@ -170,49 +171,60 @@ def _identifier_filters(query: SharedQuery) -> list[str]:
 
 def shared_identifiers(conn: sqlite3.Connection, query: SharedQuery) -> dict[str, Any]:
     """Identifiers found in records of at least ``min_units`` items (or datasets)."""
+    with reading(conn):
+        try:
+            return _shared_identifiers(conn, query)
+        finally:
+            conn.execute("DROP TABLE IF EXISTS temp.forai_shared")
+
+
+def _shared_identifiers(conn: sqlite3.Connection, query: SharedQuery) -> dict[str, Any]:
     unit = _UNIT[query.across]
     one, many = _NOUN[query.across]
-    cond, params = where(query.scope)
-    parts = [cond, f"{unit} IS NOT NULL"]
-    if query.kinds:
-        parts.append(f"e.kind IN ({','.join('?' * len(query.kinds))})")
-        params.extend(query.kinds)
-    if query.text.strip():
-        parts.append("e.id IN (SELECT value FROM json_each(?))")
-        params.append(entities.holding(conn, query.text.strip(), query.kinds))
+    found, params = entities.mentions_in(conn, query.scope, with_record=True)
+    parts, chosen = [f"{unit} IS NOT NULL"], []
     if query.source != "any":
         parts.append("m.source = ?")
-        params.append(query.source)
-    cond = " AND ".join(parts)
-    joined = ("FROM entity_mentions m JOIN entities e ON e.id = m.entity_id"
-              " JOIN artifacts a ON a.id = m.artifact_id")
+        chosen.append(query.source)
+    if query.kinds:
+        parts.append("m.entity_id IN (SELECT id FROM entities WHERE kind IN"
+                     f" ({','.join('?' * len(query.kinds))}))")
+        chosen.extend(query.kinds)
+    if query.text.strip():
+        parts.append("m.entity_id IN (SELECT value FROM json_each(?))")
+        chosen.append(entities.holding(conn, query.text.strip(), query.kinds))
+    params = [*params, *chosen]
+    joined = f"{found} AND {' AND '.join(parts)}"
+    # Counted once; the page and what is said of all of them are read from that.
+    conn.execute(
+        f"CREATE TEMP TABLE forai_shared AS SELECT m.entity_id AS id, COUNT(DISTINCT {unit}) AS units,"
+        f" COUNT(DISTINCT m.artifact_id) AS records, COUNT(DISTINCT {_FIRST_COPY}) AS different,"
+        f" MIN(m.source) AS first_source, MAX(m.source) AS last_source {joined}"
+        " GROUP BY m.entity_id HAVING units >= ?", [*params, query.min_units])
     order = {"units": "units DESC, records, e.kind, e.value",
              "rarest": "records, units DESC, e.kind, e.value", "value": "e.value, e.kind"}[query.sort]
     rows = conn.execute(
-        f"SELECT e.id, e.kind, e.value, COUNT(DISTINCT {unit}) AS units,"
-        f" COUNT(DISTINCT m.artifact_id) AS records, COUNT(DISTINCT {_FIRST_COPY}) AS different,"
-        " MIN(m.source) AS first_source,"
-        f" MAX(m.source) AS last_source {joined} WHERE {cond} GROUP BY e.id HAVING units >= ?"
-        f" ORDER BY {order} LIMIT ? OFFSET ?",
-        [*params, query.min_units, query.limit + 1, query.offset]).fetchall()
+        "SELECT e.id, e.kind, e.value, s.units AS units, s.records AS records, s.different, s.first_source,"
+        " s.last_source FROM forai_shared s CROSS JOIN entities e ON e.id = s.id"
+        f" ORDER BY {order} LIMIT ? OFFSET ?", [query.limit + 1, query.offset]).fetchall()
     more = len(rows) > query.limit
     rows = rows[:query.limit]
     total, with_copies, only_copies = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(records > different), 0), COALESCE(SUM(different = 1), 0) FROM"
-        f" (SELECT COUNT(DISTINCT m.artifact_id) AS records, COUNT(DISTINCT {_FIRST_COPY}) AS different"
-        f" {joined} WHERE {cond} GROUP BY e.id HAVING COUNT(DISTINCT {unit}) >= ?)",
-        [*params, query.min_units]).fetchone()
+        "SELECT COUNT(*), COALESCE(SUM(records > different), 0), COALESCE(SUM(different = 1), 0)"
+        " FROM forai_shared").fetchone()
 
     units = _units(conn, query.across, query.scope)
+    cond, scoped = where(query.scope)
     where_found: dict[int, list[dict[str, Any]]] = {}
     ids = [row["id"] for row in rows]
     for start in range(0, len(ids), 400):
         part = ids[start:start + 400]
         for row in conn.execute(
                 f"SELECT m.entity_id, {unit} AS unit, COUNT(DISTINCT m.artifact_id) AS records,"
-                f" MIN(a.ts_utc) AS first_utc, MAX(a.ts_utc) AS last_utc {joined} WHERE {cond}"
+                " MIN(a.ts_utc) AS first_utc, MAX(a.ts_utc) AS last_utc FROM entity_mentions m"
+                f" CROSS JOIN artifacts a ON a.id = m.artifact_id WHERE {cond} AND {' AND '.join(parts)}"
                 f" AND m.entity_id IN ({','.join('?' * len(part))}) GROUP BY m.entity_id, {unit}"
-                f" ORDER BY m.entity_id, records DESC, {unit}", [*params, *part]):
+                f" ORDER BY m.entity_id, records DESC, {unit}", [*scoped, *chosen, *part]):
             where_found.setdefault(row["entity_id"], []).append({
                 "id": row["unit"], "name": units.get(row["unit"], {}).get("name", str(row["unit"])),
                 "records": row["records"], "first_utc": row["first_utc"], "last_utc": row["last_utc"]})
@@ -343,7 +355,8 @@ def near_in_time(conn: sqlite3.Connection, query: NearQuery) -> dict[str, Any]:
         ("after 9999-12-31, the latest", datetime.max.replace(tzinfo=UTC) - at < span)) if reached]
     low, high = _shift(format_utc(at), -span), _shift(format_utc(at), span)
     cond, params = where(query.scope, ignore_dates=True)
-    joined = "FROM artifact_timestamps t JOIN artifacts a ON a.id = t.artifact_id"
+    # By time: a distance is a day at most, and holds few of the values of a case.
+    joined = "FROM artifact_timestamps t CROSS JOIN artifacts a ON a.id = t.artifact_id"
     inside = f"{cond} AND t.utc >= ? AND t.utc <= ? AND {unit} IS NOT NULL"
     other = f"{inside} AND {unit} != ?"
     window = [*params, low, high]

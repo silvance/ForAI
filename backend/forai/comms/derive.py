@@ -173,7 +173,10 @@ def run_derivation(ctx: JobContext) -> None:
             while True:
                 ctx.check()
                 rows = conn.execute(
-                    "SELECT id, original_json FROM artifacts WHERE dataset_id = ? AND id > ?"
+                    # With the "+" the records are read on from the last one. Without it
+                    # SQLite takes the index of the dataset, which is in another order, and
+                    # sorts all of the dataset's records for every batch.
+                    "SELECT id, original_json FROM artifacts WHERE +dataset_id = ? AND id > ?"
                     " ORDER BY id LIMIT ?", (dataset_id, last, _BATCH)).fetchall()
                 if not rows:
                     break

@@ -51,6 +51,20 @@ export function useLoad<T>(loader: (() => Promise<T>) | null, deps: unknown[]): 
   return { data, error, loading, reload, setData };
 }
 
+/** Whether `active` has been true for `ms`: then what is awaited is explained, not only shown. */
+export function useWaiting(active: boolean, ms = 1500): boolean {
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(() => setLong(true), ms);
+    return () => {
+      window.clearTimeout(timer);
+      setLong(false);
+    };
+  }, [active, ms]);
+  return active && long;
+}
+
 /** Call `fn` every `ms` while `active` is true. What it asks the server is marked as asked by
  * a timer, so that a page nobody uses does not keep its session in use. */
 export function useInterval(fn: () => void, ms: number, active: boolean): void {

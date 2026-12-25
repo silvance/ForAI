@@ -213,6 +213,31 @@ describe("TriagePage", () => {
     expect(screen.getByText(/Version 2/)).toBeInTheDocument();
   });
 
+  it("says why a long wait is long, and nothing of how many there are until it is known", async () => {
+    install();
+    const answer = globalThis.fetch;
+    const release: Record<string, () => void> = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const held = ["/criteria/query", "/queue"].find((end) => String(input).endsWith(end));
+        if (held) await new Promise<void>((resolve) => (release[held] = resolve));
+        return answer(input, init);
+      }),
+    );
+    show();
+    expect(await screen.findByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText("No triage criterion yet")).toBeNull();
+    expect(screen.queryByTestId("triage-waiting")).toBeNull();
+    expect(await screen.findByTestId("triage-waiting", {}, { timeout: 4000 })).toHaveTextContent("looked at once");
+    release["/criteria/query"]();
+    expect(await screen.findByText(/Queue \(…\)/)).toBeInTheDocument();
+    expect(screen.getByTestId("triage-waiting")).toBeInTheDocument();
+    release["/queue"]();
+    expect(await screen.findByText(/Queue \(5\)/)).toBeInTheDocument();
+    expect(screen.queryByTestId("triage-waiting")).toBeNull();
+  });
+
   it("filters by the model's rating and by the examiner's decision", async () => {
     const calls = install();
     const user = userEvent.setup();

@@ -610,12 +610,13 @@ def test_a_report_repeats_what_verification_did_not_check(env, times: str) -> No
     conn = raw(env, times)
     conn.execute("PRAGMA foreign_keys = OFF")
     for table, fixed in (("datasets", {"name": "'half.csv'", "status": "'interrupted'"}),
-                         ("artifacts", {"dataset_id": "2"})):
+                         ("artifacts", {"dataset_id": "2", "duplicate_of": "1"})):
         columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")
-                   if row[1] not in ("id", "duplicate_of")]
+                   if row[1] != "id"]
         conn.execute(f"INSERT INTO {table} ({','.join(columns)}) SELECT"
                      f" {','.join(fixed.get(name, name) for name in columns)} FROM {table} WHERE id = 1")
-    conn.execute("UPDATE datasets SET record_count = 1, completed_at = NULL WHERE id = 2")
+    conn.execute("UPDATE datasets SET record_count = 1, duplicate_count = 1, completed_at = NULL"
+                 " WHERE id = 2")
     created = json.loads(conn.execute("SELECT payload_json FROM audit_log WHERE action = 'dataset.created'")
                          .fetchone()[0])
     conn.close()

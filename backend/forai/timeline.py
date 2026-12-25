@@ -30,9 +30,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from forai.db import reading
 from forai.errors import Invalid
 from forai.search import service as search
-from forai.search.filters import Scope, where
+from forai.search.filters import Scope, admits_all, where
 from forai.util import format_utc
 
 PlacedStatus = Literal["explicit_offset", "assumed_tz", "unknown_tz"]
@@ -262,14 +263,13 @@ def _span(first: str, last: str, unit: str) -> int:
     return int((b - floor).total_seconds() // seconds) + 1
 
 
-def _histogram(conn: sqlite3.Connection, cond: str, params: list[Any], first: str, last: str,
+def _histogram(conn: sqlite3.Connection, counted: str, params: list[Any], first: str, last: str,
                requested: str) -> dict[str, Any]:
     wanted = _ORDER.index(requested) if requested != "auto" else 0
     unit = next((u for u in _ORDER[wanted:] if _span(first, last, u) <= _MAX_BUCKETS), "year")
     width = _PREFIX[unit]
     counts = {row[0]: row[1] for row in conn.execute(
-        f"SELECT substr(t.utc, 1, {width}) AS bucket, COUNT(*) FROM artifact_timestamps t"
-        f" JOIN artifacts a ON a.id = t.artifact_id WHERE {cond} GROUP BY bucket", params)}
+        f"SELECT substr(t.utc, 1, {width}) AS bucket, COUNT(*) {counted} GROUP BY bucket", params)}
     buckets: list[dict[str, Any]] = []
     sparse = _span(first, last, unit) > _MAX_BUCKETS
     if sparse:
@@ -296,24 +296,47 @@ def _plural(count: int, one: str, many: str) -> str:
 
 def summary(conn: sqlite3.Connection, query: TimelineQuery) -> dict[str, Any]:
     """Counts, range, histogram and the statement of what the timeline does and does not show."""
+    with reading(conn):
+        return _summary(conn, query)
+
+
+def _summary(conn: sqlite3.Connection, query: TimelineQuery) -> dict[str, Any]:
     scope_cond, scope_params = where(query.scope, ignore_dates=True)
     base, base_params = _values_where(query, placed=False)
     cond, params = _events_where(query, possible=False)
     joined = "FROM artifact_timestamps t JOIN artifacts a ON a.id = t.artifact_id"
+    # Values are stored beside those of the same record. To count many, SQLite is told to go
+    # through the records in their order: by itself it takes the values in order of time
+    # and looks up a record somewhere else in the file for each. With a period it goes by
+    # time, which for a short one is the better way. Where the scope leaves out no record,
+    # none is looked up.
+    by_record = "FROM artifacts a CROSS JOIN artifact_timestamps t ON t.artifact_id = a.id"
+    everything = admits_all(conn, query.scope, ignore_dates=True)
+    if everything:
+        values, params = _values(query, "t", placed=True)
+        counted, all_placed, all_params = f"FROM artifact_timestamps t WHERE {values}", (
+            "FROM artifact_timestamps t WHERE t.utc IS NOT NULL"), []
+    else:
+        counted = f"{joined if query.scope.has_date_range else by_record} WHERE {cond}"
+        all_placed, all_params = f"{by_record} WHERE t.utc IS NOT NULL AND {scope_cond}", scope_params
 
     records_in_scope = conn.execute(
         f"SELECT COUNT(*) FROM artifacts a WHERE {scope_cond}", scope_params).fetchone()[0]
-    placed = conn.execute(
-        f"SELECT COUNT(*), COUNT(DISTINCT t.artifact_id), MIN(t.utc), MAX(t.utc) {joined} WHERE {cond}",
-        params).fetchone()
-    by_status = {row[0]: row[1] for row in conn.execute(
-        f"SELECT t.status, COUNT(*) {joined} WHERE {cond} GROUP BY t.status", params)}
-    date_only = conn.execute(
-        f"SELECT COUNT(*) {joined} WHERE {cond} AND t.precision = 'date'", params).fetchone()[0]
+    by_status: dict[str, int] = {}
+    date_only = 0
+    ends: list[str] = []
+    for status, count, dates, first, last in conn.execute(
+            "SELECT t.status, COUNT(*), COALESCE(SUM(t.precision = 'date'), 0), MIN(t.utc), MAX(t.utc)"
+            f" {counted} GROUP BY t.status ORDER BY t.status", params):
+        by_status[status] = count
+        date_only += dates
+        ends += [first, last]
+    placed = (sum(by_status.values()), conn.execute(
+        f"SELECT COUNT(*) FROM (SELECT DISTINCT t.artifact_id {counted})", params).fetchone()[0],
+        min(ends, default=None), max(ends, default=None))
     fields = [{"source_field": row[0], "primary": row[1], "other": row[2]} for row in conn.execute(
-        f"SELECT t.source_field, SUM(t.role = 'primary'), SUM(t.role != 'primary') {joined}"
-        f" WHERE t.utc IS NOT NULL AND {scope_cond} GROUP BY t.source_field"
-        " ORDER BY COUNT(*) DESC, t.source_field LIMIT 200", scope_params)]
+        f"SELECT t.source_field, SUM(t.role = 'primary'), SUM(t.role != 'primary') {all_placed}"
+        " GROUP BY t.source_field ORDER BY COUNT(*) DESC, t.source_field LIMIT 200", all_params)]
     unplaced_values = {row[0]: row[1] for row in conn.execute(
         f"SELECT t.status, COUNT(*) {joined} WHERE {base} GROUP BY t.status",
         base_params)}
@@ -328,7 +351,7 @@ def summary(conn: sqlite3.Connection, query: TimelineQuery) -> dict[str, Any]:
 
     histogram = None
     if placed[0]:
-        histogram = _histogram(conn, cond, params, placed[2], placed[3], query.bucket)
+        histogram = _histogram(conn, counted, params, placed[2], placed[3], query.bucket)
 
     values_total = sum(unplaced_values.values())
     statement = (f"The timeline shows {_plural(placed[0], 'timestamp value', 'timestamp values')} from "

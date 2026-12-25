@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -85,6 +86,17 @@ class Scope(BaseModel):
                     or self.metadata or self.include_withdrawn or self.bookmarked_only)
 
 
+def admits_all(conn: sqlite3.Connection, scope: Scope, *, ignore_dates: bool = False) -> bool:
+    """Whether ``scope`` leaves out no record of the case, so that a count need not look up
+    the record of each thing it counts. True only at the moment it is asked: the caller
+    asks and counts in one read transaction (``db.reading``), or a dataset could be
+    withdrawn in between."""
+    limited = scope.model_copy(update={"include_withdrawn": False, **(
+        {"date_from": None, "date_to": None} if ignore_dates else {})})
+    return limited.is_unrestricted() and (scope.include_withdrawn or conn.execute(
+        "SELECT 1 FROM datasets WHERE withdrawn = 1 LIMIT 1").fetchone() is None)
+
+
 def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False,
           dataset_id: int | None = None,
           copies: Callable[[str], tuple[str, list[Any]]] | None = None) -> tuple[str, list[Any]]:
@@ -140,9 +152,18 @@ def where(scope: Scope, alias: str = "a", *, ignore_dates: bool = False,
         if copies is not None:
             more, more_params = copies("d")
             visible, visible_params = f"{visible} AND {more}", [*visible_params, *more_params]
-        parts.append(f"NOT EXISTS (SELECT 1 FROM artifacts d WHERE d.record_sha256 = {a}.record_sha256"
-                     f" AND d.id < {a}.id AND {visible})")
-        params.extend(visible_params)
+        # A record that is no copy of an earlier one (``duplicate_of``, which the import sets
+        # to the first equal record of the case and verification recomputes) is kept without
+        # looking further. A copy goes when the first one is visible, which is one look; only
+        # when that one is not is the list made of the earliest visible record of every set,
+        # once for the whole statement. Asking each copy for its earlier ones took the square
+        # of their number where none of those was visible.
+        parts.append(
+            f"({a}.duplicate_of IS NULL OR (NOT EXISTS (SELECT 1 FROM artifacts d WHERE"
+            f" d.id = {a}.duplicate_of AND {visible}) AND {a}.id IN (SELECT MIN(d.id) FROM artifacts d"
+            " WHERE d.record_sha256 IN (SELECT q.record_sha256 FROM artifacts q"
+            f" WHERE q.duplicate_of IS NOT NULL) AND {visible} GROUP BY d.record_sha256)))")
+        params.extend([*visible_params, *visible_params])
     for cond in scope.metadata:
         if cond.field in _COLUMNS:
             expr = f"{a}.{cond.field}"

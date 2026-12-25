@@ -407,7 +407,7 @@ def test_white_space_that_is_white_space_to_sqlite_makes_no_difference() -> None
     conn.execute("PRAGMA writable_schema = ON")
     conn.execute("UPDATE sqlite_master SET sql = replace(sql, 'INTEGER NOT NULL',"
                  " 'INTEGER \t\n\f\r  NOT NULL')")
-    assert schema_fingerprint(conn) == reference_fingerprint("case", 10)
+    assert schema_fingerprint(conn) == reference_fingerprint("case", 11)
     conn.close()
 
 

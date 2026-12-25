@@ -14,6 +14,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from array import array
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -22,7 +23,7 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from forai import __version__, audit
+from forai import __version__, audit, kept
 from forai.audit import Actor
 from forai.cases import CaseRef, CaseStore
 from forai.db import tx
@@ -178,6 +179,47 @@ def with_header_flags(conn: sqlite3.Connection) -> None:
         return found
 
     conn.create_function("forai_header_flagged", 6, flagged, deterministic=True)
+
+
+# How a time is usually written, with every digit as "0": SQLite recognises these itself and
+# gives them as one, so that a million records come down to a few different headers without
+# each being handed to Python. Anything else is taken as it stands.
+_NORMALISED = ("0000-00-00T00:00:00.000000Z",)
+_AS_WRITTEN = ("0000-00-00 00:00:00", "0000-00-00T00:00:00Z", *_NORMALISED, "0000-00-00T00:00:00",
+               "0000-00-00", "0000000000", "0000000000000")
+
+
+def _in_shape(column: str, shapes: tuple[str, ...]) -> str:
+    cases = " ".join(f"WHEN {column} GLOB '{shape.replace('0', '[0-9]')}' THEN '{shape}'"
+                     for shape in shapes)
+    return f"CASE {cases} ELSE {column} END"
+
+
+def flagged_headers(conn: sqlite3.Connection) -> array[int]:
+    """The numbers of the records, in order, whose header line holds instruction-like text:
+    what ``HEADER_FLAGGED`` says of each, found once for the case and kept
+    (``forai.kept``). It rests on the record, the name of its dataset and the number of its
+    evidence item. The caller holds a read transaction (``db.reading``)."""
+    def read(after: int, upto: int) -> array[int]:
+        whose = {row[0]: (row[1], row[2]) for row in conn.execute(
+            "SELECT ds.id, ds.name, he.evidence_number FROM datasets ds LEFT JOIN evidence_items he"
+            " ON he.id = ds.evidence_item_id")}
+        held = {row["dataset_id"] for row in conn.execute(
+            "SELECT DISTINCT dataset_id, artifact_type, ts_status,"
+            f" {_in_shape('ts_utc', _NORMALISED)} AS ts_utc,"
+            f" {_in_shape('ts_original', _AS_WRITTEN)} AS ts_original"
+            " FROM artifacts WHERE id > ? AND id <= ?", (after, upto))
+            if header_flags(row, *whose[row["dataset_id"]])}
+        if not held:
+            return array("q")
+        with_header_flags(conn)
+        return array("q", (row[0] for row in conn.execute(
+            "SELECT a.id FROM artifacts a JOIN datasets ds ON ds.id = a.dataset_id"
+            " WHERE a.id > ? AND a.id <= ?"
+            f" AND a.dataset_id IN ({','.join('?' * len(held))}) AND {HEADER_FLAGGED} ORDER BY a.id",
+            (after, upto, *sorted(held)))))
+
+    return kept.over_records(conn, "flagged headers", read, lambda one, more: one + more)
 
 
 record_header = _header

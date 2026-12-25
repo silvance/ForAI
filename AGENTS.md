@@ -106,7 +106,10 @@ backend/forai/
                             docx_paragraphs (+ _ooxml.py: the archive), pdf_pages (+ _pdf_child.py:
                             the parser, run as a separate process), image_files (+ _image.py:
                             the picture formats, read block by block and never decoded)
-  search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store
+  search/                   scope filters, FTS/keyword/regex/semantic/hybrid, vector store,
+                            the counts behind the filters (facets.py)
+  kept.py                   answers over all records of a case, kept between requests: per case,
+                            under what they rest on, read in the same read transaction, bounded
   inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
   rag/                      prompt templates, injection guard, citation validation, run records;
                             structured.py + tasks.py: model tasks with a fixed reply structure
@@ -117,7 +120,8 @@ frontend/src/               React UI (pages/, components/, api/, lib/, state/)
 frontend/e2e/               browser tests (Playwright); server.py starts the real server for them
 samples/synthetic/          generator + generated fictional data
 scripts/                    launch, offline bundle, smoke test, toy-model builder, demo,
-                            import measurement
+                            measurement of an import (measure_import.py) and of nearly
+                            every request at the size of a case (measure_case.py)
 .github/                    the checks as they run on Windows and Linux on every push; the
                             Windows install check (not part of the offline bundle)
 docs/                       design and user documentation
@@ -211,7 +215,19 @@ runtime lock, or if a non-loopback URL appears in the backend source.
 * A list that is of one dataset gives it to `filters.where(scope, dataset_id=...)`, and a
   list whose dates are not the records' own gives them as `copies`: "exclude duplicates"
   keeps the earliest copy that *every* condition of the scope admits, and a condition
-  added behind it hides records altogether.
+  added behind it hides records altogether. The filter exists once, in `filters.where`, and
+  rests on `artifacts.duplicate_of` (the first equal record of the *case*), which
+  `integrity.wrong_copies` recomputes; `tests/test_at_case_size.py` compares every reader
+  of a scope with a plain reading in Python - a new reader gets its line there.
+* What is kept between requests goes through `forai/kept.py` and nothing else: under
+  everything it rests on, read in the read transaction (`db.reading`) of the request that
+  uses it, so that nobody has to remember to clear it. The same transaction holds
+  `filters.admits_all` and the count that leaves the records out because of it.
+* Measure with `scripts/measure_case.py` before and after a change to a query that a page
+  asks, at two sizes. A faster query gives the same rows in the same order. SQLite keeps
+  no statistics here (`ANALYZE` would add a table that the fingerprint refuses), so where
+  it picks an order that looks a record up for every value, the query says the order
+  (`CROSS JOIN`, `+column`) and a comment says why.
 * A model's rating only orders a list. No query may leave a record out because of a
   rating or because it has none; "not assessed" is never shown or counted as a rating;
   records with instruction-like text are listed first whatever a model said

@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from forai.db import reading
 from forai.errors import NotFound
 from forai.rag import service as rag
 from forai.search.filters import Scope, where
@@ -29,13 +33,15 @@ _MAX_ID = 2 ** 62
 # Whether what a model is given of a record holds instruction-like text: the flags of the
 # import (of its searchable text), its header line, and - for a record that has a rating -
 # what the run found that the rating is from (it looks again, with today's patterns).
-_FLAGGED = (f"(a.injection_flags IS NOT NULL OR {rag.HEADER_FLAGGED} OR (ta.id IS NOT NULL AND EXISTS"
-            " (SELECT 1 FROM ai_runs fr WHERE fr.id = ta.ai_run_id AND json_valid(fr.retrieval_json)"
-            "  AND COALESCE(json_array_length(fr.retrieval_json, '$.flagged'), 0) > 0)))")
+_RUN_FLAGGED = ("(ta.id IS NOT NULL AND EXISTS (SELECT 1 FROM ai_runs fr WHERE fr.id = ta.ai_run_id"
+                " AND json_valid(fr.retrieval_json)"
+                " AND COALESCE(json_array_length(fr.retrieval_json, '$.flagged'), 0) > 0))")
+_FLAGGED = f"(a.injection_flags IS NOT NULL OR {rag.HEADER_FLAGGED} OR {_RUN_FLAGGED})"
 # Position in the queue. Instruction-like text first; then the model's priorities with
 # "not assessed" above "low": no rating is not a low rating.
-_RANK = (f"CASE WHEN {_FLAGGED} THEN 0 WHEN ta.priority = 'high' THEN 1"
-         " WHEN ta.priority = 'medium' THEN 2 WHEN ta.priority IS NULL THEN 3 ELSE 4 END")
+_RANK = ("CASE WHEN m.flagged THEN 0 WHEN m.priority = 'high' THEN 1 WHEN m.priority = 'medium' THEN 2"
+         " WHEN m.priority = 'not_assessed' THEN 3 ELSE 4 END")
+_NOT_ASSESSED = 3
 _JOINS = (" JOIN datasets ds ON ds.id = a.dataset_id"
           " LEFT JOIN triage_assessments ta ON ta.artifact_id = a.id AND ta.criteria_uuid = :uuid"
           " AND ta.wording_sha256 = :wording"
@@ -62,24 +68,68 @@ def _named(cond: str, params: list[Any]) -> tuple[str, dict[str, Any]]:
     return text, named
 
 
-def _counts(conn: sqlite3.Connection, criterion: dict[str, Any], scope: Scope) -> dict[str, Any]:
-    rag.with_header_flags(conn)
+@dataclass
+class _View:
+    """A scope under one criterion. What there is to say of a record one by one - a rating,
+    a decision, instruction-like text - is in the temporary table ``forai_marked``, which
+    holds the few records in scope that have any of it. All others in scope are alike: not
+    assessed, undecided, not flagged. They are only counted, and read in the order of their
+    numbers as far as a page needs them, so the queue never sorts the whole case."""
+
+    cond: str
+    params: dict[str, Any]
+    counts: dict[str, int]
+
+
+@contextmanager
+def _viewed(conn: sqlite3.Connection, criterion: dict[str, Any], scope: Scope,
+            in_scope: int | None = None) -> Iterator[_View]:
+    """The caller holds a read transaction."""
     cond, params = _named(*where(scope))
+    if in_scope is None:
+        in_scope = _in_scope(conn, scope)
     params.update(uuid=criterion["item_uuid"], wording=criterion["wording_sha256"])
-    row = conn.execute(
-        "SELECT COUNT(*) AS in_scope,"
-        " SUM(ta.priority = 'high') AS high, SUM(ta.priority = 'medium') AS medium,"
-        " SUM(ta.priority = 'low') AS low, SUM(ta.id IS NULL) AS not_assessed,"
-        " SUM(ta.id IS NOT NULL AND ta.chars_given < ta.chars_total) AS in_part,"
-        " SUM(ta.quote_status = 'not_found') AS quote_not_found,"
-        f" SUM({_FLAGGED}) AS flagged,"
-        " SUM(COALESCE(td.decision, 'undecided') = 'undecided') AS undecided,"
-        " SUM(td.decision = 'relevant') AS relevant, SUM(td.decision = 'not_relevant') AS not_relevant,"
-        " SUM(td.decision = 'follow_up') AS follow_up,"
-        " SUM(ta.id IS NULL AND EXISTS (SELECT 1 FROM triage_assessments e WHERE e.artifact_id = a.id"
-        "     AND e.criteria_uuid = :uuid)) AS earlier_wording"
-        f" FROM artifacts a{_JOINS} WHERE {cond}", params).fetchone()
-    return {key: int(row[key] or 0) for key in row.keys()}
+    try:
+        conn.execute("CREATE TEMP TABLE forai_flagged (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO forai_flagged SELECT id FROM artifacts WHERE injection_flags IS NOT NULL")
+        conn.executemany("INSERT OR IGNORE INTO forai_flagged VALUES (?)",
+                         ((number,) for number in rag.flagged_headers(conn)))
+        conn.execute("CREATE TEMP TABLE forai_marked (id INTEGER PRIMARY KEY, flagged INTEGER, priority TEXT,"
+                     " decision TEXT, in_part INTEGER, quote_not_found INTEGER, earlier_wording INTEGER)")
+        conn.execute(
+            "INSERT INTO forai_marked"
+            f" SELECT a.id, (f.id IS NOT NULL OR {_RUN_FLAGGED}), COALESCE(ta.priority, 'not_assessed'),"
+            " COALESCE(td.decision, 'undecided'), ta.id IS NOT NULL AND ta.chars_given < ta.chars_total,"
+            " COALESCE(ta.quote_status = 'not_found', 0), ta.id IS NULL AND EXISTS (SELECT 1 FROM"
+            "  triage_assessments e WHERE e.artifact_id = a.id AND e.criteria_uuid = :uuid)"
+            " FROM (SELECT id FROM forai_flagged"
+            "  UNION SELECT artifact_id FROM triage_assessments WHERE criteria_uuid = :uuid"
+            "  UNION SELECT artifact_id FROM triage_decisions WHERE criteria_uuid = :uuid) i"
+            f" CROSS JOIN artifacts a ON a.id = i.id LEFT JOIN forai_flagged f ON f.id = a.id{_JOINS}"
+            f" WHERE {cond}", params)
+        row = conn.execute(
+            "SELECT SUM(priority = 'high') AS high, SUM(priority = 'medium') AS medium,"
+            " SUM(priority = 'low') AS low, SUM(priority != 'not_assessed') AS rated,"
+            " SUM(in_part) AS in_part, SUM(quote_not_found) AS quote_not_found, SUM(flagged) AS flagged,"
+            " SUM(decision != 'undecided') AS decided, SUM(decision = 'relevant') AS relevant,"
+            " SUM(decision = 'not_relevant') AS not_relevant, SUM(decision = 'follow_up') AS follow_up,"
+            " SUM(earlier_wording) AS earlier_wording FROM forai_marked").fetchone()
+        found = {key: int(row[key] or 0) for key in row.keys()}
+        yield _View(cond, params, {
+            "in_scope": in_scope, "high": found["high"], "medium": found["medium"], "low": found["low"],
+            "not_assessed": in_scope - found["rated"], "in_part": found["in_part"],
+            "quote_not_found": found["quote_not_found"], "flagged": found["flagged"],
+            "undecided": in_scope - found["decided"], "relevant": found["relevant"],
+            "not_relevant": found["not_relevant"], "follow_up": found["follow_up"],
+            "earlier_wording": found["earlier_wording"]})
+    finally:
+        conn.execute("DROP TABLE IF EXISTS temp.forai_marked")
+        conn.execute("DROP TABLE IF EXISTS temp.forai_flagged")
+
+
+def _in_scope(conn: sqlite3.Connection, scope: Scope) -> int:
+    cond, params = where(scope)
+    return int(conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond}", params).fetchone()[0])
 
 
 def coverage(counts: dict[str, Any]) -> str:
@@ -100,21 +150,24 @@ def coverage(counts: dict[str, Any]) -> str:
 
 
 def list_criteria(conn: sqlite3.Connection, scope: Scope, include_removed: bool) -> dict[str, Any]:
-    items = []
-    for row in conn.execute("SELECT * FROM triage_criteria_current ORDER BY status, name, item_uuid"):
-        if row["status"] == "removed" and not include_removed:
-            continue
-        item = dict(row)
-        item["counts"] = _counts(conn, item, scope)
-        items.append(item)
+    with reading(conn):
+        items = [dict(row) for row in conn.execute(
+            "SELECT * FROM triage_criteria_current ORDER BY status, name, item_uuid")
+            if row["status"] != "removed" or include_removed]
+        in_scope = _in_scope(conn, scope) if items else 0
+        for item in items:
+            with _viewed(conn, item, scope, in_scope) as view:
+                item["counts"] = view.counts
     return {"items": items}
 
 
 def get_criterion(conn: sqlite3.Connection, item_uuid: str, scope: Scope) -> dict[str, Any]:
-    item = criteria.current(conn, item_uuid)
-    counts = _counts(conn, item, scope)
-    return {"item": {**item, "counts": counts}, "history": criteria.history(conn, item_uuid),
-            "coverage_statement": coverage(counts)}
+    with reading(conn):
+        item = criteria.current(conn, item_uuid)
+        with _viewed(conn, item, scope) as view:
+            counts = view.counts
+        return {"item": {**item, "counts": counts}, "history": criteria.history(conn, item_uuid),
+                "coverage_statement": coverage(counts)}
 
 
 def _item(row: sqlite3.Row) -> dict[str, Any]:
@@ -142,7 +195,7 @@ def _item(row: sqlite3.Row) -> dict[str, Any]:
 
 
 _COLUMNS = ("a.id, a.artifact_type, a.title, a.ts_utc, a.ts_status, a.ts_original, a.duplicate_of,"
-            f" a.search_text, {_FLAGGED} AS flagged, (SELECT he.evidence_number FROM evidence_items he"
+            " a.search_text, {flagged} AS flagged, (SELECT he.evidence_number FROM evidence_items he"
             " WHERE he.id = ds.evidence_item_id) AS evidence_number,"
             " a.injection_flags, ds.name AS dataset, ds.withdrawn, ta.priority, ta.reason, ta.quote,"
             " ta.quote_status, ta.ai_run_id, ta.chars_given, ta.chars_total, td.decision, td.note,"
@@ -150,36 +203,56 @@ _COLUMNS = ("a.id, a.artifact_type, a.title, a.ts_utc, a.ts_status, a.ts_origina
             " td.created_at AS decided_at, td.criteria_version")
 
 
+def _page(conn: sqlite3.Connection, view: _View, query: QueueQuery) -> tuple[list[int], int]:
+    """The numbers of the records on one page, in order, and how many there are in all: the
+    groups of ``_RANK`` one after another, each in the order of the record numbers."""
+    parts = []
+    for column, chosen in (("priority", query.priorities), ("decision", query.decisions)):
+        if chosen:
+            # Values of a fixed list (Priority, Decision), checked with the request.
+            parts.append(f"m.{column} IN ({', '.join(repr(str(v)) for v in sorted(set(chosen)))})")
+    asked = " AND ".join(parts) or "1"
+    marked, groups = 0, dict.fromkeys(range(5), 0)
+    for rank, fits, count in conn.execute(
+            f"SELECT {_RANK}, {asked}, COUNT(*) FROM forai_marked m GROUP BY 1, 2"):
+        marked += count
+        groups[rank] += count if fits else 0
+    # The records there is nothing to say of: all in scope but the marked ones.
+    plain = ((not query.priorities or "not_assessed" in query.priorities)
+             and (not query.decisions or "undecided" in query.decisions))
+    if plain:
+        groups[_NOT_ASSESSED] += view.counts["in_scope"] - marked
+    page: list[int] = []
+    skip = query.offset
+    for rank, count in groups.items():
+        room = query.limit - len(page)
+        if skip >= count or not room:
+            skip = max(0, skip - count)
+            continue
+        here = f"({asked}) AND {_RANK} = {rank}"
+        sql = (f"SELECT a.id FROM artifacts a WHERE {view.cond} AND NOT EXISTS (SELECT 1 FROM forai_marked m"
+               f" WHERE m.id = a.id AND NOT ({here})) ORDER BY a.id" if plain and rank == _NOT_ASSESSED else
+               f"SELECT m.id FROM forai_marked m WHERE {here} ORDER BY m.id")
+        page += [row[0] for row in conn.execute(f"{sql} LIMIT :limit OFFSET :offset",
+                                                {**view.params, "limit": room, "offset": skip})]
+        skip = 0
+    return page, sum(groups.values())
+
+
 def queue(conn: sqlite3.Connection, item_uuid: str, query: QueueQuery) -> dict[str, Any]:
-    criterion = criteria.current(conn, item_uuid)
-    rag.with_header_flags(conn)
-    cond, params = _named(*where(query.scope))
-    params.update(uuid=item_uuid, wording=criterion["wording_sha256"])
-    extra = ""
-    if query.priorities:
-        parts = []
-        for index, priority in enumerate(sorted(set(query.priorities))):
-            if priority == "not_assessed":
-                parts.append("ta.id IS NULL")
-            else:
-                params[f"p{index}"] = priority
-                parts.append(f"ta.priority = :p{index}")
-        extra += f" AND ({' OR '.join(parts)})"
-    if query.decisions:
-        names = sorted(set(query.decisions))
-        for index, decision in enumerate(names):
-            params[f"d{index}"] = decision
-        marks = ", ".join(f":d{index}" for index in range(len(names)))
-        extra += f" AND COALESCE(td.decision, 'undecided') IN ({marks})"
-    total = conn.execute(f"SELECT COUNT(*) FROM artifacts a{_JOINS} WHERE {cond}{extra}",
-                         params).fetchone()[0]
-    rows = conn.execute(
-        f"SELECT {_COLUMNS} FROM artifacts a{_JOINS}"
-        f" WHERE {cond}{extra} ORDER BY {_RANK}, a.id LIMIT :limit OFFSET :offset",
-        {**params, "limit": query.limit, "offset": query.offset}).fetchall()
-    counts = _counts(conn, criterion, query.scope)
-    shown = query.offset + len(rows)
-    return {"criterion": criterion, "items": [_item(row) for row in rows], "total": total,
+    with reading(conn):
+        criterion = criteria.current(conn, item_uuid)
+        with _viewed(conn, criterion, query.scope) as view:
+            page, total = _page(conn, view, query)
+            columns = _COLUMNS.format(flagged="COALESCE((SELECT m.flagged FROM forai_marked m"
+                                              " WHERE m.id = a.id), 0)")
+            found = {row["id"]: _item(row) for row in conn.execute(
+                f"SELECT {columns} FROM artifacts a{_JOINS}"
+                " WHERE a.id IN (SELECT value FROM json_each(:page))",
+                {**view.params, "page": json.dumps(page)})}
+            counts = view.counts
+    shown = query.offset + len(page)
+    return {"criterion": criterion, "items": [found[number] for number in page], "total": total,
             "next_offset": shown if shown < total else None, "counts": counts,
             "coverage_statement": coverage(counts),
             "order": "Records with instruction-like text (in their text or in their header line) first, "
@@ -193,7 +266,7 @@ def record(conn: sqlite3.Connection, item_uuid: str, artifact_id: int) -> dict[s
     criterion = criteria.current(conn, item_uuid)
     rag.with_header_flags(conn)
     row = conn.execute(
-        f"SELECT {_COLUMNS} FROM artifacts a{_JOINS} WHERE a.id = :id",
+        f"SELECT {_COLUMNS.format(flagged=_FLAGGED)} FROM artifacts a{_JOINS} WHERE a.id = :id",
         {"uuid": item_uuid, "wording": criterion["wording_sha256"], "id": artifact_id}).fetchone()
     if row is None:
         raise NotFound("no such record in this case")

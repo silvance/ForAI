@@ -10,6 +10,66 @@ versioning once a first release is tagged.
 
 Plan and order of work: `docs/PHASE4_PLAN.md`.
 
+#### Performance at the size of a case (package 2)
+
+`scripts/measure_case.py` makes a case of a chosen size from generated, fictional records and
+times nearly every request the pages send, the jobs, verification, report, export, import and
+the first requests after a restart, with the memory and disk space used. It was run at
+100,000, 400,000 and 1,000,000 records on one Linux machine; the figures are in
+`docs/KNOWN_LIMITATIONS.md` ("At the size of a case"). It runs on Windows and Linux with
+50,000 records on every push; no time fails that step.
+
+Changed because of it. Seconds at 1,000,000 records, the code before and after asked in
+turn on the same case; every answer compared was equal, with one exception, where
+the old code ran out of its eight seconds and stopped part-way:
+
+| | before | after |
+|---|---|---|
+| triage queue (first after a start: 14.4 to 1.3) | 14.5 | 0.09 |
+| list of triage criteria | 8.6 | 0.09 |
+| a page far in, sorted by time | 0.84 | 0.01 |
+| timeline summary | 11.3 | 2.7 |
+| identifiers | 6.5 | 1.9 |
+| conversations / participants | 2.6 / 3.7 | 1.5 / 0.2 |
+| comparison across evidence / near in time | 6.0 / 0.59 | 2.4 / 0.02 |
+| "exclude duplicates": list with count | 5.5 | 0.46 |
+| ... timeline summary | 52.8 | 6.8 |
+| ... identifiers | 35.0 | 2.2 |
+| ... comparison across evidence, one evidence item | 70.2 | 3.5 |
+
+* **"Exclude duplicates" took the square of the number of equal records** where the first
+  of them was not in scope: each copy was compared with all before it. It is now one look
+  at the first copy and otherwise one list per request. It rests on what the import wrote
+  about copies, so verification now recomputes that, and an archive in which it differs
+  from the records' hashes is refused (`archive_copies_differ`; under a second for a
+  million records). The hashes in turn are compared with the records: verification works
+  out the hash of every stored original again and reports a record that carries another,
+  so that an archive made elsewhere cannot have two different records taken for copies
+  without the case saying so. Such an archive is imported and fails verification; it is
+  not refused.
+* **Building conversations took the square of the number of messages**: every batch of 500
+  sorted the whole dataset (chat of 420,000 messages: 77 to 56 s in two runs of the script).
+  It is still slower per message in a large case than in a small one.
+* **The triage queue sorted the whole case for every page** and looked at every header line
+  up to three times. It is made in parts now, with the same records in the same order. The
+  page says why it waits when it does, and no longer says "No triage criterion yet" or
+  "Queue (0)" before the server has answered.
+* **A page far in sorted by time** was found by reading up to it.
+* Timeline summary, identifiers, conversations, participants and the comparison across
+  evidence read the records in their order and count once.
+* What the filters offer (asked by most pages; 1.8 s at a million records) and which header
+  lines read like an instruction are kept between requests (`forai/kept.py`), under
+  everything they rest on, so that a rename, a withdrawal or an import shows at the next
+  request.
+* Migration `0011_duplicates_and_flagged.sql`: two partial indexes. An older case gets them
+  when it is first opened, which is at the start of the workbench: for a case of 1,000,000
+  records the start then took 0.8 to 0.9 s once, and about 4 s when the file had to come
+  from the disk.
+* Decided against, with the figures in `docs/DECISIONS.md`: a trigram index (D-35), an
+  approximate vector index (D-36), a covering index for counts (D-37).
+* **Not measured**: Windows beyond what the checks print, a real model, records of
+  realistic length, a case larger than the machine's memory, several examiners at once.
+
 #### Added: the application used in a real browser by the checks (package 3b)
 
 * Browser tests (`frontend/e2e`, Playwright 1.63.0, a development tool only: nothing of

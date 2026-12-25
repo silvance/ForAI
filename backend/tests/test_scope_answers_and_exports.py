@@ -125,9 +125,11 @@ def test_the_condition_is_asked_whole_of_the_other_copy() -> None:
                   metadata=[{"field": "original.x", "op": "exists"}, {"field": "actor", "value": "v"}])
     own, params = where(scope)
     both, both_params = where(scope.model_copy(update={"exclude_duplicates": True}))
-    assert ("NOT EXISTS (SELECT 1 FROM artifacts d WHERE d.record_sha256 = a.record_sha256 AND d.id < a.id"
-            f" AND {where(scope, 'd')[0]})") in both and own.split(" AND ")[0] in both
-    assert len(both_params) == 2 * len(params) and both.count("?") == len(both_params)
+    # Of the first copy, and of every copy the earliest is chosen from.
+    of_another = where(scope, "d")[0]
+    assert f"NOT EXISTS (SELECT 1 FROM artifacts d WHERE d.id = a.duplicate_of AND {of_another})" in both
+    assert f"AND {of_another} GROUP BY d.record_sha256)" in both and own.split(" AND ")[0] in both
+    assert len(both_params) == 3 * len(params) and both.count("?") == len(both_params)
 
 
 # --- an answer and the rest of the server ---------------------------------------------------------

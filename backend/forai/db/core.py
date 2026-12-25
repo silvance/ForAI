@@ -92,6 +92,21 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         conn.execute("COMMIT")
 
 
+@contextmanager
+def reading(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Several statements that see one state of the database. Nothing is kept of what they
+    write (a temporary table of the connection goes with it). Inside a transaction that
+    is open already it is that one."""
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    finally:
+        conn.execute("ROLLBACK")
+
+
 def _migrations(kind: str) -> list[tuple[int, str, str]]:
     package = resources.files("forai.db.migrations") / kind
     found: list[tuple[int, str, str]] = []

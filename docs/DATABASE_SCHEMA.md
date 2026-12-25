@@ -13,7 +13,7 @@ migration files are never edited; changes are new files.
 | Database | Migrations | Current version |
 |----------|------------|-----------------|
 | registry | `0001_initial.sql` | 1 |
-| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups), `0007_communications.sql` (conversation profiles and the conversations built from them), `0008_triage.sql` (criteria, ratings, decisions), `0009_translation.sql` (translations; letters counted by writing system), `0010_reports.sql` (stored reports) | 10 |
+| case | `0001_initial.sql`, `0002_derived_rows_append_only.sql` (append-only triggers on `artifact_timestamps` and `chunks`), `0003_vector_truncations.sql` (which embedded passages were shortened), `0004_annotations.sql` (bookmarks, notes and findings), `0005_index_shortening_tracked.sql` (whether an index knows which of its passages were shortened), `0006_entities.sql` (identifiers found in records, names suggested by a model, identity groups), `0007_communications.sql` (conversation profiles and the conversations built from them), `0008_triage.sql` (criteria, ratings, decisions), `0009_translation.sql` (translations; letters counted by writing system), `0010_reports.sql` (stored reports), `0011_duplicates_and_flagged.sql` (two partial indexes on `artifacts`) | 11 |
 
 The registry is migrated at start-up. A case database is checked every time it is opened:
 an older one is migrated forward before use (also when it arrives in an imported archive),
@@ -141,6 +141,12 @@ the time the report itself names.
 
 Schema 10 (migration `0010_reports.sql`) added `reports`. The files of a report are not
 in the database: they are written from `content_json` on request.
+
+Schema 11 (migration `0011_duplicates_and_flagged.sql`) added two partial indexes on
+`artifacts`, each of the few records it is about: `idx_artifacts_duplicates` (the hashes of
+records that are copies of an earlier one, for "exclude duplicates") and
+`idx_artifacts_flagged` (records with `injection_flags`, for the triage queue and the
+filter). No column and no value changed.
 
 ### `annotations`
 

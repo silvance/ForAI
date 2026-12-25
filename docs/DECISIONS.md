@@ -399,6 +399,63 @@ time, as long as what each does is documented.
   second server process, per-case permissions, single sign-on, password recovery by
   mail (an administrator sets a new password).
 
+### D-35 No trigram index for exact text
+Exact text and regular expressions are found by reading the text of every record in scope.
+An index of three-letter pieces (the `trigram` tokenizer of FTS5) would find exact text
+without that. It was tried on a copy of a generated case of 1,000,000 records with 195
+million characters of text (Linux, 4 cores; 2026-12) and is **not built**:
+
+* **Cost.** 564 MiB in a database of 1,550 MiB (+36 %), 76 s to build for an existing case,
+  and about 4.5 s more for every 100,000 records imported, roughly 15 % of an import. A
+  variant without positions took 168 MiB and 32 s; its searches were not measured.
+* **Gain.** Text that is in no record was known to be absent in under a millisecond, where
+  reading through takes about two seconds. That is within the eight seconds one request
+  may take, so the examiner gets a complete answer today.
+* **What it would not answer.** Regular expressions; terms of one or two characters, which
+  are common in Chinese; and anything where the index folds letter case differently from
+  Python's `casefold`, by which the search is defined. For those the text would still
+  have to be read, or the coverage statement ("every artifact in scope was scanned") would
+  no longer be true.
+
+*When to look again:* when real cases hold several times this text, so that one request no
+longer reaches the end (exact text is read at about 100 million characters a second here,
+a regular expression at about half that).
+
+### D-36 Vector search stays exact at a million passages
+D-03 left open at what size exact search stops being usable. Measured with
+`FlatVectorStore` alone, 768 numbers to a vector, 800 best rows (Linux, 4 cores, 15 GB of
+memory; 2026-12):
+
+| Vectors | File in memory | Half of the rows chosen by a filter | File not in memory |
+|---------|----------------|-------------------------------------|--------------------|
+| 100,000 | 23 ms | 87 ms | 0.4 s |
+| 500,000 | 113 ms | 478 ms | 2.0 s |
+| 1,000,000 | 221 ms (404 ms on one thread) | 861 ms | 4.0 s |
+| 2,000,000 | 520 ms | 2.1 s | 6.4 s |
+
+An approximate index is therefore **not built**: it would add a dependency or a file format
+and give up results that are the same every time, for less than a second.
+
+*The practical limit is memory, not time.* A million passages of 768 numbers are 2.9 GB,
+and the search is as fast as the table says only while the system can hold that file in
+memory beside the model. *When to look again:* several million passages, or a machine on
+which the file and the model do not fit together.
+
+### D-37 Two partial indexes, and no covering index for counts
+Migration 0011 adds an index of the records that are copies of an earlier one and one of
+the records with instruction-like text. Both hold a few records only: together 1 MiB and
+under a second for a case of 1,000,000 records.
+
+A covering index `(dataset_id, ts_status, artifact_type, evidence_item_id, ts_utc)` made
+counts by period or status two to four times faster (a year: 463 to 165 ms). It was to go
+in only if an import of 1,000,000 records became at most 5 % slower. Four imports, without
+and with it in turn, took 393 and 335 s without and 378 and 412 s with it: 8.6 % more on
+average, with more difference between two equal runs than between the two kinds, so a cost
+under 5 % was **not shown**. It also made the database 5 % larger. It is **not built**; the
+counts it was for are under a second without it, and those every page asks are kept
+between requests (`forai/kept.py`). *When to look again:* with a machine quiet enough to
+tell, or when counts over a period are what examiners wait for.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

@@ -346,6 +346,16 @@ statement and at least one stored record (D-14). The search scope has a `bookmar
 filter; nothing else in retrieval depends on annotations, and no annotation text is ever
 sent to a model.
 
+**"Exclude duplicates"** is one condition (`search/filters.py::where`) for every reader. A
+record with no `duplicate_of` is the first of its set and is kept. A copy is left out when
+the first of its set is admitted by all other conditions, which is one look; if it is not,
+the copy is kept exactly if it is the earliest admitted one, from a list made once per
+statement with the partial index `idx_artifacts_duplicates`. This rests on `duplicate_of`
+being what the import wrote: the first record *of the case* with the same
+`record_sha256`. Verification recomputes that and the import of an archive refuses a case
+where it differs (`integrity.wrong_copies`). Verification also works out the hash of every
+stored original again and reports a record that carries another one.
+
 ### 3.9 Timeline
 
 `forai/timeline.py` reads; it stores nothing. An event is one row of
@@ -363,7 +373,11 @@ later, and a bare date lies somewhere in its 24 hours. `summary` counts the even
 outside a period that could lie inside it for those reasons, and `events` returns them on
 request, each marked `in_period: false`. The histogram unit is the finest of hour, day,
 month, year that needs at most 400 bars for the span; beyond that only non-empty years
-are returned. The coverage statement is composed on the server from the same counts.
+are returned. The coverage statement is composed on the server from the same counts, all
+read in one read transaction. The counts go through the records in their order and find
+the values of each beside one another; where the scope leaves out no record at all
+(`filters.admits_all`, asked in the same transaction) no record is looked up. Identifiers,
+conversations, participants and the comparison across evidence are counted the same way.
 
 ### 3.10 Entities
 
@@ -491,6 +505,13 @@ attack on triage is a record that asks to be rated low), then high, medium, not 
 low, each by id. Not assessed ranks above low so that an unread, unrated record is never
 behind one a model looked at and found nothing in. Every response carries counts and a
 coverage statement.
+
+The page is built in parts and the case is never sorted as a whole. What there is to say
+of a record one by one (a rating, a decision, instruction-like text in the record, in its
+header line or found by its run) is read into a temporary table of the request; all other
+records in scope are alike and are only counted, and read in the order of their numbers
+as far as the page needs. Everything of one answer is read in one read transaction. Which
+header lines hold instruction-like text is found once and kept (§3.19).
 
 ### 3.13 Translation
 
@@ -723,6 +744,20 @@ The examination views use three resizable panes: filters and navigation, records
 analysis, and the source record with its metadata. Tables are virtualised and paginated
 by key, so they stay responsive on large cases.
 
+### 3.19 Results kept between requests
+
+`forai/kept.py` holds a few answers that rest on every record of a case and take a second or
+more to work out for a million: the counts behind the filters (`search/facets.py`) and the
+records whose header line reads like an instruction (`rag/service.py::flagged_headers`).
+An answer is of one case and is held under what it rests on - which database it is (the
+first entry of its log and the entry of its last import), the datasets and evidence items
+as they are, and the number of the newest record - read in the read transaction of the
+request that uses it. So nothing has to clear it: after a rename, a withdrawal, an import
+or a case deleted and imported again it no longer fits and is worked out anew; records
+that were only added are read and joined to it. At most 16 answers are held, each of at
+most a million items; a larger one is worked out for each request. Nothing of it is
+written to the case, and after a start the first request pays for it.
+
 ## 4. Complexity deliberately left out
 
 | Left out | Used instead | Why |
@@ -744,6 +779,7 @@ backend/tests/        pytest suite
 frontend/             React + TypeScript UI (Vite)
 samples/synthetic/    generator and synthetic demonstration data
 scripts/              launch scripts (Windows .bat/.ps1, POSIX .sh), offline bundle
-                      builder and verifier, Ollama smoke test, demo
+                      builder and verifier, Ollama smoke test, demo, measurement of an import
+                      and of a case
 docs/                 this documentation
 ```

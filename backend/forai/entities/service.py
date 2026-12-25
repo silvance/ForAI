@@ -14,12 +14,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from forai import audit
-from forai.db import tx
+from forai.db import reading, tx
 from forai.entities.extract import ALL_KINDS, EXTRACTOR_VERSION, INFERRED_KINDS, extract
 from forai.errors import Invalid, NotFound
 from forai.jobs import JobContext
 from forai.search import service as search
-from forai.search.filters import Scope, where
+from forai.search.filters import Scope, admits_all, where
 from forai.util import utc_now
 
 _BATCH = 500
@@ -141,12 +141,14 @@ class EntityQuery(BaseModel):
 
 
 def coverage(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
-    """How much of the scope the patterns have looked at, as counts and as a sentence."""
+    """How much of the scope the patterns have looked at, as counts and as a sentence. Asked
+    in the read transaction of what it is said of."""
     cond, params = where(scope)
     upto = examined_up_to(conn)
     in_scope = conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond}", params).fetchone()[0]
-    examined = conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.id <= ?",
-                            [*params, upto]).fetchone()[0]
+    # Usually none has a higher number, and only those are looked for.
+    examined = in_scope - conn.execute(f"SELECT COUNT(*) FROM artifacts a WHERE {cond} AND a.id > ?",
+                                       [*params, upto]).fetchone()[0]
     state = _state(conn)
     stale = state is not None and state["version"] != EXTRACTOR_VERSION
     capped = state["capped_records"] if state and not stale else 0
@@ -166,7 +168,7 @@ def coverage(conn: sqlite3.Connection, scope: Scope) -> dict[str, Any]:
                   "separators are not recognised.")
     passes = conn.execute(
         "SELECT COUNT(*) AS n, COALESCE(SUM(p.chars_given < p.chars_total), 0) AS part"
-        f" FROM entity_model_passes p JOIN artifacts a ON a.id = p.artifact_id WHERE {cond}",
+        f" FROM entity_model_passes p CROSS JOIN artifacts a ON a.id = p.artifact_id WHERE {cond}",
         params).fetchone()
     names = ("Names of people, organisations and places are not found by patterns. "
              + (f"A model was asked for them and answered for {passes['n']} of {in_scope} record(s) in scope"
@@ -193,19 +195,17 @@ def holding(conn: sqlite3.Connection, text: str, kinds: list[str]) -> str:
                        if wanted in row[1].casefold()])
 
 
-def _mention_filter(conn: sqlite3.Connection, query: EntityQuery) -> tuple[str, list[Any]]:
-    cond, params = where(query.scope)
-    parts = [cond]
-    if query.kinds:
-        parts.append(f"e.kind IN ({','.join('?' * len(query.kinds))})")
-        params.extend(query.kinds)
-    if query.text.strip():
-        parts.append("e.id IN (SELECT value FROM json_each(?))")
-        params.append(holding(conn, query.text.strip(), query.kinds))
-    if query.source != "any":
-        parts.append("m.source = ?")
-        params.append(query.source)
-    return " AND ".join(parts), params
+def mentions_in(conn: sqlite3.Connection, scope: Scope, *,
+                with_record: bool = False) -> tuple[str, list[Any]]:
+    """``FROM ... WHERE`` of the mentions (``m``) in records of a scope, and its parameters.
+    ``with_record``: the record (``a``) is needed too, not only its being in scope. The
+    mentions are taken record by record: in the order of the identifiers, which SQLite
+    chooses by itself, the record of each is looked up somewhere else in the file. In one
+    read transaction with what is made of it (``admits_all``)."""
+    if not with_record and admits_all(conn, scope):
+        return "FROM entity_mentions m WHERE 1=1", []
+    cond, params = where(scope)
+    return f"FROM artifacts a CROSS JOIN entity_mentions m ON m.artifact_id = a.id WHERE {cond}", params
 
 
 def _groups_of(conn: sqlite3.Connection) -> dict[tuple[str, str], list[dict[str, Any]]]:
@@ -221,22 +221,46 @@ def _groups_of(conn: sqlite3.Connection) -> dict[tuple[str, str], list[dict[str,
 
 def query(conn: sqlite3.Connection, request: EntityQuery) -> dict[str, Any]:
     """Identifiers with the number of records in scope that mention them."""
-    cond, params = _mention_filter(conn, request)
-    joined = ("FROM entity_mentions m JOIN entities e ON e.id = m.entity_id"
-              " JOIN artifacts a ON a.id = m.artifact_id")
-    order = {"records": "records DESC, e.kind, e.value", "value": "e.value, e.kind",
-             "kind": "e.kind, records DESC, e.value"}[request.sort]
-    rows = conn.execute(
-        f"SELECT e.id, e.kind, e.value, COUNT(*) AS mentions, COUNT(DISTINCT m.artifact_id) AS records,"
-        f" MIN(m.source) AS first_source, MAX(m.source) AS last_source {joined} WHERE {cond}"
-        f" GROUP BY e.id ORDER BY {order} LIMIT ? OFFSET ?",
-        [*params, request.limit + 1, request.offset]).fetchall()
+    with reading(conn):
+        return _query(conn, request)
+
+
+def _query(conn: sqlite3.Connection, request: EntityQuery) -> dict[str, Any]:
+    found, params = mentions_in(conn, request.scope)
+    # Counted once, by the number of the identifier; the page, the total and the kinds are
+    # read from that. (The kinds are those of the scope, whatever else was chosen.)
+    count = ("CREATE TEMP TABLE {name} AS SELECT m.entity_id AS id, COUNT(*) AS mentions,"
+             " COUNT(DISTINCT m.artifact_id) AS records, MIN(m.source) AS first_source,"
+             f" MAX(m.source) AS last_source {found}{{more}} GROUP BY m.entity_id")
+    try:
+        conn.execute(count.format(name="forai_counted", more=""), params)
+        by_kind = {row[0]: row[1] for row in conn.execute(
+            "SELECT e.kind, COUNT(*) FROM forai_counted c CROSS JOIN entities e ON e.id = c.id"
+            " GROUP BY e.kind ORDER BY e.kind")}
+        table = "forai_counted"
+        if request.source != "any":
+            table = "forai_of_source"
+            conn.execute(count.format(name=table, more=" AND m.source = ?"), [*params, request.source])
+        parts, chosen = ["1=1"], []
+        if request.kinds:
+            parts.append(f"e.kind IN ({','.join('?' * len(request.kinds))})")
+            chosen.extend(request.kinds)
+        if request.text.strip():
+            parts.append("e.id IN (SELECT value FROM json_each(?))")
+            chosen.append(holding(conn, request.text.strip(), request.kinds))
+        listed = f"FROM {table} c CROSS JOIN entities e ON e.id = c.id WHERE {' AND '.join(parts)}"
+        order = {"records": "records DESC, e.kind, e.value", "value": "e.value, e.kind",
+                 "kind": "e.kind, records DESC, e.value"}[request.sort]
+        rows = conn.execute(
+            "SELECT e.id, e.kind, e.value, c.mentions, c.records AS records, c.first_source, c.last_source"
+            f" {listed} ORDER BY {order} LIMIT ? OFFSET ?",
+            [*chosen, request.limit + 1, request.offset]).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) {listed}", chosen).fetchone()[0]
+    finally:
+        for name in ("forai_counted", "forai_of_source"):
+            conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
     more = len(rows) > request.limit
     rows = rows[:request.limit]
-    total = conn.execute(f"SELECT COUNT(DISTINCT e.id) {joined} WHERE {cond}", params).fetchone()[0]
-    scope_cond, scope_params = where(request.scope)
-    by_kind = {row[0]: row[1] for row in conn.execute(
-        f"SELECT e.kind, COUNT(DISTINCT e.id) {joined} WHERE {scope_cond} GROUP BY e.kind", scope_params)}
     groups = _groups_of(conn)
     items = []
     for row in rows:

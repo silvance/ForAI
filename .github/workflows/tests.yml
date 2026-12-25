@@ -18,7 +18,7 @@ jobs:
   backend:
     name: backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +46,12 @@ jobs:
       - name: Import speed on this machine
         if: always()
         run: python ../scripts/measure_import.py --rows 120000 --where --compare-wal
+      - name: A case of 50,000 records on this machine
+        # The time of nearly every request a page makes, for reading; no time fails the job,
+        # because hosted machines differ from run to run. Only a request that fails does.
+        if: always()
+        timeout-minutes: 20
+        run: python ../scripts/measure_case.py --records 50000 --repeats 3 --embed 20000
       - name: Whether a virus scanner watches files on this machine
         if: always() && runner.os == 'Windows'
         shell: pwsh

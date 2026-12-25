@@ -24,7 +24,7 @@ import { ScopeFilters } from "../components/ScopeFilters";
 import { DECISION_LABEL, DecisionBadge, PRIORITY_LABEL, PriorityBadge, TriageRecordView } from "../components/TriageRecordView";
 import { VirtualTable, type Column } from "../components/VirtualTable";
 import { formatCount, formatUtc, formatUtcSeconds } from "../lib/format";
-import { useInterval, useLoad } from "../lib/hooks";
+import { useInterval, useLoad, useWaiting } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { buildScope, emptyFilters, type FilterState } from "../lib/scope";
 import { useApp } from "../state/app";
@@ -356,11 +356,23 @@ export function TriagePage({ caseUuid, params }: { caseUuid: string; params: Rec
     </>
   );
 
+  // Nothing is said of how many criteria or records there are before the server has said it.
+  const criteriaAwaited = !criteria.data && !criteria.error;
+  const waiting = useWaiting(criteriaAwaited || loading);
+  const waitingNote = waiting ? (
+    <div className="ent-job" role="status" data-testid="triage-waiting">
+      <span>
+        Still being worked out. The first time after the workbench was started, and after records were added, every
+        record of the case is looked at once; in a large case that takes some seconds. After that it is quicker.
+      </span>
+    </div>
+  ) : null;
+
   const listPane = selected ? (
     <>
       <div className="searchbar">
         <strong>
-          Queue ({formatCount(list?.total ?? 0)}
+          Queue ({list ? formatCount(list.total) : "…"}
           {counts && list && list.total !== counts.in_scope ? ` of ${formatCount(counts.in_scope)}` : ""})
         </strong>
         <span className="spacer" />
@@ -397,6 +409,7 @@ export function TriagePage({ caseUuid, params }: { caseUuid: string; params: Rec
           </Note>
         </div>
       ) : null}
+      {waitingNote}
       <ErrorNote error={error} />
       <VirtualTable
         rows={list?.items ?? []}
@@ -416,6 +429,11 @@ export function TriagePage({ caseUuid, params }: { caseUuid: string; params: Rec
           )
         }
       />
+    </>
+  ) : criteriaAwaited ? (
+    <>
+      {waitingNote}
+      <Empty title="Loading…">The criteria of this case are being read.</Empty>
     </>
   ) : (
     <Empty title={criteria.data?.items.length ? "No criterion selected" : "No triage criterion yet"}>

@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field
 
 from forai.comms import profiles
 from forai.comms.derive import DERIVER_VERSION, pending, stored_fields
+from forai.db import reading
 from forai.errors import NotFound
-from forai.search.filters import Scope, where
+from forai.search.filters import Scope, admits_all, where
 
 MAX_BODY = 5000        # characters of one message shown in the conversation view
 _SAMPLE = 500          # records looked at to list a dataset's field names
@@ -192,16 +193,25 @@ def _participants_of(conn: sqlite3.Connection, thread_ids: list[int],
 
 
 def threads(conn: sqlite3.Connection, query: ThreadQuery) -> dict[str, Any]:
+    with reading(conn):
+        return _threads(conn, query)
+
+
+def _threads(conn: sqlite3.Connection, query: ThreadQuery) -> dict[str, Any]:
     cond, params = _thread_filter(query)
-    base = ("FROM comm_messages m JOIN artifacts a ON a.id = m.artifact_id"
-            f" JOIN comm_threads t ON t.id = m.thread_id WHERE {cond}")
-    total = conn.execute(f"SELECT COUNT(DISTINCT m.thread_id) {base}", params).fetchone()[0]
-    rows = conn.execute(
-        "SELECT t.id, t.dataset_id, t.basis, t.label, COUNT(*) AS messages,"
+    # The page and the number of all in one pass, record by record: a message is found by
+    # the number of its record.
+    grouped = (
+        "WITH g AS MATERIALIZED (SELECT t.id, t.dataset_id, t.basis, t.label, COUNT(*) AS messages,"
         " SUM(a.ts_utc IS NULL) AS undated, MIN(a.ts_utc) AS first_utc, MAX(a.ts_utc) AS last_utc,"
-        f" SUM(m.has_attachment) AS attachments {base} GROUP BY t.id"
-        f" ORDER BY {_SORTS[query.sort]} LIMIT ? OFFSET ?",
-        [*params, query.limit, query.offset]).fetchall()
+        " SUM(m.has_attachment) AS attachments FROM artifacts a"
+        " CROSS JOIN comm_messages m ON m.artifact_id = a.id"
+        f" CROSS JOIN comm_threads t ON t.id = m.thread_id WHERE {cond} GROUP BY t.id)")
+    rows = conn.execute(f"{grouped} SELECT t.*, (SELECT COUNT(*) FROM g) AS total FROM g t"
+                        f" ORDER BY {_SORTS[query.sort]} LIMIT ? OFFSET ?",
+                        [*params, query.limit, query.offset]).fetchall()
+    total = rows[0]["total"] if rows else (
+        conn.execute(f"{grouped} SELECT COUNT(*) FROM g", params).fetchone()[0] if query.offset else 0)
     ids = [row["id"] for row in rows]
     people = _participants_of(conn, ids)
     totals = {}
@@ -211,7 +221,8 @@ def threads(conn: sqlite3.Connection, query: ThreadQuery) -> dict[str, Any]:
             "SELECT thread_id, COUNT(*) FROM comm_messages WHERE thread_id IN"
             f" ({','.join('?' * len(part))}) GROUP BY thread_id", part)})
     names = {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM datasets")}
-    items = [{**dict(row), "dataset": names.get(row["dataset_id"], ""),
+    items = [{**{key: row[key] for key in row.keys() if key != "total"},
+              "dataset": names.get(row["dataset_id"], ""),
               "basis_label": BASIS_LABELS[row["basis"]], "messages_total": totals.get(row["id"], 0),
               "participants": people[row["id"]]["names"],
               "participant_count": people[row["id"]]["count"]} for row in rows]
@@ -369,17 +380,24 @@ class ParticipantQuery(BaseModel):
 
 def participants(conn: sqlite3.Connection, query: ParticipantQuery) -> dict[str, Any]:
     """Sender and recipient values as written, with how many messages in scope carry each."""
-    cond, params = where(query.scope)
-    if query.text.strip():
-        cond += " AND instr(lower(p.name), lower(?)) > 0"
-        params.append(query.text.strip())
-    base = ("FROM comm_message_participants mp JOIN artifacts a ON a.id = mp.artifact_id"
-            f" JOIN comm_participants p ON p.id = mp.participant_id WHERE {cond}")
-    total = conn.execute(f"SELECT COUNT(DISTINCT mp.participant_id) {base}", params).fetchone()[0]
-    rows = conn.execute(
-        "SELECT p.name, COALESCE(SUM(mp.role = 'sender'), 0) AS sent,"
-        f" COALESCE(SUM(mp.role = 'recipient'), 0) AS received {base} GROUP BY p.id"
-        " ORDER BY sent + received DESC, p.name LIMIT ?", [*params, query.limit]).fetchall()
-    return {"items": [dict(row) for row in rows], "total": total,
+    with reading(conn):
+        if admits_all(conn, query.scope):
+            base, params = "FROM comm_message_participants mp", []
+        else:
+            cond, params = where(query.scope)
+            base = ("FROM artifacts a CROSS JOIN comm_message_participants mp ON mp.artifact_id = a.id"
+                    f" WHERE {cond}")
+        named = ""
+        if query.text.strip():
+            named = " WHERE instr(lower(p.name), lower(?)) > 0"
+            params = [*params, query.text.strip()]
+        rows = conn.execute(
+            "WITH g AS MATERIALIZED (SELECT mp.participant_id AS id, SUM(mp.role = 'sender') AS sent,"
+            f" SUM(mp.role = 'recipient') AS received {base} GROUP BY mp.participant_id)"
+            " SELECT p.name, g.sent AS sent, g.received AS received, COUNT(*) OVER () AS total FROM g"
+            f" CROSS JOIN comm_participants p ON p.id = g.id{named}"
+            " ORDER BY sent + received DESC, p.name LIMIT ?", [*params, query.limit]).fetchall()
+    return {"items": [{key: row[key] for key in ("name", "sent", "received")} for row in rows],
+            "total": rows[0]["total"] if rows else 0,
             "note": "Each value is listed as written. Two spellings of one name are two entries; "
                     "the workbench does not decide that they are the same person."}
