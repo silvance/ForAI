@@ -6,9 +6,10 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
-### Phase 4: hardening (in progress)
+### Phase 4: hardening
 
-Plan and order of work: `docs/PHASE4_PLAN.md`.
+Plan and order of work: `docs/PHASE4_PLAN.md`. Each package below says what was run, where, and
+what was not; "Where Phase 4 ends" says it for the phase.
 
 #### The documents read against the code (package 5)
 

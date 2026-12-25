@@ -8,7 +8,8 @@ before making changes; update it when a rule or command changes.
 ForAI Workbench: an offline, single-workstation web application for reviewing digital
 forensic artifact exports with the help of a **local** language model (Ollama). Python /
 FastAPI backend, React / TypeScript frontend, one SQLite database per case. Phases 1 to
-3 are implemented and Phase 4, hardening, is in progress (`docs/PHASE4_PLAN.md`); see
+3 are implemented and Phase 4, hardening, has been gone through (`docs/PHASE4_PLAN.md`;
+what each of its packages ran and what it left is in `CHANGELOG.md`); see
 `docs/ROADMAP.md` for what is and is not built.
 
 ## Non-negotiable rules
@@ -532,7 +533,10 @@ toy random-weight models and with one small real chat model and one small real e
 model: a first look at real behaviour, not an evaluation. On Windows, everything above
 runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, and
 a browser on Windows only as the headless Chromium of the browser tests there (no Edge,
-no screen). Do not describe any of that as working until someone has run it;
+no screen). A case of a million short records was measured there, on that machine's two
+volumes, and never on a workstation's disk. The installation and the validation run
+were done there by a program: no person has gone through either procedure and signed
+its record. Do not describe any of that as working until someone has run it;
 record the result in `docs/KNOWN_LIMITATIONS.md` when they do.
 
 ## Before finishing a change

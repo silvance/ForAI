@@ -91,8 +91,12 @@ letters by writing system as the only "language detection" and a side-by-side fi
 
 Not built: profiles for the exports of named forensic tools (no sample exports were
 available, and no compatibility with any is claimed), text recognition in pictures and
-scanned pages (OCR), video and audio, permissions per case. Phase 4, hardening, is in
-progress ([docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md)). What was never run - a GPU, a
+scanned pages (OCR), video and audio, permissions per case. Phase 4, hardening
+([docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md)), looked at all of it again - a review
+against the threat model, a case of a million records, generated inputs for every
+importer, a browser on Windows, the installation as a procedure, the documents read
+against the code, a validation run for laboratories - on a development machine and on
+hosted Windows machines; it validated nothing. What was never run - a GPU, a
 model of casework size, Windows 10 or 11, a second machine - is in
 [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md). See
 [docs/ROADMAP.md](docs/ROADMAP.md).

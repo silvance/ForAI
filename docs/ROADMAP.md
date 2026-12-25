@@ -6,7 +6,8 @@ limitations are written down in `KNOWN_LIMITATIONS.md`, and significant defects 
 before the next phase starts.
 
 No phase claims forensic validity or compatibility with a third-party tool. Those claims
-need the validation work in Phase 4 and representative sanitised samples.
+need a laboratory's own validation (Phase 4 wrote a procedure for it, and nobody has run it
+yet) and representative sanitised samples.
 
 ## Phase 1 – Functional MVP
 
@@ -31,7 +32,8 @@ real model. It has not been run with a model of the intended size or on a GPU. S
 Phase 2 its test suites, the offline installer and the launch scripts run on a hosted
 Windows Server machine on every push; it has not been run on a Windows 10/11
 workstation or with Ollama on Windows. Those checks are the first work of any deployment,
-and the installation procedure on Windows is only signed off in Phase 4.
+and the installation procedure on Windows that Phase 4 wrote has not been gone through
+and signed by anybody.
 
 ## Phase 2 – Specialised workflows
 
@@ -103,18 +105,27 @@ one machine only (`KNOWN_LIMITATIONS.md`).
 
 ## Phase 4 – Hardening
 
-In progress; packages, order and what counts as done in [PHASE4_PLAN.md](PHASE4_PLAN.md).
+Gone through. Nothing new for the examiner: what Phases 1 to 3 built was looked at again
+as a whole. Packages and what counted as done: [PHASE4_PLAN.md](PHASE4_PLAN.md); what
+each ran, where, and what it left: `CHANGELOG.md`, "Phase 4: hardening".
 
-1. Security review against `THREAT_MODEL.md`, including each new parser. (Done ahead
-   of it: the pages write out direction-changing and other unseen characters in every
-   text they show, as the report files do.)
-2. Performance work with million-artifact synthetic cases (ingestion rate, search latency,
-   embedding throughput; decide on an approximate vector index and a trigram index).
-3. Broader automated tests: property-based parser tests, end-to-end browser tests.
-4. Offline deployment packaging and a signed-off installation procedure on Windows.
-5. Complete user and administrator documentation.
-6. Forensic validation procedures: known-answer datasets, repeatability checks, parser
-   verification against source tools, documented error rates and limits.
+| Package | Done | Not done |
+|---------|------|----------|
+| Security review against `THREAT_MODEL.md` | a reviewer that had not written the code went through the whole of it; every finding fixed with a test that fails without the fix; a test for every control that none had noticed | no review by a person, no penetration test from another machine |
+| Performance at the size of a case | a generated case of 1,000,000 short records imported, searched in every mode, shown as a timeline, verified, exported and imported, on one Linux machine and on a hosted Windows machine; what grew faster than the case fixed or written down with its figure; decided against a trigram index, an approximate vector index and a covering index for counts (`DECISIONS.md` D-35 to D-37) | a workstation's disk, records of realistic length, a case larger than memory, a real model, several examiners at once |
+| Broader tests | generated inputs for all eleven importers (proper, damaged, hostile); the built interface used in a browser against the real server on Windows and Linux on every push | any browser but headless Chromium; a screen |
+| Offline packaging | the installation as numbered steps with what should be seen; a check of the bundle before anything is installed; an installation record; the hosted Windows check does the steps of the document | **no person has installed it on a workstation and signed the record**; no bundle was carried to another machine; no machine without any Python |
+| Documentation | user guide, deployment guide, `README.md` and the example configuration read against the code sentence by sentence by a reader that had not written them; held beside the code by a test since | the design documents were read only where those rest on them |
+| Validation procedures | one command that imports files with known contents, compares every result that has one right answer, repeats the run and writes a record to sign (`VALIDATION.md`) | **no laboratory has run it**; no export of a forensic tool was compared with the tool that wrote it (no sample exports: nothing here verifies a parser against a source tool); no error rate of any model was measured |
+
+None of this makes the workbench validated for casework. That is a laboratory's own
+work, on its own machines and with its own samples; Phase 4 wrote the procedures for it.
+
+Still open after Phase 4, each for want of something that was not at hand: profiles for
+the exports of named forensic tools (sample exports), text recognition in pictures and
+scanned pages, and everything listed under "never run" in `KNOWN_LIMITATIONS.md` (a
+Windows 10 or 11 workstation, a GPU, a model of casework size, Ollama on Windows, a
+second machine on a real network).
 
 ## Order of work inside a phase
 

@@ -1,6 +1,6 @@
 # Known limitations
 
-Version 0.1.0 (Phases 1 to 3, and Phase 4 as far as it is done). This list is meant to be complete and unflattering. If you find
+Version 0.1.0 (Phases 1 to 4). This list is meant to be complete and unflattering. If you find
 something that belongs here and is missing, that is a defect in this document.
 
 ## Status of the software as a whole
