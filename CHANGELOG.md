@@ -136,8 +136,11 @@ each of the following by running it. The packaging findings are listed with pack
 * Not shown, and changed all the same: on Windows a server that listens on every address of the
   machine leaves each single address of the port to a program that asks for it later. The port
   is asked for exclusively there now (`SO_EXCLUSIVEADDRUSE`). **Its test cannot fail on Linux**,
-  where the system refuses the second program anyway; that it holds on Windows rests on the
-  hosted check.
+  where the system refuses the second program anyway. On the hosted Windows machine the test
+  passed with the option, and every start right after a stop - the restart tests, the
+  installation check's second start and the start after the update - got its port; the test
+  was never seen to fail there without the option, so that the option is what makes it pass
+  rests on the documentation of Windows.
 
 ##### What a second reader found in those fixes
 
@@ -182,9 +185,12 @@ planted ran during an installation while both checks said that there was no prob
 Run for this, on Linux: the whole backend suite (2,146 tests) with PowerShell 7.4 present, so that both
 checks ran; the packaging, start and document tests once more on Python 3.12 (276); the validation run
 (676 comparisons agreed). Each new test was seen to fail on the code as it was pushed before. The fixes
-of the first review ran on the hosted Windows machine before these were written: the installation
-check passed there with its new steps (a planted `powershell.bat` at the top and beside the scripts, a
-planted `.venv`, what the two records say was there before), and so did the page tests.
+of the first review ran on the hosted Windows machine before these were written, and every job passed:
+the backend suite (2,102 passed, 6 skipped, each skip with its reason in the test: what Windows cannot
+have, or what the installation check does there instead), the packaging tests among them with both checks
+under Windows PowerShell 5.1; the installation check with its new steps (a planted `powershell.bat` at
+the top and beside the scripts, a planted `.venv`, what the two records say was there before); the page
+tests; the browser tests.
 
 #### Offline packaging as a procedure (package 4)
 
