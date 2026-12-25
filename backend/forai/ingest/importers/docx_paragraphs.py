@@ -819,7 +819,7 @@ class _First:
 
 class DocxImporter(Importer):
     name = "docx_paragraphs"
-    version = "2"
+    version = "3"         # (3: a tag or comment of the XML is limited, see _xml.py)
     label = "Word document, .docx (paragraphs)"
     extensions = (".docx", ".docm")
 

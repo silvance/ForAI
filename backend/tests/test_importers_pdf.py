@@ -243,7 +243,7 @@ def test_the_sample_document_page_by_page(synthetic_dir: Path, generator, tmp_pa
     assert document.original["attachments"] == [{"name": "manifest.csv", "bytes": 31, "sha256": attached}]
     assert document.original["actions"] == [
         {"on": "document", "event": "OpenAction", "kind": "JavaScript", "target": ""}]
-    assert document.original["reader"].startswith("pypdf ") and PDF.version.startswith("2+pypdf-")
+    assert document.original["reader"].startswith("pypdf ") and PDF.version.startswith("3+pypdf-")
     assert document.warnings == [
         "1 attachment(s) of the document are listed; their content is not imported",
         "the document holds 1 action(s) or script(s) that a viewer may carry out by itself or on a click "
@@ -1183,7 +1183,7 @@ def test_pdf_is_proposed_for_pdf(pdf, tmp_path: Path) -> None:
 def test_the_parser_is_not_loaded_into_the_server_process() -> None:
     # The whole application imported, and the importer used for sniffing: no parser here.
     code = ("import sys; import forai.main; from forai.ingest import registry; registry.load_builtin(); "
-            "assert registry.get('pdf_pages').version.startswith('2+pypdf-'); "
+            "assert registry.get('pdf_pages').version.startswith('3+pypdf-'); "
             "bad = [name for name in sys.modules if name.split('.')[0] == 'pypdf']; "
             "assert not bad, bad")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
@@ -1200,7 +1200,7 @@ def test_a_document_through_the_whole_import_and_a_question_that_cites_its_page(
                "extra_timestamp_fields": ["CreationDate"], "actor_field": "Author", "title_field": "Title"}
     dataset = env.ingest(case, synthetic_dir / "delivery_note.pdf", mapping=mapping)
     assert (dataset["importer"], dataset["record_count"]) == ("pdf_pages", 4)
-    assert dataset["importer_version"].startswith("2+pypdf-")
+    assert dataset["importer_version"].startswith("3+pypdf-")
     items = env.ok(env.client.post(f"/api/cases/{case}/artifacts/query", json={"sort": "id"}))["items"]
     assert [i["source_locator"] for i in items] == ["pdf:document", "page:1", "page:2", "page:3"]
     first = env.ok(env.client.get(f"/api/cases/{case}/artifacts/{items[0]['id']}"))

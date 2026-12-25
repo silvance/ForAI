@@ -1,0 +1,7 @@
+{"export": {"made_by": "samples/validation/generate.py", "events": [
+    {"id":"E-1","at":759074706,"what":"opened","who":{"name":"Ada Quill","mail":"ada.quill@example.com"},"tags":["door","north"],"count":1.50,"ok":true,"none":null},
+    {"id":"E-2","at":759076200.5,"what":"closed","big":12345678901234567890,"power":1.0E5,"empty":"","list":[]},
+    {"id":"E-3","at":"2025-01-20T14:31:00Z","what":"\u0416 \"quoted\" \\ and / 仓库","parts":[{"n":1},{"n":2}]},
+    {"id":"E-4","what":"a name used twice","note":"first","note":"second"},
+    {"id":"E-5","at":"","what":"no time"}
+]}}

@@ -34,6 +34,11 @@ with Ollama on Windows, or with any other real inference server. Treat what the 
 below say about Ollama on Windows as written from documentation, to be confirmed on the
 target workstation.
 
+After an installation, an update, or a change of Python, `scripts\validate-forai.bat` compares
+what the installation gives for files with known contents with the right answers and writes a
+record to sign. It starts a server of its own with a new data directory and default settings; it
+does not read `forai.toml` or `data_dir`. See `docs/VALIDATION.md`.
+
 ## Configuration file
 
 `forai.toml` (see `forai.example.toml`) is read at start-up from the path given with

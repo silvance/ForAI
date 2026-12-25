@@ -63,6 +63,10 @@ _MAX_ENCODED_WORDS = 2_000             # encoded words in one header value that 
 # For encoded words that are not well formed - the decoder searches the rest of the value
 # from each: the length of a value times their number, beyond which it is not decoded.
 _DECODE_STEPS = 100_000
+# Python divides the parameters of a field (charset, boundary, file name) in time with the
+# square of their number, and searches again from each semicolon for an open quotation mark.
+_MAX_PARAMETERS = 1_000                # semicolons of one field whose parameters are looked at
+_MAX_PARAMETER_CHARS = 1024 * 1024     # characters of such a field
 _NAME_SHOWN = 60                       # characters shown of a name taken from a message
 _OWN = frozenset(("body", "body_html_text", "attachments", "preamble", "epilogue", "raw"))
 _WORD = re.compile(r"=\?[^?\s]*\?[bBqQ]\?[^?\s]*\?=")
@@ -70,6 +74,19 @@ _HEADER_LINE = re.compile(rb"^[A-Za-z][A-Za-z0-9-]*:[ \t]?")
 _FOLD = re.compile(r"\r?\n(?=[ \t])")
 _USUAL = (b"received:", b"from:", b"subject:", b"date:", b"message-id:", b"mime-version:", b"to:",
           b"return-path:", b"delivered-to:", b"x-")
+
+
+class _Message(Message):
+    """A message, or a part of one, that refuses to divide a field of very many parameters.
+    (The parser asks for the boundary itself while it reads.)"""
+
+    def get_param(self, param: str, failobj: Any = None, header: str = "content-type",
+                  unquote: bool = True) -> Any:
+        value = str(self.get(header, ""))
+        if value.count(";") > _MAX_PARAMETERS or len(value) > _MAX_PARAMETER_CHARS:
+            raise ImportError_(f"a \"{header}\" field has more than {_MAX_PARAMETERS:,} parameters or "
+                               f"{_MAX_PARAMETER_CHARS:,} characters")
+        return super().get_param(param, failobj, header, unquote)
 
 
 def _text(value: Any) -> tuple[str, bool]:
@@ -93,10 +110,13 @@ def _decoded(raw: str) -> tuple[str, bool, str]:
     """A header value with its folding removed and its encoded words decoded; whether
     bytes in it could not be decoded; and, if its encoded words stay as written, why."""
     unfolded, damaged = _text(_FOLD.sub("", raw))
-    begins = unfolded.count("=?")
-    if not begins:
+    if "=?" not in unfolded:
         return unfolded, damaged, ""
-    unfinished = max(begins - sum(1 for _ in _WORD.finditer(unfolded)), 0)
+    # Counted in what the well-formed words leave: the padding of base64 before the end of a
+    # word ("==?=") looks like the beginning of one.
+    rest, words_ = _WORD.subn(" ", unfolded)
+    unfinished = rest.count("=?")
+    begins = words_ + unfinished
     if begins > _MAX_ENCODED_WORDS or len(unfolded) * unfinished > _DECODE_STEPS:
         return unfolded, damaged, (f"an encoded word begins at {begins:,} places in its "
                                    f"{len(unfolded):,} characters, {unfinished:,} of them not well formed")
@@ -153,7 +173,7 @@ def _html_text(markup: str) -> tuple[str, int]:
 
 class EmailImporter(Importer):
     name = "email_message"
-    version = "2+python-" + PYTHON      # the email package and the HTML reader are Python's
+    version = "3+python-" + PYTHON      # the email package and the HTML reader are Python's
     label = "E-mail (.eml message or mbox mailbox)"
     extensions = (".eml", ".mbox", ".mbx")
 
@@ -190,7 +210,8 @@ class EmailImporter(Importer):
         """(number, byte offset, separator line, message bytes) for each message."""
         with open(path, "rb") as binary:
             if kind == "eml":
-                data = binary.read(_MESSAGE_LIMIT + 1)
+                # (Asked for by the file's size: Python sets aside as much memory as is asked for.)
+                data = binary.read(min(path.stat().st_size, _MESSAGE_LIMIT) + 1)
                 if len(data) > _MESSAGE_LIMIT:
                     raise ImportError_(f"the message is larger than {_MESSAGE_LIMIT:,} bytes; this "
                                        "importer does not read it")
@@ -256,7 +277,7 @@ class EmailImporter(Importer):
             return RawRecord(locator=locator, fields=fields, original=original, warnings=warnings)
 
     def _parsed(self, locator: str, first: str, data: bytes) -> RawRecord:
-        message = email.message_from_bytes(data, policy=email.policy.compat32)
+        message = email.message_from_bytes(data, _class=_Message, policy=email.policy.compat32)
         fields: dict[str, str] = {}
         warnings: list[str] = []
         damaged = False
@@ -411,6 +432,8 @@ class EmailImporter(Importer):
         damaged = False
         try:
             filename = part.get_filename()
+        except ImportError_:
+            raise
         except Exception:  # noqa: BLE001 - a malformed parameter
             filename, damaged = None, True
         disposition = part.get_content_disposition()

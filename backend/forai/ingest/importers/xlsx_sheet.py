@@ -38,7 +38,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_right
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -47,10 +47,9 @@ from typing import Any, BinaryIO
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
 from forai.ingest.importers import _xml
-from forai.ingest.importers._ooxml import DAMAGED as _DAMAGED
-from forai.ingest.importers._ooxml import UNREADABLE as _UNREADABLE
-from forai.ingest.importers._ooxml import open_archive, stored_name, stored_names
+from forai.ingest.importers._ooxml import DAMAGED, UNREADABLE, open_archive, stored_name, stored_names
 from forai.ingest.importers._xml import END, START, TEXT, UNRESOLVED
+from forai.ingest.importers.csv_generic import long_names
 from forai.ingest.registry import register
 from forai.util import RawNumber
 
@@ -64,12 +63,14 @@ _CELL_LIMIT = 32 * 1024 * 1024         # characters in one cell, or in one share
 _ROW_LIMIT = 64 * 1024 * 1024          # characters in the cells of one row
 _PREVIEW_BYTES = 8 * 2**20             # how far into the sheet, and into the shared strings, a preview reads
 _MAX_SHEETS = 5000
+_NAME_LIMIT = 1024                     # characters of a column's name: it is written into every record
+_FORMAT_LIMIT = 1024                   # characters of a number format: it is written into every date's cell
 _MAX_SHEET_NAME = 255                  # characters; the name is written into every record's locator
 _REFERENCE = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,8})$")
 # A whole number as this importer takes one from the file: ASCII digits, at most eight.
 # (str.isdigit() also accepts characters such as a superscript two, which int() refuses.)
 _COUNT = re.compile(r"[0-9]{1,8}")
-_NUMBER = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
+_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 _ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
 _NUMBERED = re.compile(r"(.*)_([1-9][0-9]{0,5})", re.DOTALL)       # a name that ends like a counted one
 _OFFICE_DOCUMENT = "/officeDocument"
@@ -79,20 +80,35 @@ _BUILTIN_TIMES = frozenset((*range(18, 23), *range(45, 48)))
 _QUOTED = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]|_.|\*.')
 
 
+# (A part can ask for more memory to be unpacked than the machine gives: one packed with LZMA
+# names the size of its window itself.)
+_DAMAGED = (*DAMAGED, MemoryError)
+_UNREADABLE = (*UNREADABLE, MemoryError)
+
+
+def _why(exc: BaseException) -> str:
+    if isinstance(exc, MemoryError):
+        return "it asks for more memory than this machine gives"
+    return str(exc) or type(exc).__name__
+
+
 class _Stopped(Exception):
     """A preview has read as far as it reads; the text says into what."""
 
 
 class _Counted:
-    """A part being read, and how many of its bytes have been asked for so far."""
+    """A part being read, and how many of its bytes have been asked for so far. Every block
+    is told to ``report``: that is where an import is stopped, also in a part without rows."""
 
-    def __init__(self, stream: BinaryIO):
+    def __init__(self, stream: BinaryIO, report: Callable[[int], None]):
         self._stream = stream
+        self._report = report
         self.count = 0
 
     def read(self, size: int) -> bytes:
         data = self._stream.read(size)
         self.count += len(data)
+        self._report(self.count)
         return data
 
 
@@ -139,13 +155,15 @@ class _Columns:
 
     def __init__(self) -> None:
         self.header: dict[int, str] = {}                # column -> name, from the header row
+        self.about: list[str] = []                      # what every record says about the names
         self.taken: frozenset[str] = frozenset()
         self._unnamed: dict[int, str] = {}              # columns the header row does not name
         self._numbered: dict[str, list[int]] | None = None
         self._repeats: dict[int, tuple[str, list[int]]] = {}
 
     def set_header(self, cells: list[str]) -> None:
-        self.header = _names(cells)
+        self.about = long_names(cells, _NAME_LIMIT)
+        self.header = _names([cell[:_NAME_LIMIT] for cell in cells])
         self.taken = frozenset(self.header.values())
 
     def name(self, column: int) -> str:
@@ -257,8 +275,10 @@ def _as_date(text: str, date1904: bool, with_time: bool) -> str | None:
 class _Workbook:
     """The parts of an open workbook that are needed to read one sheet."""
 
-    def __init__(self, path: Path, budget: int | None = None):
+    def __init__(self, path: Path, budget: int | None = None, progress: ProgressFn | None = None):
         """``budget``: how many bytes of the shared strings may be read (a preview's limit)."""
+        self._progress = progress
+        self._place = 0                     # in the file, as far as the sheet read says
         try:
             self.zip = open_archive(path)
         except _UNREADABLE as exc:
@@ -275,6 +295,7 @@ class _Workbook:
             self.date_styles: set[int] = set()
             self.time_styles: set[int] = set()
             self.style_formats: dict[int, str] = {}
+            self.cut_formats: set[int] = set()
             self._budget = budget
             self._strings: list[str] = []                       # as written, in the order of the part
             self._unescaped: dict[int, tuple[str, bool]] = {}   # those that hold an escape
@@ -286,6 +307,13 @@ class _Workbook:
         except BaseException:
             self.zip.close()
             raise
+
+    def report(self, place: int | None = None) -> None:
+        """Tell the progress function that there is work, and how far the sheet was read."""
+        if place is not None:
+            self._place = max(self._place, place)
+        if self._progress is not None:
+            self._progress(self._place)
 
     def close(self) -> None:
         if self._reading is not None:
@@ -304,14 +332,15 @@ class _Workbook:
         try:
             return self.zip.open(info)          # type: ignore[return-value]
         except _UNREADABLE as exc:
-            raise ImportError_(f"part {name!r} of the workbook cannot be unpacked: {exc}") from exc
+            raise ImportError_(f"part {name!r} of the workbook cannot be unpacked: {_why(exc)}") from exc
 
     def _events(self, name: str, limit: int) -> Iterator[_xml.Event]:
-        with self.part(name, limit) as stream:
+        with self.part(name, limit) as part:
+            stream = _Counted(part, lambda _count: self.report())
             try:
                 yield from _xml.events(stream, namespaces=True, doctype=False, what=f"part {name!r}")
             except _DAMAGED as exc:
-                raise ImportError_(f"part {name!r} of the workbook is damaged: {exc}") from exc
+                raise ImportError_(f"part {name!r} of the workbook is damaged: {_why(exc)}") from exc
 
     def _relations(self, part: str) -> dict[str, tuple[str, str]]:
         """Relationship id -> (type, name of the part it points to) for a part."""
@@ -373,6 +402,7 @@ class _Workbook:
 
     def _load_styles(self, part: str) -> None:
         formats: dict[int, str] = {}
+        dates: dict[int, tuple[bool, bool]] = {}    # of a format: whether it shows a date, and a time
         inside = False
         index = 0
         for kind, name, attributes, _line in self._events(part, _MAX_SMALL_PART):
@@ -389,12 +419,22 @@ class _Workbook:
                     number_format = int(attributes.get("numFmtId", "0"))
                 except ValueError:
                     number_format = 0
-                code = formats.get(number_format)
-                if (code is None and number_format in _BUILTIN_DATES) or (code and _is_date_format(code)):
+                whole = formats.get(number_format)
+                code = whole[:_FORMAT_LIMIT] if whole else whole
+                # Looked at once: a file can have a million styles of one format.
+                if number_format not in dates:
+                    dates[number_format] = (
+                        bool(code and _is_date_format(code)) if code is not None
+                        else number_format in _BUILTIN_DATES,
+                        _has_time(code) if code else number_format in _BUILTIN_TIMES)
+                date, time = dates[number_format]
+                if date:
                     self.date_styles.add(index)
-                    if _has_time(code) if code else number_format in _BUILTIN_TIMES:
+                    if time:
                         self.time_styles.add(index)
                     self.style_formats[index] = code or f"built-in date format {number_format}"
+                    if whole and len(whole) > _FORMAT_LIMIT:
+                        self.cut_formats.add(index)
                 index += 1
 
     def _shared(self) -> Generator[str, None, None]:
@@ -404,7 +444,7 @@ class _Workbook:
         phonetic = 0
         in_text = False
         with self.part(self._shared_part, _MAX_SHARED_BYTES) as stream:
-            source = _Counted(stream)
+            source = _Counted(stream, lambda _count: self.report())
             try:
                 for kind, name, _attributes, _line in _xml.events(
                         source, namespaces=True, doctype=False, what=f"part {self._shared_part!r}"):
@@ -440,7 +480,7 @@ class _Workbook:
                         yield "".join(parts)
             except _DAMAGED as exc:
                 raise ImportError_(f"part {self._shared_part!r} of the workbook is damaged: "
-                                   f"{exc}") from exc
+                                   f"{_why(exc)}") from exc
 
     def shared_string(self, index: int) -> tuple[str, str, bool] | None:
         """A shared string: as written, as text, and whether an escape in it was left as
@@ -482,7 +522,7 @@ _Value = tuple[str, Any, list[str]]     # field text, stored value, warnings
 
 class XlsxSheetImporter(Importer):
     name = "xlsx_sheet"
-    version = "3"
+    version = "4"
     label = "Excel workbook (.xlsx, one sheet)"
     extensions = (".xlsx", ".xlsm")
     part_options = ("sheet",)
@@ -523,7 +563,7 @@ class XlsxSheetImporter(Importer):
 
     # ---- reading ------------------------------------------------------------------------
 
-    def _rows(self, book: _Workbook, part: str, progress: ProgressFn | None, size: int,
+    def _rows(self, book: _Workbook, part: str, size: int,
               budget: int | None) -> Iterator[tuple[int, list[_Cell], list[str]]]:
         """Rows of a worksheet part as (row number, cells in the order of the file, what
         is to be said about the row's number)."""
@@ -534,10 +574,10 @@ class XlsxSheetImporter(Importer):
         cell: _Cell | None = None
         target: list[str] | None = None
         phonetic = 0
-        count = 0
         in_row = in_cell = in_cells = 0     # cells begun since the row began; characters held
         with book.part(part, _MAX_SHEET_BYTES) as stream:
-            source = _Counted(stream)
+            source = _Counted(stream, lambda count: book.report(
+                min(size, size * count // max(info.file_size, 1))))
             try:
                 for kind, name, attributes, _line in _xml.events(source, namespaces=True, doctype=False,
                                                                   what=f"sheet part {part!r}"):
@@ -612,11 +652,8 @@ class XlsxSheetImporter(Importer):
                         elif tag == "row":
                             yield row_number, cells, said
                             cells = []
-                            count += 1
-                            if progress and count % 1000 == 0 and info.file_size:
-                                progress(min(size, size * source.count // info.file_size))
             except _DAMAGED as exc:
-                raise ImportError_(f"sheet part {part!r} of the workbook is damaged: {exc}; the rows "
+                raise ImportError_(f"sheet part {part!r} of the workbook is damaged: {_why(exc)}; the rows "
                                    "read before this point are kept") from exc
 
     def _value(self, book: _Workbook, cell: _Cell) -> _Value | None:
@@ -652,8 +689,8 @@ class XlsxSheetImporter(Importer):
             text = stored = raw
         else:
             text = raw
-            stored = RawNumber(raw) if _NUMBER.match(raw) else raw
-            if raw and not _NUMBER.match(raw):
+            stored = RawNumber(raw) if _NUMBER.fullmatch(raw) else raw
+            if raw and not _NUMBER.fullmatch(raw):
                 warnings.append("a cell stored as a number does not hold one")
             elif raw and cell.style in book.date_styles:
                 date = _as_date(raw, book.date1904, cell.style in book.time_styles)
@@ -667,6 +704,9 @@ class XlsxSheetImporter(Importer):
                         warnings.append("a date before 1 March 1900: spreadsheet programs differ by "
                                         "one day on these; it is written as the file format defines it")
                 stored = {"number": stored, "number_format": book.style_formats[cell.style]}
+                if cell.style in book.cut_formats:
+                    warnings.append(f"the number format of a cell is longer than {_FORMAT_LIMIT:,} "
+                                    "characters and is cut in the stored record")
         if left:
             warnings.append("an escape that names half of a two-part character (such as _xD800_) is "
                             "no character on its own; it is kept as written")
@@ -679,8 +719,8 @@ class XlsxSheetImporter(Importer):
             warnings.append("an entity reference could not be resolved and is kept as written")
         return text, stored, warnings
 
-    def _read(self, book: _Workbook, opts: dict[str, Any], columns: _Columns,
-              progress: ProgressFn | None, size: int, budget: int | None = None,
+    def _read(self, book: _Workbook, opts: dict[str, Any], columns: _Columns, size: int,
+              budget: int | None = None,
               about_header: list[str] | None = None) -> Iterator[RawRecord]:
         """Records of the chosen sheet. Fills ``columns`` from the header row and, when the
         header row was not given, ``opts["header_row"]`` with the one found. What there is
@@ -691,7 +731,7 @@ class XlsxSheetImporter(Importer):
         # that: a row that stands further on in the file is read whatever number it has.
         begun = False
         headed = not opts["has_header"]
-        for number, cells, said in self._rows(book, sheet["part"], progress, size, budget):
+        for number, cells, said in self._rows(book, sheet["part"], size, budget):
             if not begun and number < first:
                 continue
             begun = True
@@ -699,7 +739,8 @@ class XlsxSheetImporter(Importer):
                       if (value := self._value(book, cell)) is not None]
             if not values:
                 continue                            # a row with nothing in it
-            if sum(len(value[0]) for _cell, value in values) > _ROW_LIMIT:
+            if sum(max(len(value[0]), len(value[1]) if isinstance(value[1], str) else 0)
+                   for _cell, value in values) > _ROW_LIMIT:
                 raise _row_too_long(number)         # also when the text is that of shared strings
             if not headed:
                 headed = True
@@ -732,7 +773,7 @@ class XlsxSheetImporter(Importer):
                 said: list[str]) -> RawRecord:
         fields: dict[str, str] = {}
         original: dict[str, Any] = {}
-        warnings = dict.fromkeys(said)              # each once, in the order they arise
+        warnings = dict.fromkeys((*said, *columns.about))   # each once, in the order they arise
         met: dict[int, int] = {}                    # column -> cells of this row in it so far
         made = 0
         for cell, (text, stored, cell_warnings) in values:
@@ -764,7 +805,7 @@ class XlsxSheetImporter(Importer):
             about_header: list[str] = []
             stopped = ""
             try:
-                with closing(self._read(book, opts, columns, None, 0, _PREVIEW_BYTES,
+                with closing(self._read(book, opts, columns, 0, _PREVIEW_BYTES,
                                         about_header)) as reading:
                     for item in reading:
                         records.append(item)
@@ -823,9 +864,9 @@ class XlsxSheetImporter(Importer):
     def iter_records(self, path: Path, options: dict[str, Any],
                      progress: ProgressFn | None = None) -> Iterator[RawRecord]:
         size = path.stat().st_size
-        book = _Workbook(path)
+        book = _Workbook(path, progress=progress)
         try:
-            yield from self._read(book, self._options(book, options), _Columns(), progress, size)
+            yield from self._read(book, self._options(book, options), _Columns(), size)
         finally:
             book.close()
         if progress:

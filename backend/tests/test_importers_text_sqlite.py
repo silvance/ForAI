@@ -84,7 +84,7 @@ def test_text_over_the_limit_is_split_and_says_so(tmp_path: Path, monkeypatch) -
             ("line:1;part:1", "y" * 10), ("line:1;part:2", "y"), ("line:2;part:1", "z" * 10),
             ("line:2;part:2", "z" * 10), ("line:3", "b")], repr(end)
         assert [len(r.warnings) for r in over] == [1, 1, 1, 1, 0]
-    assert TEXT.version == "2"
+    assert TEXT.version == "3"
 
     para = lines(tmp_path, "aaaa\nbbbb\ncccc\n\ndddd\n", unit="paragraph")
     assert [(r.locator, r.fields["text"]) for r in para] == [
@@ -352,11 +352,11 @@ def test_sqlite_a_database_file_runs_nothing(tmp_path: Path) -> None:
     )
     # A default, a check and an index on an expression do not stand in the way of reading rows.
     assert [r.fields["a"] for r in table(path, table="plain")] == ["x"]
-    # A generated column of a harmless built-in function is computed, as SQLite defines it ...
-    assert table(path, table="gen")[0].fields == {"a": "x", "b": "X", "c": "then"}
-    # ... within the limit on one value: 80 million characters from one are not produced.
-    with pytest.raises(ImportError_, match="a value of more than 67,108,864 bytes"):
-        table(path, table="gen_big")
+    # A generated column that is not stored is not computed either, and the record names it.
+    for name, fields in (("gen", {"a": "x", "c": "then"}), ("gen_big", {"a": "x"})):
+        (row,) = table(path, table=name)
+        assert row.fields == fields == row.original
+        assert "hold no stored value and are not read" in row.warnings[0] and "('b')" in row.warnings[0]
     # A default naming a function outside the short list is never computed when rows are
     # read. Whether the table is refused all the same depends on the SQLite library: 3.55
     # asks about the function and the table is refused, with the reason; 3.45 (which
@@ -401,8 +401,9 @@ def test_sqlite_a_schema_is_not_trusted_with_a_function_of_an_application(
         conn.execute("CREATE TABLE gen (a, b GENERATED ALWAYS AS (of_the_application(a)) VIRTUAL)")
         conn.execute("INSERT INTO gen (a) VALUES ('x')")
         conn.commit()
-    with pytest.raises(ImportError_, match="unknown function|no such function"):
-        table(path)
+    # The importer asks for no computed column, so the rows are read without the function.
+    (row,) = table(path)
+    assert row.fields == {"a": "x"} and "not read" in row.warnings[0]
 
     # Now a process in which that function exists, and whose SQLite trusts a schema unless told
     # otherwise. The importer tells it otherwise, and SQLite then refuses the file.
@@ -494,23 +495,17 @@ def test_sqlite_one_row_is_limited_as_well_as_one_value(tmp_path: Path, monkeypa
     got, refusal = read("parts")
     assert [r.fields["a"] for r in got] == ["first"] and kept in refusal
     assert "the stored values of its row 2 have 7,500 bytes together, more than the 6,000" in refusal
-    # Two computed columns: each may be as large as one value, and the row stays within its limit.
-    got, refusal = read("two")
-    assert [(len(r.fields["g0"]), len(r.fields["g1"])) for r in got] == [(1400, 1400), (1800, 1800)]
-    assert not refusal
-    # Five: 1,400 characters in each would be 7,000 in the row, every one within the limit on
-    # a value. What they will give cannot be measured first, so the limit on a value is lower
-    # for this table, and says why.
-    got, refusal = read("five")
-    assert [sum(len(v) for v in r.fields.values()) for r in got] == [4003]
-    assert "a value of more than 1,000 bytes" in refusal and "5 of its columns are computed" in refusal
-    assert "kept within 6,000 bytes together" in refusal and kept in refusal
     # (The preview of one row: the row before the one that cannot be read is there for it too.)
-    preview = SQLITE.preview(path, {"table": "five"}, limit=1)
-    assert [r.fields["n"] for r in preview.records] == ["400"]
-    notes = preview.notes
-    assert any("5 column(s) of this table hold no stored value" in note for note in notes)
-    assert any("One value of this table may have up to 1,000 bytes" in note for note in notes)
+    preview = SQLITE.preview(path, {"table": "parts"}, limit=1)
+    assert [r.fields["a"] for r in preview.records] == ["first"]
+    # Computed columns, whatever they would give: 1,400 characters in each of five would be 7,000
+    # in a row, and nothing could measure that first. They are not computed, and that is said.
+    for name, values, count in (("two", ["700", "900"], 2), ("five", ["400", "700", "1"], 5)):
+        got, refusal = read(name)
+        assert [r.fields for r in got] == [{"n": value} for value in values] and not refusal
+        assert all(f"{count} column(s) of this table hold no stored value" in r.warnings[0] for r in got)
+        notes = SQLITE.preview(path, {"table": name}).notes
+        assert any(f"{count} column(s) of this table hold no stored value" in note for note in notes)
     # A computed column that the file stores is a stored value, and is measured as one.
     got, refusal = read("kept")
     assert [(len(r.fields["a"]), r.fields["s"]) for r in got] == [(900, "K" * 900)] and not refusal
@@ -577,6 +572,11 @@ def test_sqlite_a_small_file_that_claims_a_large_row_is_not_given_the_memory(
     # row's header says, and three values of 100,000 bytes come out of 12,288.
     small = _looping(tmp_path / "small.db", 3, 100_000)
     assert small.stat().st_size == 12288
+    # That is more than a file of this size can hold, so it is said to be damaged and not a record.
+    with pytest.raises(ImportError_, match="its first 1 rows have 300,000 bytes together, more than a file "
+                                           "of 12,288 bytes can hold; pages of the file are used more"):
+        table(small)
+    monkeypatch.setattr(sqlite_table, "_WIDENING", 1_000)
     (row,) = table(small)
     assert [len(value) for value in row.fields.values()] == [100_000] * 3
     assert row.fields["c2"] == "B" * 100_000
@@ -593,6 +593,31 @@ def test_sqlite_a_small_file_that_claims_a_large_row_is_not_given_the_memory(
     monkeypatch.setattr(sqlite_table, "_MEASURES", False)
     with pytest.raises(ImportError_, match="a value of more than 33,554,432 bytes.*cannot measure a row"):
         table(large)
+
+
+def test_sqlite_a_proper_table_of_numbers_is_not_taken_for_pages_used_twice(
+        tmp_path: Path, monkeypatch) -> None:
+    # What a stored byte can become when it is measured: a whole number in a column of real
+    # numbers takes one or two bytes in the file and is given as text with ".0", in a database of
+    # UTF-16 with two bytes a character. A table of nothing else was refused as damaged after
+    # two thirds of its rows, when the bound was four times the file.
+    path = tmp_path / "numbers.db"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA encoding = 'UTF-16le'")
+    names = [f"c{n}" for n in range(200)]
+    conn.execute(f"CREATE TABLE t ({', '.join(name + ' REAL' for name in names)})")
+    conn.executemany(f"INSERT INTO t VALUES ({', '.join('?' * 200)})", [[0.0] * 200] * 3000)
+    conn.commit()
+    measured, = conn.execute(f"SELECT sum({' + '.join(f'octet_length({name})' for name in names)}) FROM t")
+    conn.close()
+    # The file is the case that is meant: nearly six bytes measured for each byte of the file.
+    assert 5 < measured[0] / path.stat().st_size < 6
+    rows = table(path)
+    assert len(rows) == 3000 and rows[-1].fields == dict.fromkeys(names, "0.0")
+    # And the test meets the bound: one below what such a table needs refuses it.
+    monkeypatch.setattr(sqlite_table, "_WIDENING", 5)
+    with pytest.raises(ImportError_, match="pages of the file are used more than once"):
+        table(path)
 
 
 # What an application does that is stopped in the middle of a change: enough rows changed that

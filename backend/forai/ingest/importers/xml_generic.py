@@ -52,6 +52,7 @@ _MAX_PATH = 4000                       # characters of a place: of record_path, 
 _SCAN_ELEMENTS = 50_000                # elements looked at to propose where the records are
 _SCAN_CHARS = 4 * 1024 * 1024          # characters of different places held while doing so
 _MAX_CANDIDATES = 50
+_SPACE = " \t\r\n"                     # what XML calls white space: a no-break space is not
 
 
 class _Progress:
@@ -89,7 +90,7 @@ def _close(node: _Node) -> Any:
     text = "".join(node.mixed)
     if node.children == 0 and not node.content:
         return text
-    if text.strip() or (node.children == 0 and text):
+    if text.strip(_SPACE) or (node.children == 0 and text):
         node.content.append(("#text", text))
     return node.content
 
@@ -132,7 +133,7 @@ def _too_large(line: int, what: str) -> ImportError_:
 
 class XmlImporter(Importer):
     name = "xml_generic"
-    version = "2"
+    version = "3"
     label = "XML (one record per repeated element)"
     extensions = (".xml",)
 
@@ -233,11 +234,11 @@ class XmlImporter(Importer):
                         matching += 1
                     stack.append(name)
                     if nodes:
-                        # Text before a child element is kept unless it is only white space.
+                        # Text before a child element is kept unless it is only XML's white space.
                         before = "".join(nodes[-1].mixed)
                         nodes[-1].children += 1
                         nodes[-1].mixed = []
-                        if before.strip():
+                        if before.strip(_SPACE):
                             nodes[-1].content.append(("#text", before))
                             values += 1
                             size += nodes[-1].length

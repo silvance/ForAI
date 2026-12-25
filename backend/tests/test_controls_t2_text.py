@@ -101,10 +101,10 @@ def test_t2_1d_one_json_record_has_a_limit(tmp_path: Path, monkeypatch) -> None:
     record = json.dumps({"a": "x" * 100_000})
     after = "]"
     path = text_file(tmp_path / "x.json", '[{"a": "first"},', record, after)
-    # Counted from the record's first character to the end of what has been read.
-    monkeypatch.setattr(json_generic, "_MAX_RECORD_CHARS", len(record) + len(after))
+    # Counted from the record's first character to its last.
+    monkeypatch.setattr(json_generic, "_MAX_RECORD_CHARS", len(record))
     assert [len(r.fields["a"]) for r in read(JsonImporter(), path)] == [5, 100_000]
-    monkeypatch.setattr(json_generic, "_MAX_RECORD_CHARS", len(record) + len(after) - 1)
+    monkeypatch.setattr(json_generic, "_MAX_RECORD_CHARS", len(record) - 1)
     kept = refused(JsonImporter(), path, "a single record is larger than")
     assert [r.fields for r in kept] == [{"a": "first"}]
 

@@ -8,7 +8,9 @@ something that belongs here and is missing, that is a defect in this document.
 * **Not validated for casework.** No tool-validation study has been performed. Nothing
   here has been assessed against a laboratory's quality system, ISO/IEC 17025
   requirements, or any court's admissibility standard. The workbench makes no claim of
-  forensic soundness or evidentiary reliability.
+  forensic soundness or evidentiary reliability. There is a procedure with which a
+  laboratory compares its installation with known answers (`VALIDATION.md`); what it does
+  not cover is listed under "The validation procedure" below.
 * **No compatibility with any forensic product is claimed.** The importers read generic
   CSV and JSON. They were developed against synthetic files only. No export from a
   commercial or open-source forensic tool has been tested, and field-mapping suggestions
@@ -84,6 +86,16 @@ changelog and are given only where nothing of the request was changed.
 * One request of exact text reads about 100 million characters a second here, and of a
   regular expression about 45 million; a case with more text than eight seconds hold is
   answered in several requests, and each says how far it got.
+
+**On Windows only a case of 50,000 records has been measured**, by the checks, on a hosted
+Windows Server machine (4 cores, Python 3.12, SQLite 3.49, a disk that flushes in 3 ms): the
+import of six files took 26 s (1,900 records a second; the small files far fewer, because
+each import has a fixed cost of about 4 s there), verification 1.1 s, an export of 86 MiB
+2.3 s, a first page of the record list 10 to 75 ms with a count, a search in the text for a
+word in most records 80 to 150 ms, the first page of the triage queue 70 ms. The job that
+makes the vectors took 114 s for 20,000 passages, of which 92% was waiting for the scripted
+endpoint of the measurement and reading its answers - that says nothing about a model. No
+figure of a larger case exists for Windows: the table above is not a forecast for it.
 
 ## What was run against a real server
 
@@ -365,7 +377,7 @@ Not shown by any of this: anything listed in the table above.
   examiner.
 * **A hostile source file is parsed by this process.** The CSV parser is the Python
   standard library's; the JSON importer uses its own tokenizer and the standard library.
-  Limits apply (upload size, 64 MiB per CSV line, 16 384 cells per row, 200 levels of JSON
+  Limits apply (upload size, 64 MiB per CSV row, 16 384 cells per row, 200 levels of JSON
   nesting, bounded JSON Lines), but a single very large record is still held in memory
   while it is processed, and a file crafted to be slow can slow or stop an import.
 * **Case archives are checked, not trusted - but the check has limits.** Import refuses
@@ -532,8 +544,11 @@ unless configured.
   reason. A binary value is stored as its length and SHA-256 only. Rows come in the
   order the file holds them - by row identifier, or by primary key for a table without
   row identifiers - and a table that SQLite could only read by sorting or through an
-  index is refused. Limits: 64 MiB a value, 128 MiB a row (lower per value for a table
-  with computed columns; the preview says so); a legitimate row near the limit costs
+  index is refused. **A column whose value is not stored but computed by SQLite on
+  reading (a virtual generated column) is not read**; the preview and every record name
+  it, and what it is computed from is in the other columns. Reading ends where a row
+  cannot follow the one before it or the rows are larger than the file (a page used more
+  than once). Limits: 64 MiB a value, 128 MiB a row; a legitimate row near the limit costs
   about two and a half times its size in memory, and a row over it ends the import
   with the rows before it kept. A table with a column name that is not UTF-8 is
   refused; a table of about 2,000 columns fails with SQLite's own message. An infinite
@@ -542,7 +557,7 @@ unless configured.
   SQLite library that comes with Python (3.55 refuses it, 3.45 reads it; the default is
   not computed in either case); a database whose schema uses a function SQLite itself
   calls unsafe is refused whole. **The importer's version names the SQLite library**
-  (`2+sqlite-3.45.1`): the same file read on a machine with another library is, for
+  (`3+sqlite-3.45.1`): the same file read on a machine with another library is, for
   the record, read by another version.
 * **XLSX.** Cells hold what the file stores, not what a spreadsheet program displays:
   numbers are not rounded to their format, a formula's value is whatever the program
@@ -585,7 +600,7 @@ unless configured.
   preview and on every record. A page of more than 256 MiB is refused. **The parser is
   Python's, and its versions read some malformed pages differently** - where a comment
   written `<!-->` or closed with `--!>` ends, among other things. The importer's
-  version names the Python (`2+python-3.12.10`); records after a comment of such a
+  version names the Python (`3+python-3.12.10`); records after a comment of such a
   form carry a warning; other differences (what a `<title>` may hold, `<![` sections)
   are covered only by the version. The Python that Ubuntu ships changes this parser
   without changing its version number, so the version does not pin the behaviour
@@ -781,7 +796,29 @@ unless configured.
   must be chosen manually; a wrong choice produces wrong characters, not an error.
 * CSV rows that are completely empty (`,,,`) are kept as records with a warning; only
   blank lines are skipped. A quoted field that is never closed swallows the rest of the
-  file into one record, which is stored with a warning.
+  file into one record, which is stored with a warning; in the header row it makes the
+  import fail with a reason, because no record would hold what it swallowed. A column's
+  name is kept to 1,024 characters (also in workbooks, databases and the tables of a page):
+  every record it is cut in says so.
+* **An import that was interrupted under an earlier version of its importer cannot be
+  resumed.** With this update that holds for all eleven, which have a new version each
+  (the table in `docs/IMPORTER_DEVELOPMENT.md` lists them): withdraw the
+  dataset and import the file again. Datasets that are complete are not touched.
+* JSON Lines under another name than `.jsonl` or `.ndjson` are recognised by their first
+  two lines, looked for in the first 256 KiB: with a longer first line the mode has to be
+  chosen by hand, or the import fails after the first record.
+* **What generated inputs show** (`backend/tests/test_generated_inputs.py`; the numbers of
+  the long run are in the changelog). Every importer is given files made from fixed seeds -
+  proper ones with a known answer, damaged ones, hostile ones - and holds a list of
+  properties on each. That is a search for defects, and it found some; it is not a proof
+  that none is left. The files are written by the project's own generator, which knows the
+  forms it was taught: none is a file of a forensic tool, an office program or a camera, and
+  a mistake shared by a generator and an importer (both written from the same reading of a
+  format) is not seen. Weaker than for the others is the comparison for PDF (plain lines in
+  one standard font, because how text is put together is the parser's own affair), for HTML
+  (properly written pages only) and for the stored record of e-mail, Word documents,
+  pictures and PDF (its main entries, not all of it). What the SQLite library opens by
+  itself cannot be watched from Python: that nothing appears beside the file is checked.
 * JSON records keep the exact spelling of numbers, repeated keys and escaped characters in
   the stored text. The field-by-field view and the search text are derived from it:
   repeated keys are shown as `key (repeated key, 2)`, and unpaired surrogate escapes are
@@ -1498,6 +1535,34 @@ unless configured.
 * FastAPI depends on the `opentelemetry-api` package. Only the API (no-op interfaces) is
   installed — no SDK and no exporter — so nothing is collected or sent; a test fails if
   that changes.
+
+## The validation procedure
+
+`scripts/validate.py` (`VALIDATION.md`) compares an installation with known answers. What that
+does not cover:
+
+* **No file of a forensic tool is in the data.** It is generated: 20 small files, 295 records.
+  That an importer reads the export of a tool as the tool means it is shown by nothing here;
+  a laboratory adds its own files (`--local`).
+* **The authors of the importers wrote the known answers too.** They were written from what
+  goes into the files and not taken from the software, but a misunderstanding of a format
+  that both share would not show. The way the workbench writes a place in a file or lists an
+  attachment follows this project's own description of it.
+* The formats are read in one or two forms each: no encrypted, damaged or very large file, few
+  encodings, two workbook sheets, no 1904 dates, PNG, JPEG and BMP of the picture formats.
+  Damaged and hostile files are the subject of the test suite, which is not in the bundle.
+* Not run: several examiners at once, accounts, the pages in a browser, triage, translation
+  versions, identity groups, resumed imports, embeddings without `--model`, a case of real size.
+* **Silence on the network is not shown.** The run watches a proxy address and the connections
+  that Python's own socket module reports in the server's process. It does not see other
+  programs, the process that reads PDF files, libraries in another language, or connections
+  that Python's event loop makes on Windows with system calls of its own.
+* That the policy refuses an address on the *public* internet is not tried by the run, so that
+  nothing would be sent if it did not; private addresses, names and malformed addresses are.
+  The test suite covers public ones.
+* `--model` was run against the scripted model only, never against a real server. Whether the
+  answers of a model are right is not looked at by any part of it.
+* Not run on a Windows workstation, and by no laboratory.
 
 ## Deviations from the requested stack
 

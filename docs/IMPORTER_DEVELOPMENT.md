@@ -10,17 +10,17 @@ of any named tool. All but the PDF importer use the Python standard library only
 
 | Name | Version | Reads | Module (`forai/ingest/importers/`) |
 | --- | --- | --- | --- |
-| `csv_generic` | 4 | delimited text (comma, semicolon, tab, pipe) | `csv_generic.py` |
-| `json_generic` | 4 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
-| `text_lines` | 2 | plain text: one record per line, or per paragraph | `text_lines.py` |
-| `sqlite_table` | 2+sqlite-*n* | one table of an SQLite database file | `sqlite_table.py` |
-| `xlsx_sheet` | 3 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
-| `xml_generic` | 2 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
-| `html_text` | 2+python-*n* | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
-| `email_message` | 2+python-*n* | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
-| `docx_paragraphs` | 2 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
-| `pdf_pages` | 2+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
-| `image_files` | 3 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
+| `csv_generic` | 5 | delimited text (comma, semicolon, tab, pipe) | `csv_generic.py` |
+| `json_generic` | 5 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
+| `text_lines` | 3 | plain text: one record per line, or per paragraph | `text_lines.py` |
+| `sqlite_table` | 3+sqlite-*n* | one table of an SQLite database file | `sqlite_table.py` |
+| `xlsx_sheet` | 4 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
+| `xml_generic` | 3 | an XML document: one record per element at a named place | `xml_generic.py` (parser limits in `_xml.py`) |
+| `html_text` | 3+python-*n* | an HTML page: its blocks of text and the rows of its tables | `html_text.py` |
+| `email_message` | 3+python-*n* | one e-mail message (`.eml`) or a mailbox of messages (mbox) | `email_message.py` |
+| `docx_paragraphs` | 3 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
+| `pdf_pages` | 3+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
+| `image_files` | 4 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
 
 A version that ends in the version of a library (`+sqlite-3.45.1`, `+python-3.12.10`,
 `+pypdf-7.4.2`) belongs to an importer whose reading is done by that library and has
@@ -34,18 +34,24 @@ What the built-in importers do, as a reference for a new one:
   alternating zero bytes), Windows-1252 and Latin-1; nothing else. Every cell of every
   row is kept: cells beyond the header get the names `_extra_1`, `_extra_2`, ..., a
   repeated header name gets a suffix, and short, long, all-empty, NUL-bearing and
-  suspiciously long (unbalanced quotation mark) rows carry a warning. A completely empty
-  physical line is not a record. Locators are `row:N;line:A`, or `row:N;line:A-B` when a
+  suspiciously long (unbalanced quotation mark) rows carry a warning. A header row that
+  does not end is an error, not a table without rows. The limits are those of a row, over
+  all lines it goes on; a name longer than 1,024 characters is cut, and every record says
+  so. A completely empty physical line is not a record. Locators are `row:N;line:A`, or `row:N;line:A-B` when a
   quoted record spans several lines of the file.
 * **`json_generic`** never loads a document whole. Its own scanner (`_Scanner`) walks the
   file, cuts out the text of each record at the chosen record path, and only that text
-  is parsed. A file named `.jsonl` or `.ndjson` is always read as JSON Lines. Locators
+  is parsed. A file named `.jsonl` or `.ndjson` is always read as JSON Lines, in the
+  encoding the file has; only a line feed ends a line. The view of a record's fields is
+  limited (a name stands before every value below it), the stored record is not cut.
+  Locators
   are RFC 6901 JSON Pointers (`json:/messages/11`; `json:(whole document)` when the
   document itself is the one record) or `line:N` for JSON Lines. A JSON Lines line that
   is not valid JSON, and a record nested more than 200 levels deep, are kept as one
   unparsed text field with a warning.
 * **`text_lines`** gives each line (or, by option, each run of lines up to an empty line)
-  as one field, `text`. Lines that are empty or only white space are not records; a line
+  as one field, `text`. Lines that are empty or only white space (as Unicode defines it, so
+  not a line of control characters) are not records; a line
   longer than 4 MiB of characters is split, with a warning (a line of exactly that
   length is not). It reads no timestamp out of
   a line: the examiner can map `text` as a timestamp field if the lines begin with one.
@@ -60,7 +66,12 @@ What the built-in importers do, as a reference for a new one:
   value as its length and SHA-256 (its content is not stored), an infinite number as
   such with a warning. Views and virtual tables are listed in the preview and never
   read. SQLite limits a value, not a row: the importer asks for the sizes of a row's
-  stored values before it reads the row (`_ROW_LIMIT`). Rows are read in the order the
+  stored values before it reads the row (`_ROW_LIMIT`). A column that SQLite would
+  compute on reading is named in every record and not read. Pages used more than once are
+  noticed by the row identifiers, by the number of rows and by the bytes of the values,
+  each against what the file can hold (`_WIDENING`: a value is measured as text, and a
+  number stored in one byte can measure six in a database of UTF-16 - a bound of this
+  kind needs the worst *proper* file as a test, not only the hostile one). Rows are read in the order the
   file holds them - row identifiers (`table:<name>;rowid:<n>`), or the primary key of a
   table without them (`table:<name>;row:<i>`) - and never sorted: SQLite's plan is
   checked first. Python's `sqlite3` cursor drops the rows it holds when the next step
@@ -135,6 +146,9 @@ What the built-in importers do, as a reference for a new one:
   stops by itself and says in its notes what it did not do. The labels in locators are
   the importer's (`header1` only where the part is called that, a repeated label gets
   `-2`), and an identifier from the file is in a locator only if it is a number.
+  `paragraph:N` counts the paragraph elements of the part in the order of the file, those
+  inside table cells (which have no record of their own) among them: after three
+  paragraphs and a table of two by two cells comes paragraph 8.
   Locators: `docx:<part>;paragraph:N`, `docx:<part>;paragraph:N;alternative:K`,
   `docx:<part>;table:T;row:R`, each followed by `;comment:I`, `;footnote:I` or
   `;endnote:I` in those parts, and `docx:properties`.
@@ -246,6 +260,26 @@ questions to put to a new one.
   importer's version names the library's, and what is known to differ is said on the
   record.
 * **A test names one outcome.** "Either refused or read" passes whatever the code does.
+
+Generated inputs (below) then found defects in ten of the eleven importers. Most were of
+the kinds above; these are further questions:
+
+* **Is a name written into every record?** A header cell of a megabyte stands in each of a
+  hundred thousand short rows; a number format in every cell that has it; the name of an
+  object before each value below it. Limit what is repeated, not only what is long.
+* **Does a statement of the file make the reader compute?** SQLite wrote out sixty columns
+  that each name the one before twice: 2 to the power of 60 terms. Read what is stored.
+* **Can a structure be named more than once?** A page of a tree by sixty pages above it, a
+  chain of pages by every row: what is given has to stay within what the file can hold.
+* **Does the reader ask for as much memory as it would accept?** `file.read(limit + 1)`
+  sets aside the whole limit for a file of 58 bytes. Ask by the size of the file.
+* **What does `str.strip()` take away?** Also U+001C to U+001F, which are something, and the
+  no-break space, which XML does not call white space.
+* **Where does a piece end that is resolved?** Half of `&#1057;` is another character.
+* **Is an empty result an answer?** A quotation mark that is not closed in the header row
+  made a whole file the name of a column: an import of nothing, called complete.
+* **Is a file let go of when reading it failed?** An exception kept in a variable of a
+  generator keeps that generator, and its open statements, until memory is tidied.
 
 The seventh importer (pictures) was written after this list and reviewed too. What that
 review added:
@@ -413,6 +447,43 @@ Add tests under `backend/tests/` using synthetic files only. Cover at least:
 * memory stays flat on a large generated file (`samples/synthetic/generate.py --scale`);
 * the end-to-end path through the API (`env.ingest(...)` in `tests/conftest.py`) and that
   `original` round-trips exactly.
+
+### Generated inputs
+
+`backend/tests/generated_inputs/` makes files for every importer from a seed, and
+`check.py` there reads each of them in every way the application does and compares. A new
+importer needs its module in that folder before it is merged:
+
+1. `of_<format>.py` with `valid(rng)` and `hostile(rng)`, each returning a `Made`; and
+   `damaged(rng, made)` if damage inside the format's structure (a member of an archive, a
+   page) reaches further than damage to the bytes, which every format gets.
+   * `valid` chooses the records first, then writes the file, and returns both: the records
+     as `Record`s, and in `ends` the byte by which the file holds each one whole, if it is
+     read as a stream - a cut file is then checked to give the records before the cut.
+     Write the expected fields from the documentation of the importer, not with its code. A
+     value the format cannot hold is not written; a comparison is never loosened for it.
+   * `hostile` is a list of kinds, each a few lines: the grammar of the format used against
+     its reader. Small files that ask for much.
+   * Take every choice from `rng` and nothing from a library whose output differs between
+     versions: no `zlib.compress`, no `zipfile`, no `sqlite3`. `common.py` has a ZIP and a
+     DEFLATE writer.
+2. Its name in `FORMATS` (`__init__.py`), and in `LIMITS` (`check.py`) what is measured on a
+   record against which constant of the module, and small values for these constants:
+   every input is read once more with them, so that ordinary files meet the limits.
+3. An entry in `GROWING` (`test_generated_inputs.py`) for whatever can be repeated.
+4. The digests of the first inputs: `python tests/test_generated_inputs.py`, redirected
+   into `tests/data/generated_inputs_first.json`.
+
+Then the long run, from `backend/tests`, some twenty minutes with more than one seed:
+
+```
+python -m generated_inputs <importer> --inputs 1000000 --minutes 8 --seed 1 --keep FOLDER
+```
+
+It prints each input that breaks a property, with the property in square brackets, and
+keeps the file. `FORAI_GENERATED_INPUTS=2000` before `pytest tests/test_generated_inputs.py
+-k properties` does the same through pytest. A defect gets its smallest input as a test of
+its own at the end of `test_generated_inputs.py`, with a sentence saying what went wrong.
 
 Never commit or test with genuine evidence. When sample exports from a real tool are
 supplied for a future importer they must be sanitised first, and the importer's

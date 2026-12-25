@@ -29,29 +29,37 @@ compiles. These stand between it and this process:
   type nor its root page. A virtual table is therefore never opened, however its
   definition is spaced or commented, and whatever is not offered is listed with a reason;
 * one value is limited in size, and so is one row. A file of a few kilobytes can claim a
-  row of gigabytes - by columns that SQLite computes on reading (generated columns), or
-  by a chain of overflow pages that leads back into itself - and SQLite limits a value,
-  not a row. So the sizes of a row's stored values are asked for before the row is: that
-  reads no value, and a row whose values together are over the limit ends the reading.
-  What a computed column will give cannot be asked without computing it; for a table
-  that has such columns the limit on one value is lowered until all of them, with the
-  stored values, stay within the limit on a row. (An SQLite library older than 3.43
-  cannot be asked for sizes at all; with it, no value may be larger than the limit on a
-  row divided by the number of the table's columns. Either lowering is said in the preview.)
+  row of gigabytes, by a chain of overflow pages that leads back into itself - and SQLite
+  limits a value, not a row. So the sizes of a row's stored values are asked for before
+  the row is: that reads no value, and a row whose values together are over the limit ends
+  the reading. (An SQLite library older than 3.43 cannot be asked for sizes; with it, no
+  value may be larger than the limit on a row divided by the number of the table's columns,
+  which the preview says.)
+* a column whose value is not stored, but computed by SQLite whenever a row is read, is
+  not read: no statement here names it. What it computes is written in the file, and no
+  limit of SQLite's holds it - twenty-six columns that each name the one before twice took
+  all the memory of the machine when the table was opened, and one search for a text in
+  another runs for hours in a step that nothing can stop. The preview and every record name
+  such columns; what they are computed from is stored in the columns that are read;
 * a row is only ever read by walking the table as stored. SQLite's plan for the read is
   asked for first, and a table that it would sort, or read through an index, is refused:
   so nothing is gathered in memory, and no text of the file goes into a temporary file
-  (temporary storage is set to memory besides).
+  (temporary storage is set to memory besides);
+* the pages of a table form a tree, and a page can be named by many pages above it: a
+  file of five kilobytes can have more rows than anyone could read, each time the same.
+  The reading ends at the first row whose identifier is not larger than that of the row
+  before, and at a row more than the file has room for. In the same way many rows can go
+  on in one chain of overflow pages; the reading ends when the stored values read are
+  larger together than a file of its size can hold. For the same reason the rows are never
+  counted beforehand, which SQLite does in one step that nothing can stop.
 
-What remains possible: a generated column of harmless built-in functions is computed by
-SQLite as the file defines it, and its value is read like a stored one; the preview says
-how many such columns a table has. And a table without row identifiers that is ordered
+What remains possible: a table without row identifiers that is ordered
 under a collation of the application that wrote it can be opened only if that name is
 known to SQLite: a comparison of bytes is registered under it, which the walk in stored
 order never calls; the preview names it.
 
 The same file can be read differently by another version of the SQLite library (which
-functions it asks about, what it computes), so the importer's version names the library.
+functions it asks about), so the importer's version names the library.
 """
 
 from __future__ import annotations
@@ -77,14 +85,20 @@ _ROW_LIMIT = 2 * _VALUE_LIMIT          # bytes in the values of one row together
 # Whether SQLite can give the size of a value without reading it (octet_length, since 3.43).
 _MEASURES = sqlite3.sqlite_version_info >= (3, 43)
 _MAX_TABLES = 5000                     # names offered as a choice
+_NAME_LIMIT = 1024                     # characters of a name - of a column, of the table - in every record
+_LEAST_ROW = 6                         # bytes a row takes on a page at least: its cell and the pointer to it
+# Bytes of text that one stored byte becomes at most. A value is measured as SQLite would give
+# it, and a number is given as text: 0.0 in a column of real numbers is stored in one byte and
+# measured as three characters, six bytes in a database of UTF-16. Eight, so that no proper
+# file comes near it.
+_WIDENING = 8
 _MAX_STAND_INS = 16                    # collations of the writing application stood in for, per table
 _DEFINITION_READ = 8192                # characters of a stored definition read to see what it defines
 _ROWID_NAMES = ("rowid", "_rowid_", "oid")
 # Built-in functions a column default may name without the table becoming unreadable.
 # SQLite asks the authorizer about these when it compiles the read, although a default
 # is not evaluated by reading; they compute from their arguments or the clock and reach
-# nothing else. (Whether it asks about a function in a generated column depends on the
-# library's version and on the kind of column: for those the untrusted schema is the gate.)
+# nothing else.
 # The importer's own statements use four of them: count, substr, coalesce, octet_length.
 _FUNCTIONS = frozenset((
     "abs", "coalesce", "ifnull", "iif", "nullif", "length", "lower", "upper", "trim", "ltrim",
@@ -113,6 +127,11 @@ class _TooLarge(Exception):
     """A row whose values together are over the limit on one row."""
 
 
+class _Again(Exception):
+    """A row that cannot follow the one before it, or rows larger than the file: a page of the
+    file is used twice."""
+
+
 class _Damaged(str):
     """Text that was not valid UTF-8 in the file; shown with replacement characters."""
 
@@ -135,6 +154,11 @@ def _said(exc: BaseException) -> str:
         return ("SQLite gave a name or a message that is not valid UTF-8 (a column of the table, or "
                 "something the schema names), and it cannot be taken from SQLite here")
     return str(exc)
+
+
+def _brief(name: str) -> str:
+    """A name in a message: a very long one is cut, and says so."""
+    return repr(name) if len(name) <= 200 else f"{name[:200]!r}... (a name of {len(name):,} characters)"
 
 
 def _same_name(one: str, other: str) -> bool:
@@ -219,10 +243,12 @@ def _select(table: str, rowid: str | None, key: list[str], stored: list[str]) ->
     before a way is used."""
     name = _quoted(table)
     source = f"FROM {name} NOT INDEXED"
+    values = ", ".join(f"{name}.{_quoted(column)}" for column in stored)
     size = _sum([f"coalesce(octet_length({name}.{_quoted(column)}), 0)" for column in stored] or ["0"])
     if rowid:
-        return [(f"SELECT {rowid}, * {source} ORDER BY {rowid}", f"SELECT {size} {source} ORDER BY {rowid}")]
-    ways = [(f"SELECT NULL, * {source}", f"SELECT {size} {source}")]
+        source += f" ORDER BY {rowid}"
+        return [(f"SELECT {rowid}, {values} {source}", f"SELECT {size} {source}")]
+    ways = [(f"SELECT NULL, {values} {source}", f"SELECT {size} {source}")]
     if key:
         # A table without row identifiers is stored in the order of its primary key. Asked
         # for by name, because some versions of SQLite read such a table through an index
@@ -239,9 +265,9 @@ class _Reader:
         self.allowed: set[str] = {"sqlite_master", "sqlite_schema"}
         self.table: str | None = None      # the one table whose columns may be listed
         self.limit = _VALUE_LIMIT          # bytes in one value, for the chosen table,
-        self.stored = _ROW_LIMIT           # and in the stored values of one row together
-        self.columns = 0                   # columns of the chosen table,
-        self.computed = 0                  # and how many of them are computed on reading
+        self.columns = 0                   # columns of the chosen table that are read,
+        self.computed: list[str] = []      # and those that are not, because nothing of them is stored
+        self.defaults = 0                  # characters of their defaults, which a row need not store
         self.stand_ins: list[str] = []     # collations registered as a comparison of bytes
         self.names: list[str] = []
         self.rowid: str | None = None
@@ -301,18 +327,19 @@ class _Reader:
                 if not isinstance(name, str) or not isinstance(kind, str):
                     continue
                 if kind == "view":
-                    other.append((name, f"view {name!r} (a stored query; it is not run)"))
+                    other.append((name, f"view {_brief(name)} (a stored query; it is not run)"))
                 elif kind != "table":
                     continue
                 elif isinstance(name, _Damaged):
-                    other.append((name, f"a table whose name is not valid UTF-8, shown as {str(name)!r} "
-                                        "(it cannot be named to SQLite from here)"))
+                    other.append((name, "a table whose name is not valid UTF-8, shown as "
+                                        f"{_brief(str(name))} (it cannot be named to SQLite from here)"))
                 elif isinstance(sql, str) and _VIRTUAL.match(sql):
-                    other.append((name, f"virtual table {name!r} (reading it would run code of a module)"))
+                    other.append((name, f"virtual table {_brief(name)} (reading it would run code of a "
+                                        "module)"))
                 elif name.lower().startswith("sqlite_"):
-                    other.append((name, f"internal table {name!r}"))
+                    other.append((name, f"internal table {_brief(name)}"))
                 elif not _ordinary(name, root, sql):
-                    other.append((name, f"table {name!r} (its stored definition does not begin as a "
+                    other.append((name, f"table {_brief(name)} (its stored definition does not begin as a "
                                         "table's does under that name, so what SQLite would open is "
                                         "not certain)"))
                 else:
@@ -334,24 +361,22 @@ class _Reader:
         except _ERRORS as exc:
             raise ImportError_(self.why(exc)) from exc
         if not info:
-            raise ImportError_(f"table {table!r} is listed in the database, but SQLite finds no table "
+            raise ImportError_(f"table {_brief(table)} is listed in the database, but SQLite finds no table "
                                "of that name in it")
         for column in info:
             if not isinstance(column[1], str) or isinstance(column[1], _Damaged):
                 # Python's SQLite module refuses to run a query that gives such a column.
-                raise ImportError_(f"table {table!r} cannot be read: it has a column whose name is not "
-                                   f"valid UTF-8 (shown as {str(column[1])!r}), and no query can be "
+                raise ImportError_(f"table {_brief(table)} cannot be read: it has a column whose name is not "
+                                   f"valid UTF-8 (shown as {_brief(str(column[1]))}), and no query can be "
                                    "run from here that gives such a column")
         # hidden = 2: a generated column that is not stored, computed when the row is read.
         stored = [column[1] for column in info if column[6] != 2]
-        self.columns, self.computed = len(info), len(info) - len(stored)
-        # SQLite limits one value. The stored values of a row are measured before the row
-        # is read (see _read), so only what is computed needs a share of the row set aside:
-        # each computed value can be as large as the limit on one. Where SQLite cannot
-        # measure, no value at all may be larger than its share of a row.
-        shares = self.computed + 1 if _MEASURES else self.columns
-        self.limit = min(_VALUE_LIMIT, _ROW_LIMIT // shares)
-        self.stored = _ROW_LIMIT - self.computed * self.limit
+        self.names, self.columns = stored, len(stored)
+        self.computed = [column[1] for column in info if column[6] == 2]
+        self.defaults = sum(len(column[4]) for column in info if isinstance(column[4], str))
+        # SQLite limits one value. The values of a row are measured before the row is read (see
+        # _read); where SQLite cannot measure, no value may be larger than its share of a row.
+        self.limit = _VALUE_LIMIT if _MEASURES else min(_VALUE_LIMIT, _ROW_LIMIT // self.columns)
         while True:
             try:
                 # Compiled, not run - and the first statement to open the table: if the
@@ -365,8 +390,9 @@ class _Reader:
                     raise ImportError_(self.why(exc)) from exc
                 if len(self.stand_ins) >= _MAX_STAND_INS:
                     raise ImportError_(
-                        f"table {table!r} cannot be read: it is ordered under more than {_MAX_STAND_INS} "
-                        "collations of the application that wrote it, which are not known here") from exc
+                        f"table {_brief(table)} cannot be read: it is ordered under more than "
+                        f"{_MAX_STAND_INS} collations of the application that wrote it, which are "
+                        "not known here") from exc
                 # The name is registered as a comparison of bytes, so that SQLite will open
                 # the table; reading in stored order compares nothing. On a new connection:
                 # this one has put the table's index aside for good.
@@ -374,13 +400,7 @@ class _Reader:
                 self.conn.close()
                 self.conn = self._connect()
         self.conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, self.limit)
-        try:
-            cursor = self.conn.execute(f"SELECT * FROM {quoted} NOT INDEXED LIMIT 0")
-            self.names = [d[0] for d in cursor.description]
-            cursor.close()
-        except _ERRORS as exc:
-            raise ImportError_(self.why(exc)) from exc
-        lowered = {name.lower() for name in self.names}
+        lowered = {name.lower() for name in (*self.names, *self.computed)}
         self.shadowed = all(alias in lowered for alias in _ROWID_NAMES)
         self.rowid = None
         for alias in _ROWID_NAMES:
@@ -405,7 +425,7 @@ class _Reader:
                 return
             plans += ["; ".join(plan) for plan in steps if not _walks(plan, table)]
         raise ImportError_(
-            f"table {table!r} is not read: SQLite {sqlite3.sqlite_version} would not walk through it "
+            f"table {_brief(table)} is not read: SQLite {sqlite3.sqlite_version} would not walk through it "
             f"as it is stored, but would sort it or read it through an index ({' / '.join(plans)}), "
             "and this importer lets it do neither")
 
@@ -413,21 +433,18 @@ class _Reader:
         table = self.table
         text = _said(exc)
         if isinstance(exc, sqlite3.DataError) and "too big" in text:
-            reason = (f"table {table!r} cannot be read further: it holds a value of more than "
+            reason = (f"table {_brief(table)} cannot be read further: it holds a value of more than "
                       f"{self.limit:,} bytes, which is the limit here")
             if self.limit < _VALUE_LIMIT:
                 reason += f" (lowered for this table: {self.lowered()})"
             return reason
         if "not authorized" in text or "prohibited" in text:
-            return (f"table {table!r} cannot be read: its definition names something that this "
+            return (f"table {_brief(table)} cannot be read: its definition names something that this "
                     f"importer does not let a database file use ({text})")
-        return f"table {table!r} cannot be read: {text}"
+        return f"table {_brief(table)} cannot be read: {text}"
 
     def lowered(self) -> str:
         """Why one value of the chosen table may not be as large as one of another."""
-        if _MEASURES:
-            return (f"{self.computed} of its columns are computed when a row is read, and the values "
-                    f"of one row are kept within {_ROW_LIMIT:,} bytes together")
         return (f"SQLite {sqlite3.sqlite_version} cannot measure a row before reading it, and the "
                 f"values of one row, in {self.columns} columns, are kept within {_ROW_LIMIT:,} bytes "
                 "together")
@@ -446,20 +463,25 @@ def _reader(path: Path) -> Iterator[_Reader]:
 
 
 def _unique(names: list[str]) -> list[str]:
-    """Field names for the columns: as written, a later duplicate told apart."""
-    out: list[str] = []
+    """Field names for the columns: as written, but none longer than ``_NAME_LIMIT``, and a
+    later one that is then the same told apart."""
+    out: dict[str, None] = {}
+    seen: dict[str, int] = {}
     for position, name in enumerate(names):
-        key = name if name else f"column_{position + 1}"
+        key = base = name[:_NAME_LIMIT] if name else f"column_{position + 1}"
+        seen[base] = seen.get(base, 0) + 1
+        if seen[base] > 1:
+            key = f"{base}_{seen[base]}"
         while key in out:
             key = "_" + key
-        out.append(key)
-    return out
+        out[key] = None
+    return list(out)
 
 
 class SqliteTableImporter(Importer):
     name = "sqlite_table"
     # Output for the same file changes with the SQLite library as well as with this code.
-    version = "2+sqlite-" + sqlite3.sqlite_version
+    version = "3+sqlite-" + sqlite3.sqlite_version
     label = "SQLite database (one table)"
     extensions = (".db", ".sqlite", ".sqlite3", ".sqlitedb", ".db3")
     part_options = ("table",)
@@ -501,55 +523,91 @@ class SqliteTableImporter(Importer):
             if found is not None:
                 found.update(table=table, tables=tables, other=other, fields=keys,
                              wal=head[18:20] == b"\x02\x02", rowid=reader.rowid is not None,
-                             shadowed=reader.shadowed, computed=reader.computed, limit=reader.limit,
+                             shadowed=reader.shadowed, computed=len(reader.computed), limit=reader.limit,
                              lowered=reader.lowered(), stand_ins=list(reader.stand_ins))
+            long = [name for name in reader.names if len(name) > _NAME_LIMIT]
+            about = [f"the names of {len(long)} column(s) are longer than {_NAME_LIMIT:,} characters and are "
+                     "cut here; the definition of the table in the file has them whole"] if long else []
+            if reader.computed:
+                shown = ", ".join(_brief(name) for name in reader.computed[:5])
+                about.append(f"{len(reader.computed)} column(s) of this table hold no stored value and are "
+                             f"not read: SQLite would compute them from the other columns ({shown}"
+                             + (", ...)" if len(reader.computed) > 5 else ")"))
+            short = table[:_NAME_LIMIT]    # as the locators give the table's name
             index = measured = 0           # rows handed out; rows found to be within the limit
+            passed = 0                     # bytes of the values of the rows measured
+            before: int | None = None      # the identifier of the last row handed out
             failure: Exception | None = None
             reason = ""
 
             def within(entry: Any) -> bool:
-                return not (isinstance(entry[0], int) and entry[0] > reader.stored)
+                return not (isinstance(entry[0], int) and entry[0] > _ROW_LIMIT)
 
+            def follows(row: tuple[Any, ...]) -> bool:
+                """Whether a row can come after the one before it in a table that is one."""
+                nonlocal before
+                if (index + 1) * _LEAST_ROW > size:
+                    return False
+                if reader.rowid and isinstance(row[0], int):
+                    if before is not None and row[0] <= before:
+                        return False
+                    before = row[0]
+                return True
+
+            cursor: sqlite3.Cursor | None = None
+            sizes: sqlite3.Cursor | None = None
             try:
                 sizes = reader.conn.execute(reader.sizes) if reader.sizes else None
 
                 def measure() -> None:
                     """The size of the row after the last one measured, if there is one."""
-                    nonlocal measured
+                    nonlocal measured, passed
                     entry = next(sizes, None) if sizes is not None else (0,)
                     if entry is None:
                         return
                     if not within(entry):
                         raise _TooLarge(
-                            f"table {table!r} cannot be read further: the stored values of its row "
+                            f"table {_brief(table)} cannot be read further: the stored values of its row "
                             f"{measured + 1} have {entry[0]:,} bytes together, more than the "
-                            f"{reader.stored:,} that they may have here" + (
-                                f" ({reader.lowered()})" if reader.stored < _ROW_LIMIT else ""))
+                            f"{_ROW_LIMIT:,} that they may have here")
+                    passed += entry[0] if isinstance(entry[0], int) else 0
+                    if passed > _WIDENING * (size + (measured + 1) * reader.defaults):
+                        raise _Again(f"table {_brief(table)} cannot be read further: the values of its first "
+                                     f"{measured + 1} rows have {passed:,} bytes together, more than a file "
+                                     f"of {size:,} bytes can hold; pages of the file are used more than once")
                     measured += 1
 
                 # Python's SQLite module has SQLite read a row one step before it hands that
                 # row out, so a row is measured before the step that reads it.
                 measure()
                 cursor = reader.conn.execute(reader.rows)
-                total = 0
-                if progress and found is None:
-                    total = max(1, reader.conn.execute(
-                        f"SELECT COUNT(*) FROM {_quoted(table)} NOT INDEXED").fetchone()[0])
                 while measured > index:
                     measure()
                     row = next(cursor, None)
                     if row is None:
                         break
+                    if not follows(row):
+                        raise _Again(f"table {_brief(table)} cannot be read further: after row {index} comes "
+                                     "one that cannot follow it (rows stand in the order of their "
+                                     "identifiers, and no more of them than the file has room for); a page "
+                                     "of the table is used more than once")
                     index += 1
-                    yield self._record(table, keys, row, index)
+                    yield self._record(short, keys, row, index, about)
                     if progress and index % 1000 == 0:
-                        progress(min(size, size * index // total))
-            except _TooLarge as exc:
+                        progress(min(size, max(passed, index * _LEAST_ROW)))
+            except (_TooLarge, _Again) as exc:
                 failure, reason = exc, str(exc) + "; "
             except _ERRORS as exc:
                 over = isinstance(exc, sqlite3.DataError) and "too big" in str(exc)
                 failure = exc
                 reason = reader.why(exc) + ("; " if over else "; the database may be damaged, and ")
+            finally:
+                # Now, and not when memory is tidied: SQLite keeps the file open as long as a
+                # statement is, also after its connection was closed, and what is kept of a
+                # failure keeps the statements. (On Windows such a file cannot be deleted.)
+                for one in (cursor, sizes):
+                    if one is not None:
+                        one.close()
             if failure is not None:
                 # When a step to the next row fails, Python's SQLite module drops what it had
                 # in hand: the last row that could be read, and before that the size of the
@@ -557,6 +615,8 @@ class SqliteTableImporter(Importer):
                 # Each is asked for again alone - measured, then read - so that no step
                 # follows it; the first that cannot be read ends this.
                 for _ in range(2):
+                    if isinstance(failure, _Again) and index >= measured:
+                        break
                     alone = f" LIMIT 1 OFFSET {index}"
                     try:
                         entry = reader.conn.execute(reader.sizes + alone).fetchone() if reader.sizes else (0,)
@@ -565,19 +625,21 @@ class SqliteTableImporter(Importer):
                         row = reader.conn.execute(reader.rows + alone).fetchone()
                     except _ERRORS:
                         break
-                    if row is None:
+                    if row is None or not follows(row):
                         break
                     index += 1
-                    yield self._record(table, keys, row, index)
+                    yield self._record(short, keys, row, index, about)
+            if failure is not None:
                 raise ImportError_(reason + "the rows read before this point are kept") from failure
         if progress:
             progress(size)
 
     @staticmethod
-    def _record(table: str, keys: list[str], row: tuple[Any, ...], index: int) -> RawRecord:
+    def _record(table: str, keys: list[str], row: tuple[Any, ...], index: int,
+                about: list[str]) -> RawRecord:
         fields: dict[str, str] = {}
         original: dict[str, Any] = {}
-        warnings: list[str] = []
+        warnings = list(about)
         damaged = binary = infinite = False
         for key, value in zip(keys, row[1:], strict=True):
             if value is None:
@@ -621,7 +683,7 @@ class SqliteTableImporter(Importer):
             if len(records) >= limit:
                 break
         tables = found["tables"]
-        notes = [f"Rows of table {found['table']!r}. The database has {len(tables)} table(s) that can "
+        notes = [f"Rows of table {_brief(found['table'])}. The database has {len(tables)} table(s) that can "
                  "be read; each is imported as a dataset of its own."]
         if len(tables) > _MAX_TABLES:
             notes.append(f"Only the first {_MAX_TABLES} table names, in the order of the names, are "
@@ -651,12 +713,12 @@ class SqliteTableImporter(Importer):
             notes.append("This table is ordered under a collation of the application that wrote it, "
                          "which is not known here: " + ", ".join(repr(n) for n in found["stand_ins"])
                          + ". Its rows are read in the order in which that application stored them; "
-                         "nothing is compared or sorted here. Should a column of the table be computed "
-                         "with that collation, bytes are compared in its place.")
+                         "nothing is compared or sorted here.")
         if found["computed"]:
-            notes.append(f"{found['computed']} column(s) of this table hold no stored value: SQLite "
-                         "computes them from the rest of the row when it is read, as the file defines "
-                         "them.")
+            notes.append(f"{found['computed']} column(s) of this table hold no stored value: SQLite would "
+                         "compute them from the rest of the row, as the file defines them. They are not "
+                         "read, because what a file defines can take any time and memory; every record "
+                         "names them.")
         if found["limit"] < _VALUE_LIMIT:
             notes.append(f"One value of this table may have up to {found['limit']:,} bytes, and reading "
                          f"ends at a larger one: {found['lowered']}.")

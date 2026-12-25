@@ -700,7 +700,9 @@ def _webp(data: bytes, picture: Picture) -> None:
         body, whole = b"", ""
         if name in (b"VP8X", b"VP8 ", b"VP8L", b"ANMF"):
             body = data[position + 8:position + 8 + min(length, 32)]
-        elif name in (b"EXIF", b"XMP "):
+        elif name == b"EXIF":             # (whole, as in a PNG file: its values are limited one by one)
+            body = data[position + 8:position + 8 + length]
+        elif name == b"XMP ":
             body = data[position + 8:position + 8 + min(length, _MAX_TEXT * 4)]
             whole = f"{length:,} bytes" if length > _MAX_TEXT * 4 else ""
         # Every size the file states counts: the first is the picture's, and the largest

@@ -10,6 +10,7 @@ escape stays as written.
 from __future__ import annotations
 
 import codecs
+import io
 import json
 import re
 from collections.abc import Iterator
@@ -17,21 +18,28 @@ from pathlib import Path
 from typing import Any
 
 from forai.ingest.base import (
+    NO_MARK,
+    WHITE_SPACE,
     Importer,
     ImportError_,
     Preview,
     ProgressFn,
     RawRecord,
     SniffResult,
+    unmarked_utf16,
     utf16_without_bom,
 )
+from forai.ingest.importers.csv_generic import _CountingReader
 from forai.ingest.registry import register
 from forai.util import Pairs, RawNumber, dumps_preserving, has_surrogate, replace_surrogates
 
 _FLATTEN_DEPTH = 24                     # deeper objects appear as JSON text in the field view
 _MAX_NESTING = 200                      # deeper records are kept as unparsed text
 _MAX_RECORD_CHARS = 256 * 1024 * 1024   # one record (or one JSON Lines line)
+_MAX_OPEN = 1_000_000                   # arrays and objects open at once around the records
+_VIEW_LIMIT = 32 * 1024 * 1024          # characters of the field view of one record, names and values
 _SCAN_TOKENS = 200_000                  # how far the search for record arrays looks
+_HEAD = 256 * 1024                      # bytes looked at to see what kind of file this is
 _RAW_FIELD_CHARS = 100_000
 _ENCODINGS = ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be")
 
@@ -46,11 +54,19 @@ def _encoding(head: bytes) -> str:
         return "utf-8-sig"
     if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return "utf-16"
-    return utf16_without_bom(head) or "utf-8"
+    found = utf16_without_bom(head)
+    # JSON begins with a character of ASCII: a file that does not begin like one in UTF-16 is not,
+    # whatever stands further on (two files put together, of which only the second is).
+    if found and head[:2].find(b"\x00") == (1 if found == "utf-16-le" else 0):
+        return found
+    return "utf-8"
 
 
 class _SyntaxError(Exception):
     pass
+
+
+_RECORD_TOO_LARGE = f"a single record is larger than {_MAX_RECORD_CHARS:,} characters"
 
 
 class _Scanner:
@@ -88,8 +104,6 @@ class _Scanner:
             if self._keep is not None:
                 self._keep -= base
         self._buf += text
-        if self._keep is not None and len(self._buf) - self._keep > _MAX_RECORD_CHARS:
-            raise ImportError_(f"a single record is larger than {_MAX_RECORD_CHARS:,} characters")
 
     def _token(self) -> tuple[str, int, int] | None:
         """The next token as ``(kind, start, end)``: kind is the punctuation character,
@@ -111,6 +125,13 @@ class _Scanner:
                 if self._buf[self._pos:].strip(" \t\r\n"):
                     raise _SyntaxError("the document ends inside a string")
                 return None
+            # What is held from the record's beginning on, or from the unfinished token's if it is
+            # outside the records, is measured before more is read: it is all of one thing.
+            if self._keep is not None and len(self._buf) - self._keep > _MAX_RECORD_CHARS:
+                raise ImportError_(_RECORD_TOO_LARGE)
+            if self._keep is None and len(self._buf) - self._pos > _MAX_RECORD_CHARS:
+                raise ImportError_(f"a single value outside the records is larger than {_MAX_RECORD_CHARS:,} "
+                                   "characters")
             self._fill(size)
             size = min(size * 2, 1 << 24)  # doubles, so one huge token is not rescanned forever
 
@@ -152,6 +173,8 @@ class _Scanner:
                     depth -= 1
                     if depth == 0:
                         assert self._keep is not None
+                        if end - self._keep > _MAX_RECORD_CHARS:
+                            raise ImportError_(_RECORD_TOO_LARGE)
                         text = self._buf[self._keep:end]
                         self._keep = None
                         yield pointer, text
@@ -202,11 +225,15 @@ class _Scanner:
                         child: str | None = None
                         if kind == "[" and prefix is not None and len(stack) < max_depth:
                             child = f"{prefix}.item" if prefix else "item"
+                        if len(stack) >= _MAX_OPEN:
+                            raise _SyntaxError(f"more than {_MAX_OPEN:,} arrays and objects are open at once")
                         stack.append([kind, "first", child, 0 if kind == "[" else None])
                 else:
                     if kind == "x" and not _SCALAR.fullmatch(self._buf, start, end):
                         raise _SyntaxError(f"unexpected text {self._buf[start:end][:40]!r}")
                     if is_record:
+                        if end - start > _MAX_RECORD_CHARS:
+                            raise ImportError_(_RECORD_TOO_LARGE)
                         yield _pointer(stack), self._buf[start:end]
                     after_value()
             else:
@@ -247,27 +274,49 @@ def _text(value: Any) -> str | None:
     return dumps_preserving(value)
 
 
+class _Full(Exception):
+    """The field view of a record holds as much as it may."""
+
+
 def flatten(record: Any) -> dict[str, str]:
+    return view_of(record)[0]
+
+
+def view_of(record: Any) -> tuple[dict[str, str], bool]:
     """Flat ``dotted.path -> text`` view of a JSON value, used for mapping and search.
 
     Null values are omitted; lists are kept as JSON text (their original form remains in
     the stored record). A path is never reused: if two values would get the same name
     (a key that itself contains a dot, a repeated key, an empty key) the later one gets
-    a numeric suffix, so every value stays searchable."""
+    a numeric suffix, so every value stays searchable.
+
+    The view is limited, and whether it was cut short is the second thing returned: a name
+    is written once in the file and into the path of every value below it, so a record of
+    two megabytes could have a view of gigabytes."""
     out: dict[str, str] = {}
+    reached: dict[str, int] = {}        # how far the search for a free suffix of a name has come
+    size = 0
 
     def put(name: str, text: str) -> None:
+        nonlocal size
         name = name or "value"
-        unique, suffix = name, 1
+        unique, suffix = name, reached.get(name, 1)
         while unique in out:
             suffix += 1
             unique = f"{name}_{suffix}"
+        if suffix > 1:
+            reached[name] = suffix
+        size += len(unique) + len(text)
+        if size > _VIEW_LIMIT:
+            raise _Full
         out[unique] = text
 
     def walk(value: Any, prefix: str, depth: int) -> None:
         if isinstance(value, (dict, Pairs)) and value and depth < _FLATTEN_DEPTH:
             for key, item in (value if isinstance(value, Pairs) else value.items()):
                 segment = str(key) if key != "" else "(empty key)"
+                if len(prefix) + len(segment) > _VIEW_LIMIT:
+                    raise _Full
                 walk(item, f"{prefix}.{segment}" if prefix else segment, depth + 1)
         elif isinstance(value, list) and not isinstance(value, Pairs) and value and all(
                 not isinstance(v, (dict, list)) for v in value):
@@ -277,15 +326,19 @@ def flatten(record: Any) -> dict[str, str]:
             if text is not None and not (isinstance(value, (dict, list)) and not value):
                 put(prefix, text)
 
-    walk(record, "", 0)
-    return out
+    try:
+        walk(record, "", 0)
+    except _Full:
+        return out, True
+    return out, False
 
 
 def parse_record(text: str, locator: str) -> RawRecord:
     """Parse the text of one record. Raises ``ValueError`` if it is not valid JSON."""
     if text.count("[") + text.count("{") > _MAX_NESTING and _nesting(text) > _MAX_NESTING:
-        return _unparsed(text, locator, f"nested more than {_MAX_NESTING} levels deep")
-    duplicates: list[str] = []
+        return _unparsed(text, locator, f"nested more than {_MAX_NESTING} levels deep; "
+                         "kept as unparsed text")
+    duplicates: dict[str, None] = {}        # in the order they are met
     constants: list[str] = []
 
     def pairs(items: list[tuple[str, Any]]) -> Any:
@@ -294,8 +347,8 @@ def parse_record(text: str, locator: str) -> RawRecord:
             return dict(items)
         seen: set[str] = set()
         for key, _ in items:
-            if key in seen and key not in duplicates:
-                duplicates.append(key)
+            if key in seen:
+                duplicates[key] = None
             seen.add(key)
         return Pairs(items)
 
@@ -307,23 +360,30 @@ def parse_record(text: str, locator: str) -> RawRecord:
         value = json.loads(text, object_pairs_hook=pairs, parse_int=RawNumber,
                            parse_float=RawNumber, parse_constant=constant)
     except RecursionError:
-        return _unparsed(text, locator, "nested too deeply to be read")
+        return _unparsed(text, locator, "nested too deeply to be read; kept as unparsed text")
     warnings = [] if isinstance(value, (dict, Pairs)) else ["record is not a JSON object"]
     if duplicates:
-        shown = ", ".join(repr(replace_surrogates(k)) for k in duplicates[:5])
+        shown = ", ".join(repr(replace_surrogates(k)) for k in list(duplicates)[:5])
         warnings.append(f"an object repeats a key ({shown}): every value is kept in the stored "
                         "record; in the field list the later ones have a numeric suffix")
     if constants:
         warnings.append(f"non-standard value {', '.join(sorted(set(constants)))} "
                         "(not valid JSON); stored as text")
-    fields = flatten(value)
+    fields, short = view_of(value)
+    if short:
+        warnings.append(f"the fields of this record are longer than {_VIEW_LIMIT:,} characters with their "
+                        f"names: only the first {len(fields):,} are given and searchable (the stored record "
+                        "is complete)")
     if "\\u" in text and any(has_surrogate(k) or has_surrogate(v) for k, v in fields.items()):
         cleaned: dict[str, str] = {}
+        met: dict[str, int] = {}
         for key, item in fields.items():
-            name, suffix = replace_surrogates(key), 1
+            base = name = replace_surrogates(key)
+            suffix = met.get(base, 1)
             while name in cleaned:
                 suffix += 1
-                name = f"{replace_surrogates(key)}_{suffix}"
+                name = f"{base}_{suffix}"
+            met[base] = suffix
             cleaned[name] = replace_surrogates(item)
         fields = cleaned
         warnings.append("contains an unpaired UTF-16 surrogate escape (for example half of an "
@@ -334,20 +394,20 @@ def parse_record(text: str, locator: str) -> RawRecord:
     return RawRecord(locator=locator, fields=fields, original=value, warnings=warnings)
 
 
-def _unparsed(text: str, locator: str, why: str) -> RawRecord:
+def _unparsed(text: str, locator: str, why: str, name: str = "_raw_json") -> RawRecord:
     # Keep the text: a record that cannot be parsed is still evidence of something.
     shown = text if len(text) <= _RAW_FIELD_CHARS else text[:_RAW_FIELD_CHARS]
-    warnings = [f"{why}; kept as unparsed text"]
+    warnings = [why]
     if len(text) > _RAW_FIELD_CHARS:
         warnings.append(f"only the first {_RAW_FIELD_CHARS:,} characters are searchable "
                         "(the stored record is complete)")
-    return RawRecord(locator=locator, fields={"_raw_json": replace_surrogates(shown)},
-                     original={"_raw_json": text}, warnings=warnings)
+    return RawRecord(locator=locator, fields={name: replace_surrogates(shown)},
+                     original={name: text}, warnings=warnings)
 
 
 class JsonImporter(Importer):
     name = "json_generic"
-    version = "4"
+    version = "5"
     label = "JSON / JSON Lines"
     extensions = (".json", ".jsonl", ".ndjson")
 
@@ -357,28 +417,37 @@ class JsonImporter(Importer):
         if not text or text[0] not in "{[":
             return None
         suffix = path.suffix.lower()
-        fmt = "jsonl" if self._looks_like_jsonl(text) else "json"
+        fmt = "jsonl" if self._looks_like_jsonl(text, len(head) < _HEAD) else "json"
         return SniffResult(confidence=0.9 if suffix in self.extensions else 0.7, format=fmt,
                            encoding=encoding)
 
     @staticmethod
-    def _looks_like_jsonl(text: str) -> bool:
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        if len(lines) < 2 or not lines[0].lstrip().startswith("{"):
+    def _looks_like_jsonl(text: str, whole: bool) -> bool:
+        """Whether the first two lines are objects. Only a line feed ends a line: U+2028 and
+        the like may stand inside a string. ``whole``: the text is all of the file, so that
+        its last line is not one that was cut."""
+        lines = text.split("\n")
+        cut = None if whole else lines.pop()
+        lines = [ln for ln in lines if ln.strip()]
+        if not lines or not lines[0].lstrip().startswith("{"):
+            return False
+        if len(lines) < 2 and not (cut and cut.lstrip().startswith("{")):
             return False
         for line in lines[:2]:
             try:
-                json.loads(line)
+                # (Numbers are left as text: Python refuses to turn one of 5,000 digits into a number.)
+                json.loads(line, parse_int=str, parse_float=str)
             except RecursionError:
                 continue  # too deeply nested to check here; it is still one value per line
             except ValueError:
                 return False
         return True
 
-    def _candidates(self, path: Path, encoding: str) -> list[str]:
+    def _candidates(self, path: Path, encoding: str, progress: ProgressFn | None) -> list[str]:
         """Paths of arrays that contain objects, found near the start of the document."""
         found: list[str] = []
-        scanner = _Scanner(path, encoding, None)
+        # (Nothing is read for a record yet: progress is reported so that an import can be stopped here.)
+        scanner = _Scanner(path, encoding, (lambda _count: progress(0)) if progress else None)
         try:
             for _ in scanner.scan(None, found, _SCAN_TOKENS):
                 pass
@@ -389,22 +458,25 @@ class JsonImporter(Importer):
         found.sort(key=lambda p: p.count("."))
         return found
 
-    def _options(self, path: Path, options: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    def _options(self, path: Path, options: dict[str, Any],
+                 progress: ProgressFn | None = None) -> tuple[dict[str, Any], list[str]]:
         with open(path, "rb") as fh:
-            head = fh.read(256 * 1024)
+            head = fh.read(_HEAD)
         encoding = options.get("encoding") or _encoding(head)
         if encoding not in _ENCODINGS:
             raise ImportError_(f"unsupported encoding {encoding!r}")
+        if unmarked_utf16(encoding, head):
+            raise ImportError_(NO_MARK)
         text = head.decode(encoding, errors="replace").lstrip("\ufeff \t\r\n")
         by_name = path.suffix.lower() in (".jsonl", ".ndjson")
-        mode = options.get("mode") or ("jsonl" if by_name or self._looks_like_jsonl(text)
+        mode = options.get("mode") or ("jsonl" if by_name or self._looks_like_jsonl(text, len(head) < _HEAD)
                                        else "document")
         if mode not in ("jsonl", "document"):
             raise ImportError_("mode must be 'jsonl' or 'document'")
         candidates: list[str] = []
         record_path = options.get("record_path")
         if mode == "document":
-            candidates = self._candidates(path, encoding)
+            candidates = self._candidates(path, encoding, progress)
             if record_path is None:
                 record_path = candidates[0] if candidates else ""
             if not isinstance(record_path, str) or len(record_path) > 500:
@@ -416,7 +488,7 @@ class JsonImporter(Importer):
     def _read(self, path: Path, opts: dict[str, Any],
               progress: ProgressFn | None) -> Iterator[RawRecord]:
         if opts["mode"] == "jsonl":
-            yield from self._read_lines(path, progress)
+            yield from self._read_lines(path, opts["encoding"], progress)
             return
         scanner = _Scanner(path, opts["encoding"], progress)
         try:
@@ -430,55 +502,54 @@ class JsonImporter(Importer):
         finally:
             scanner.close()
 
-    def _read_lines(self, path: Path, progress: ProgressFn | None) -> Iterator[RawRecord]:
-        read = 0
+    def _read_lines(self, path: Path, encoding: str, progress: ProgressFn | None) -> Iterator[RawRecord]:
         number = 0
-        with open(path, "rb") as fh:
-            while True:
-                raw = fh.readline(_MAX_RECORD_CHARS + 1)
-                if not raw:
-                    break
-                number += 1
-                if len(raw) > _MAX_RECORD_CHARS:
-                    raise ImportError_(f"line {number} is longer than {_MAX_RECORD_CHARS:,} bytes; "
-                                       "this is not a JSON Lines file this importer can read")
-                read += len(raw)
-                if progress:
-                    progress(read)
-                line = raw.decode("utf-8-sig" if number == 1 else "utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    yield parse_record(line, f"line:{number}")
-                except ValueError as exc:
-                    # Keep the line: an unparseable record is still evidence of something.
-                    yield RawRecord(locator=f"line:{number}",
-                                    fields={"_raw_line": replace_surrogates(line)},
-                                    original={"_raw_line": line},
-                                    warnings=[f"line is not valid JSON: {exc}"])
+        with open(path, "rb") as binary:
+            # newline="\n": a line feed ends a line and nothing else does.
+            counting = _CountingReader(binary, progress)
+            lines = io.TextIOWrapper(io.BufferedReader(counting, buffer_size=1 << 16),
+                                     encoding=encoding, errors="replace", newline="\n")
+            try:
+                while True:
+                    raw = lines.readline(_MAX_RECORD_CHARS + 1)
+                    if not raw:
+                        break
+                    number += 1
+                    if len(raw) > _MAX_RECORD_CHARS:
+                        raise ImportError_(f"line {number} is longer than {_MAX_RECORD_CHARS:,} characters; "
+                                           "this is not a JSON Lines file this importer can read")
+                    if number == 1:
+                        raw = raw.removeprefix("\ufeff")
+                    line = raw.strip()
+                    if not line:
+                        if not raw.strip(WHITE_SPACE):
+                            continue
+                        line = raw.rstrip("\r\n")    # control characters, which strip() takes for white space
+                    try:
+                        yield parse_record(line, f"line:{number}")
+                    except ValueError as exc:
+                        yield _unparsed(line, f"line:{number}", f"line is not valid JSON: {exc}", "_raw_line")
+            finally:
+                lines.detach()
 
     def preview(self, path: Path, options: dict[str, Any], limit: int = 25) -> Preview:
         opts, candidates = self._options(path, options)
         records: list[RawRecord] = []
-        fields: list[str] = []
+        fields: dict[str, None] = {}
         for record in self._read(path, opts, None):
-            for key in record.fields:
-                if key not in fields:
-                    fields.append(key)
+            fields.update(dict.fromkeys(record.fields))
             records.append(record)
             if len(records) >= limit:
                 break
         notes: list[str] = []
         if opts["mode"] == "document" and not candidates:
             notes.append("No array of objects was found; the document is treated as one record.")
-        if opts["mode"] == "jsonl" and opts["encoding"] != "utf-8":
-            notes.append("JSON Lines files are read as UTF-8.")
-        return Preview(fields=fields, records=records, options=opts, notes=notes,
+        return Preview(fields=list(fields), records=records, options=opts, notes=notes,
                        choices={"record_path": candidates, "mode": ["document", "jsonl"]})
 
     def iter_records(self, path: Path, options: dict[str, Any],
                      progress: ProgressFn | None = None) -> Iterator[RawRecord]:
-        opts, _ = self._options(path, options)
+        opts, _ = self._options(path, options, progress)
         return self._read(path, opts, progress)
 
 

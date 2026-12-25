@@ -5,8 +5,8 @@ fetched: it is parsed with the standard library's tolerant parser and its text t
 
 * Every row of every table is a record; the cells of the table's first row name the
   fields (an option turns that off). A first row that is its table's only row, or that
-  holds addresses, is a record as well (``row:0``, fields ``column_N``): what it holds
-  would otherwise be in no record.
+  holds addresses or a text too long for a name, is a record as well (``row:0``, fields
+  ``column_N``): what it holds would otherwise be in no record.
 * Every other block of text (a paragraph, a heading, a list item …) is a record with the
   field ``text``.
 
@@ -46,8 +46,17 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
-from forai.ingest.importers.csv_generic import _ENCODINGS, detect_encoding
+from forai.ingest.base import (
+    NO_MARK,
+    Importer,
+    ImportError_,
+    Preview,
+    ProgressFn,
+    RawRecord,
+    SniffResult,
+    unmarked_utf16,
+)
+from forai.ingest.importers.csv_generic import _ENCODINGS, detect_encoding, names_of
 from forai.ingest.registry import register
 from forai.util import has_surrogate, replace_surrogates
 
@@ -57,6 +66,8 @@ _FILE_LIMIT = 256 * 1024 * 1024
 _RECORD_LIMIT = 4 * 1024 * 1024        # characters in one block of text or one cell
 _ROW_LIMIT = 16 * _RECORD_LIMIT        # characters in the cells and addresses of one table row
 _MAX_CELLS = 16_384
+_NAME_LIMIT = 1024                     # characters of the name a table's first row gives a field
+_REFERENCE = 34                        # characters from an "&" on that may still become a reference
 _MAX_TABLE_DEPTH = 64
 _BLOCK = 1 << 16
 _TEXT_HELD = 4 * _BLOCK                # characters of text the parser may keep back (see _Reader._parse)
@@ -140,29 +151,6 @@ def _keeps_ascii(codec: str) -> bool:
         return False
 
 
-def _names(row: list[str]) -> list[str]:
-    """The names ``csv_generic._headers`` gives the cells of a first row - an empty name
-    becomes ``column_N``, a repeated one gets a number no other cell has - found without
-    trying, for each repetition, the numbers its earlier repetitions were given."""
-    literal = {cell for cell in row if cell.strip()}
-    names: list[str] = []
-    used: set[str] = set()
-    reached: dict[str, int] = {}
-    for index, cell in enumerate(row):
-        blank = not cell.strip()
-        base = f"column_{index + 1}" if blank else cell
-        suffix = 1 if blank else reached.get(cell, 1)
-        name = base if suffix == 1 else f"{base}_{suffix}"
-        while name in used or (name != cell and name in literal):
-            suffix += 1
-            name = f"{base}_{suffix}"
-        if not blank:
-            reached[cell] = suffix
-        used.add(name)
-        names.append(name)
-    return names
-
-
 class _Pieces:
     """The text of one block or cell as it arrives: its pieces and, for each, whether it
     is kept as written. Two flat sequences, because a hostile page is millions of pieces
@@ -193,13 +181,14 @@ class _Pieces:
 
 
 class _Table:
-    __slots__ = ("cell", "cell_line", "cells", "first", "header", "links", "names", "number", "row",
+    __slots__ = ("about", "cell", "cell_line", "cells", "first", "header", "links", "names", "number", "row",
                  "row_line", "size")
 
     def __init__(self, number: int):
         self.number = number
         self.header: list[str] | None = None
         self.names: frozenset[str] = frozenset()
+        self.about: list[str] = []          # what every row says about the names
         self.first: tuple[list[str], int] | None = None     # the first row, while it is the only one
         self.row = 0
         self.cells: list[str] | None = None
@@ -262,8 +251,12 @@ class _Reader(HTMLParser):
                 # Text is kept back while an "&" near its end may begin a character
                 # reference, and all of it is then resolved at once, in thirty times its
                 # size of memory. Text in which that has gone on for this long is made to
-                # come out: a reference cut in two here stays as it is written.
+                # come out - all but the reference that may be cut in two at its end: read as
+                # two pieces, half of "&#1057;" is another character and "7;" is text.
+                begins = held.rfind("&", len(held) - _REFERENCE)
+                self.rawdata = held[:begins] if begins > 0 else held
                 super().close()
+                self.rawdata = held[begins:] if begins > 0 else ""
             if last:
                 self._closing = True
                 self.close()
@@ -391,19 +384,25 @@ class _Reader(HTMLParser):
             return                      # a row with nothing in it
         if table.header is None:
             if self._has_header:
-                table.header = _names(cells)
+                table.header = names_of(cells, _NAME_LIMIT)
                 table.names = frozenset(table.header)
-                if links:
+                long = any(len(cell) > _NAME_LIMIT for cell in cells)
+                if long:
+                    table.about = [f"a name in the first row of its table is longer than {_NAME_LIMIT:,} "
+                                   "characters and is cut here; that row is a record of its own"]
+                if links or long:
                     self._row(table, 0, cells, links, False, [
                         "the first row of its table, which names the fields of the rows after it; "
-                        "it is a record as well because it holds addresses"])
+                        "it is a record as well because it holds " + ("addresses" if links else "") +
+                        (" and " if links and long else "") + (
+                            f"a text longer than the {_NAME_LIMIT:,} characters of a name" if long else "")])
                 else:
                     table.first = (cells, table.row_line)
                 return
             table.header = []
         table.first = None
         table.row += 1
-        warnings: list[str] = []
+        warnings = list(table.about)
         if table.header and len(cells) != len(table.header):
             warnings.append(f"{len(cells)} cell(s) in a table whose first row has {len(table.header)}")
         self._row(table, table.row, cells, links, True, warnings)
@@ -540,7 +539,7 @@ class _Reader(HTMLParser):
 
 class HtmlImporter(Importer):
     name = "html_text"
-    version = "2+python-" + PYTHON
+    version = "3+python-" + PYTHON
     label = "HTML (text blocks and table rows)"
     extensions = (".html", ".htm", ".xhtml")
 
@@ -587,6 +586,8 @@ class HtmlImporter(Importer):
         name = encoding.lower() if encoding.lower() in _ENCODINGS else declared_codec(encoding)
         if name is None:
             raise ImportError_(f"unsupported encoding {encoding!r}")
+        if unmarked_utf16(name, head):
+            raise ImportError_(NO_MARK)
         has_header = options.get("has_header", True)
         if not isinstance(has_header, bool):
             raise ImportError_("has_header must be true or false")

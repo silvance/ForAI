@@ -22,6 +22,8 @@ forai-data/
 *.f32
 # Offline bundle output
 /offline-bundle/
+# Records of validation runs
+/validation-records/
 # Local config
 /forai.toml
 .env

@@ -10,6 +10,133 @@ versioning once a first release is tagged.
 
 Plan and order of work: `docs/PHASE4_PLAN.md`.
 
+#### A validation procedure for laboratories (package 6)
+
+* **`scripts\validate-forai.bat`** (`validate-forai.ps1`, `.sh`, `scripts/validate.py`): one command
+  that a laboratory runs on its own installation, without a network and without a model. It
+  starts the workbench as a process of its own with a new data directory, imports files with
+  known contents, and compares every result that has one right answer: hashes, records, values,
+  times and what stays without one, warnings, copies, searches in eleven scripts, filters,
+  timeline, identifiers, conversations, letters by writing system, report files, export and
+  import, refused requests and addresses. It then alters a copy of the case behind the workbench
+  in twelve ways and checks that verification says so, does all of it a second time and
+  compares the two runs. 322 comparisons a run; under a minute on the Linux machine used.
+* A record to sign: `validation-record.json` and a page for people, with what the run does not
+  show. Exit code 0 only if every comparison made agreed.
+* `--local DIR` makes the same comparisons on a laboratory's own exports with an `expected.json` it
+  writes from what its tool shows; `--model` compares what surrounds a model and stores the model's
+  text as not assessed.
+* `samples/validation/`: a generator, 20 fictional files for all eleven importers, and
+  `expected.json`, which the generator writes from what it puts into them; the workbench is not
+  asked. Byte for byte the same on every machine (the SQLite file is written page by page).
+* `docs/VALIDATION.md`: the steps with their expected results, where each answer comes from, what a
+  run shows and what it does not, the format for own files, when to run it again.
+* The offline bundle holds the data and the scripts. The Windows install check runs the command
+  from the installed bundle; the Linux checks run it from the source.
+* **Not done**: no laboratory has run it, no export of a forensic tool was compared, and `--model`
+  met only the scripted model.
+
+#### Generated inputs for every importer (package 3a)
+
+`backend/tests/generated_inputs/` makes files for each of the eleven importers from a fixed
+seed, with the standard library's `random` and nothing else: the same seed gives the same
+bytes on every machine and in Python 3.11 to 3.13 (a stored digest is compared). Three
+families: proper files made from records chosen first, so that the right answer is known;
+such files damaged (cut, bits flipped, repeated, spliced with another format, wrong counts,
+other character sets, damage inside an archive or on one page of a database); and small
+files that use the format against its reader. SQLite, ZIP, DEFLATE, PDF and picture files
+are put together byte by byte.
+
+* **What must hold on each**: the records are the known ones, field by field and as stored;
+  nothing but an import error comes out of detection, preview and import; the same file gives
+  the same records and error, twice and in a second process; every record is within the
+  limits its importer declares, also when these are made small, and what is then cut says
+  so; what stands before a damage is given before the error; nothing but the source is
+  opened, the source never for writing (seen through Python's audit hook, also in the PDF
+  reader's process), nothing appears beside it and it is let go of afterwards; time, silence
+  and memory have a budget; a progress function that raises ends the import there. The growth
+  of the work with the input is counted in lines of code run, not only timed. A sample goes
+  through the application: the job ends, the stored records are the importer's, the case
+  verifies, no request answers 500.
+* In the suite: 6 inputs of each family for each importer (2 for PDF), and more than twenty ways of
+  breaking an importer that the properties have to notice. A long run by hand is described
+  in `docs/IMPORTER_DEVELOPMENT.md`.
+* **The long run**: about 332,000 inputs, some 25 minutes for each importer with two seeds
+  (11 and 12) on one Linux machine and Python 3.13, against the importers as they now are; no
+  property was broken any more. Proper / damaged / hostile files:
+
+  | Importer | proper | damaged | hostile | slowest reading of one input |
+  |---|---|---|---|---|
+  | `csv_generic` | 7,482 | 5,666 | 3,508 | 0.2 s |
+  | `json_generic` | 3,249 | 3,687 | 2,273 | 1.5 s |
+  | `text_lines` | 20,344 | 14,231 | 1,411 | 0.3 s |
+  | `sqlite_table` | 7,831 | 11,305 | 9,724 | 0.3 s |
+  | `xlsx_sheet` | 8,237 | 11,930 | 2,097 | 0.9 s |
+  | `xml_generic` | 2,231 | 3,523 | 11,638 | 0.5 s |
+  | `html_text` | 3,093 | 3,123 | 6,490 | 2.1 s |
+  | `email_message` | 12,752 | 13,011 | 1,918 | 1.4 s |
+  | `docx_paragraphs` | 7,899 | 11,406 | 2,148 | 0.9 s |
+  | `pdf_pages` | 310 | 342 | 311 | 0.9 s |
+  | `image_files` | 58,259 | 76,633 | 3,622 | 0.7 s |
+
+  Many of the defects below showed within the first hundred inputs of a family; some were
+  found by reading the code for the generator and then written into it.
+
+**Defects found, and fixed.** Each has its smallest input as a test. What an examiner would
+have met:
+
+* **Values lost or changed without a word.** A CSV file whose header row has a quotation mark
+  that is not closed was imported as an empty table, *complete* (now refused with the reason;
+  the preview keeps its options). A line that holds only control characters U+001C to U+001F was
+  dropped from text and JSON Lines, and a no-break space between two XML elements was. In a
+  long HTML text of character references, one reference in every quarter of a megabyte was cut
+  in two and became other characters (`&#1057;`: an `i` and `7;`). A date in a PDF document
+  written in digits of another script was given as a date nothing can read. An Exif block of more than a
+  megabyte in a WebP picture was cut, and what lay behind was said to lie outside the block.
+* **Proper files not read, or read as something else.** JSON Lines in UTF-16 gave a record of zero
+  bytes for every line. JSON Lines in a `.json` file were taken for a broken document if a text
+  held U+2028 or U+0085, if a number had more than 4,300 digits, or if the second line reached
+  beyond the first 256 KB. A CSV cell with more than 16,384 commas inside quotation marks was
+  refused. A CSV file without a header row that begins with an empty line had all its cells
+  under `_extra_...`, and the place of a first row over several lines was its last line. A header
+  field of an e-mail with many encoded names (a list of some hundred recipients) stayed
+  undecoded, because the padding of base64 was taken for the beginning of a further word.
+* **Small files that asked for everything.** A database of 8 KB with 22 columns that each name the
+  one before twice needed 22 seconds and 2.8 GB to be opened, and each further column doubles that; one of 1 KB could occupy SQLite for hours in one step. *Columns that SQLite computes on
+  reading are therefore no longer read; every record names them.* A database of 5 KB whose pages
+  name each other had more rows than can be read, and was counted first in a step that could
+  not be stopped; another gave rows of 50 MB each out of 3 KB. A name written once - a CSV or
+  workbook header, a column, a number format, a JSON key above many others - was repeated whole
+  into every record or value: megabytes became gigabytes (names are cut at 1,024 characters and
+  the records say so; the field view of a JSON record ends at 32 million characters, the stored
+  record is whole). A CSV row could have any number of cells if it went on over many lines. JSON
+  outside the records, and one XML tag or comment, were held at any size.
+* **A check that refused a proper file, found in the review of the above.** The bound on what the
+  values of a database can measure together was first four times the size of the file. A database
+  of UTF-16 with a wide table of numbers measures more (a `0.0` is stored in one byte and given as
+  three characters of two bytes): such a table of 2,000 rows was said to use its pages twice and
+  ended after two thirds of them. The bound is eight times the file, with a test at the worst
+  proper case, which needs just under six.
+* **Time with the square of the size**: a CSV header or a JSON object that repeats one name (6
+  seconds for 8,000), previews of wide tables, the parameters of an e-mail's header field, a
+  workbook's styles of one long format, a number format of brackets.
+* **Errors that were none of ours**: `UnicodeDecodeError` when "utf-16" was chosen for a file
+  without a byte-order mark (CSV, text, JSON, HTML); `MemoryError` out of an archive that names a
+  huge window (workbooks, pictures).
+* **Not stopped, not let go**: an import of a workbook could not be cancelled while it read shared
+  strings or a sheet without rows, nor one of an archive with many files that are no pictures
+  (and its preview went through all of them). A damaged database stayed open after the import
+  had failed, so that Windows would not have let it be deleted. Every single picture was read
+  into 256 MB of memory set aside for it, every message into 64 MB.
+* Importer versions, all eleven: `csv_generic` 5, `json_generic` 5, `text_lines` 3, `sqlite_table` 3,
+  `xlsx_sheet` 4, `xml_generic` 3, `html_text` 3, `email_message` 3, `docx_paragraphs` 3 (only for
+  the limit on one XML tag), `pdf_pages` 3, `image_files` 4. **An import that was interrupted under
+  an earlier version of its importer cannot be resumed after this update: withdraw the dataset
+  and import the file again.** The test
+  with a stored case of an earlier version does that. Datasets already complete stay as they are.
+* **Not tried**: files of real programs or forensic tools; files larger than some megabytes; what
+  SQLite opens by itself (only that nothing appears beside the file); the long run on Windows.
+
 #### Performance at the size of a case (package 2)
 
 `scripts/measure_case.py` makes a case of a chosen size from generated, fictional records and

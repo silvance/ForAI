@@ -1,0 +1,93 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(list.csv) 14 0 R ] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 3 /Kids [6 0 R 9 0 R 12 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<<  /Length 83 >>
+stream
+BT /F1 11 Tf 14 TL 72 770 Td
+(Delivery note) Tj T*
+(Crates: 22, zephyrine) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Text /Rect [72 700 92 720] /T (Bo Renn) /Contents (Counted 16.) >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>
+stream
+Ä
+endstream
+endobj
+8 0 obj
+<<  /Length 35 >>
+stream
+q 400 0 0 500 100 150 cm /Im1 Do Q
+
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 7 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<<  /Length 57 >>
+stream
+BT /F1 11 Tf 14 TL 72 770 Td
+(See the gate log.) Tj T*
+ET
+endstream
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Link /Rect [72 600 300 620] /A << /S /URI /URI (https://depot.example/gate) >> >>
+endobj
+12 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R /Annots [11 0 R] >>
+endobj
+13 0 obj
+<< /Type /EmbeddedFile /Length 14 >>
+stream
+crate,bay
+7,3
+
+endstream
+endobj
+14 0 obj
+<< /Type /Filespec /F (list.csv) /UF (list.csv) /EF << /F 13 0 R >> >>
+endobj
+15 0 obj
+<< /Title (Delivery note) /Author (Ada Quill) /CreationDate (D:20250120093000-05'00') /ModDate (D:20250121101500Z) >>
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000015 00000 n 
+0000000126 00000 n 
+0000000196 00000 n 
+0000000293 00000 n 
+0000000427 00000 n 
+0000000535 00000 n 
+0000000677 00000 n 
+0000000821 00000 n 
+0000000907 00000 n 
+0000001059 00000 n 
+0000001168 00000 n 
+0000001292 00000 n 
+0000001437 00000 n 
+0000001522 00000 n 
+0000001609 00000 n 
+trailer
+<< /Size 16 /Root 1 0 R /Info 15 0 R >>
+startxref
+1743
+%%EOF

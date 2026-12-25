@@ -778,6 +778,7 @@ backend/forai/        application package
 backend/tests/        pytest suite
 frontend/             React + TypeScript UI (Vite)
 samples/synthetic/    generator and synthetic demonstration data
+samples/validation/   generator, files with known contents and their right answers (VALIDATION.md)
 scripts/              launch scripts (Windows .bat/.ps1, POSIX .sh), offline bundle
                       builder and verifier, Ollama smoke test, demo, measurement of an import
                       and of a case

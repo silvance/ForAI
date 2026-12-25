@@ -3,7 +3,8 @@
 For logs, notes and other text that has no structure this software knows. Nothing is
 interpreted: a record is the characters of a line (or of the lines between two empty
 lines) with the line terminator removed and nothing else changed. A line with nothing or
-only white space on it is not a record; the locators keep the line numbers of the file,
+only white space on it (as Unicode defines that; a control character is not white space) is
+not a record; the locators keep the line numbers of the file,
 so the gaps show where such lines are.
 """
 
@@ -14,7 +15,17 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
+from forai.ingest.base import (
+    NO_MARK,
+    WHITE_SPACE,
+    Importer,
+    ImportError_,
+    Preview,
+    ProgressFn,
+    RawRecord,
+    SniffResult,
+    unmarked_utf16,
+)
 from forai.ingest.importers.csv_generic import _ENCODINGS, _CountingReader, detect_encoding
 from forai.ingest.registry import register
 
@@ -33,7 +44,7 @@ def _marks(text: str, encoding: str) -> list[str]:
 
 class TextLinesImporter(Importer):
     name = "text_lines"
-    version = "2"
+    version = "3"
     label = "Plain text (lines or paragraphs)"
     extensions = (".txt", ".log", ".text")
 
@@ -56,6 +67,8 @@ class TextLinesImporter(Importer):
         encoding = options.get("encoding") or detect_encoding(head)
         if not isinstance(encoding, str) or encoding.lower() not in _ENCODINGS:
             raise ImportError_(f"unsupported encoding {encoding!r}")
+        if unmarked_utf16(encoding, head):
+            raise ImportError_(NO_MARK)
         unit = options.get("unit") or "line"
         if unit not in _UNITS:
             raise ImportError_('unit must be "line" or "paragraph"')
@@ -101,7 +114,7 @@ class TextLinesImporter(Importer):
                 for number, part, piece, cut in self._pieces(text):
                     if number == 1 and part == 1:
                         piece = piece.removeprefix("\ufeff")
-                    blank = not cut and not piece.strip()
+                    blank = not cut and not piece.strip(WHITE_SPACE)
                     if held and (blank or cut or size + len(piece) > _RECORD_LIMIT):
                         over = [] if blank or cut else [
                             f"paragraph longer than {_RECORD_LIMIT:,} characters: it continues in "

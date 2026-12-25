@@ -101,7 +101,7 @@ model of casework size, Windows 10 or 11, a second machine - is in
 ```
 backend/     FastAPI service (Python ≥ 3.11), tests, lockfiles
 frontend/    React + TypeScript user interface (built to static files)
-samples/     synthetic datasets and their generator — fictional data only
+samples/     synthetic datasets and files with known answers, with their generators — fictional only
 scripts/     launch scripts, offline bundle builder and verifier, endpoint smoke test, demo
 docs/        architecture, schema, threat model, roadmap, guides, limitations
 ```
@@ -110,6 +110,8 @@ docs/        architecture, schema, threat model, roadmap, guides, limitations
 
 **On the forensic workstation (offline):** follow
 [docs/OFFLINE_INSTALL.md](docs/OFFLINE_INSTALL.md), then `scripts\start-forai.bat`.
+`scripts\validate-forai.bat` compares what the installation gives for files with known contents
+with the right answers ([docs/VALIDATION.md](docs/VALIDATION.md)).
 
 **For development (connected machine):**
 
@@ -139,6 +141,7 @@ PYTHONPATH=backend backend/.venv/bin/python -m forai   # real run; needs Ollama 
 | [User guide](docs/USER_GUIDE.md) | working with cases, imports, search, AI answers, audit |
 | [Offline installation](docs/OFFLINE_INSTALL.md) | building and installing the air-gapped bundle, Ollama and models |
 | [Deployment and configuration](docs/DEPLOYMENT.md) | settings, data layout, endpoint policy, Ollama notes |
+| [A validation run in your laboratory](docs/VALIDATION.md) | known-answer data, the record to sign, your own files; what a run does not show |
 | [Known limitations](docs/KNOWN_LIMITATIONS.md) | what is untested, unsupported or weak |
 | [Architecture](docs/ARCHITECTURE.md) · [Database schema](docs/DATABASE_SCHEMA.md) | how it is built |
 | [Threat model](docs/THREAT_MODEL.md) | what is defended, and what is not |

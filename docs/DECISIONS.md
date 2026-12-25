@@ -274,7 +274,7 @@ Not added: a cryptography library, which the parser needs for AES-encrypted docu
 Many "protected" PDFs are AES-encrypted with an empty password; they are refused with
 that reason. Adding the library is a decision of its own (a compiled dependency).
 
-The parser's version is part of the importer's version (`2+pypdf-<version>` at present), because a
+The parser's version is part of the importer's version (`3+pypdf-<version>` at present), because a
 new version of the parser can give other text for the same file.
 
 ### D-31 DOCX is read with the standard library, a paragraph or a table row per record

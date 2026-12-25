@@ -24,7 +24,7 @@ it needs is prepared on a connected machine, checked, and carried across.
 
 | Item | Where it comes from | Notes |
 | --- | --- | --- |
-| ForAI offline bundle | built with `scripts/build_offline_bundle.py` (below) | application source, built UI, Python wheels, scripts, docs, synthetic samples. The automated test suite is not included |
+| ForAI offline bundle | built with `scripts/build_offline_bundle.py` (below) | application source, built UI, Python wheels, scripts, docs, synthetic samples, the files with known answers for a validation run. The automated test suite is not included |
 | Python 3.12 (64-bit) installer | python.org, "Windows installer (64-bit)" | the application needs Python 3.11 or newer; the bundle's wheels fit exactly one Python version, so build the bundle for the version you install (`--python-version`, default 3.12) |
 | Ollama for Windows installer | ollama.com download page | verify the publisher signature before transfer |
 | Model files | see "Models" below | several GB each |
@@ -147,6 +147,18 @@ embedding model if the evidence is multilingual). Without one, full-text, keywor
 regular-expression search and chat over full-text retrieval still work.
 
 ## 5. Verify the installation
+
+First, without a model: compare what this installation gives for files with known contents
+with the right answers. It takes a few minutes and uses neither your cases nor `forai.toml`:
+
+```
+scripts\validate-forai.bat --record D:\Records\2025-06-02
+```
+
+`Every one of the ... comparisons made agreed.` is the expected end. Sign the page it writes
+(`validation-record.html`) and keep it with the installation record. `docs/VALIDATION.md` has
+the steps, what to do when something differs, what such a run does **not** show, and how to add
+exports of your own tools.
 
 With Ollama running and models present:
 

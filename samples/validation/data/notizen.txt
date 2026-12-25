@@ -1,0 +1,6 @@
+Nr|Zeit|Notiz
+1|01/02/2025 10:00|Z‰hlung
+2|01.07.2025 12:00|Straﬂe 7
+3|30.03.2025 02:30|Diese Stunde fehlt
+4|26.10.2025 02:30|Diese Stunde kommt zweimal
+5|13.02.2025|Preis: 5 Ä

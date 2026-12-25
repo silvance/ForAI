@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- fictional -->
+<backup owner="Ada Quill">
+  <settings><sync>off</sync></settings>
+  <sms id="s1" kind="sent">
+    <address>+1-555-0111</address>
+    <time>2025-01-24T12:02:00Z</time>
+    <body>Bay 3 &amp; bay 4 &lt;now&gt;</body>
+  </sms>
+  <sms id="s2" kind="received">
+    <address>+1-555-0110</address>
+    <time/>
+    <body><![CDATA[<b>хранилище</b> ]]></body>
+  </sms>
+  <sms id="s3" kind="sent"><address>a</address><address>b</address><body>Two addresses</body></sms>
+</backup>

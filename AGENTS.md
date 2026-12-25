@@ -119,9 +119,12 @@ backend/tests/              pytest suite; fake_inference.py is a scripted fake e
 frontend/src/               React UI (pages/, components/, api/, lib/, state/)
 frontend/e2e/               browser tests (Playwright); server.py starts the real server for them
 samples/synthetic/          generator + generated fictional data
+samples/validation/         generator + files with known contents + expected.json, their right
+                            answers (docs/VALIDATION.md)
 scripts/                    launch, offline bundle, smoke test, toy-model builder, demo,
                             measurement of an import (measure_import.py) and of nearly
-                            every request at the size of a case (measure_case.py)
+                            every request at the size of a case (measure_case.py); validate.py: the
+                            validation run of a laboratory (validate-forai.*)
 .github/                    the checks as they run on Windows and Linux on every push; the
                             Windows install check (not part of the offline bundle)
 docs/                       design and user documentation
@@ -304,6 +307,11 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   value (change the constant in a copy and see a test fail).
   Where a library does the reading and its versions differ (`sqlite3`, `html.parser`,
   `pypdf`), the importer's `version` names the library's.
+* A new importer gets its three families of generated inputs (`tests/generated_inputs/`:
+  proper files with a known answer, damaged, hostile) and is run long on them with several
+  seeds before it is merged; so is one whose reading changes. A comparison there is never
+  loosened to make a difference disappear, and each defect found keeps its smallest input as
+  a test. `docs/IMPORTER_DEVELOPMENT.md`, "Generated inputs".
 * A resumed import goes on behind the records the dataset holds, compared one by one with
   what the importer gives; `jobs` rows decide nothing about what is stored (an imported
   case brings its own). One version of an importer writes a dataset. An import ends
@@ -415,6 +423,15 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   model; never make tests depend on a real model or on the network. An assertion that
   cannot fail is not a test. The full backend suite takes a few minutes
   (`tests/test_restart.py` starts and kills real server processes).
+* A right answer in `samples/validation/data/expected.json` is written by `samples/validation/
+  generate.py` from what it puts into a file, never copied from what the application gave;
+  where the two differ, find out which is wrong before changing either. A new importer, and a
+  new result that has one right answer, gets a known answer there and a check in
+  `scripts/validate.py` (`tests/test_validate.py` fails for an importer without a file). The
+  check must be seen to say no.
+* A validation run "agreed" or "did not agree"; what was not compared is "not looked at", with the
+  reason. Neither the record nor `docs/VALIDATION.md` calls the workbench validated, sound or
+  certified, and what a run does not show stands in the record itself (`NOT_SHOWN`).
 * Keep `CHANGELOG.md` and `docs/KNOWN_LIMITATIONS.md` current in the same change.
 
 ## Verifying inference behaviour

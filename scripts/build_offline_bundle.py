@@ -41,7 +41,7 @@ from email import message_from_string
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COPY_DIRS = ("backend/forai", "docs", "scripts", "samples/synthetic")
+COPY_DIRS = ("backend/forai", "docs", "scripts", "samples/synthetic", "samples/validation")
 COPY_FILES = ("backend/pyproject.toml", "backend/requirements.lock.txt",
               "backend/tests/fake_inference.py", "README.md", "CHANGELOG.md", "AGENTS.md",
               "forai.example.toml")

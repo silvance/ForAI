@@ -22,7 +22,7 @@ from forai.cases import _MAX_DIRECTORY, CaseStore
 from forai.db import tx
 from forai.db.core import migrate, reference_fingerprint, schema_fingerprint
 from forai.errors import Invalid
-from forai.ingest import pipeline
+from forai.ingest import pipeline, registry
 from forai.ingest.importers.csv_generic import CsvImporter
 
 OLD_CASE = Path(__file__).parent / "data" / "case_before_threat_review.forai-case.zip"
@@ -328,7 +328,14 @@ def test_an_import_is_not_finished_by_another_version_of_its_importer(env, stopp
 # --- a case from before ----------------------------------------------------------------------------------
 
 
-def test_a_case_written_before_the_review_opens_verifies_goes_on_and_is_exported(env) -> None:
+def _stored_path(env, case: str, source: int) -> str:
+    conn = raw(env, case)
+    (path,) = conn.execute("SELECT stored_path FROM source_files WHERE id = ?", (source,)).fetchone()
+    conn.close()
+    return path
+
+
+def test_a_case_written_before_the_review_opens_verifies_and_is_exported(env) -> None:
     """The archive was written by the code at c856320 (tests/data/README.md): imports that
     failed twice, were cancelled and resumed, were cut off, and one that was finished twice;
     withdrawals, reviews, runs of every kind, and a report of format 3."""
@@ -351,13 +358,40 @@ def test_a_case_written_before_the_review_opens_verifies_goes_on_and_is_exported
     forced(env, case, "UPDATE datasets SET created_at = (SELECT ts FROM audit_log WHERE action ="
            " 'dataset.created' ORDER BY seq LIMIT 1) WHERE id = 1")
     assert problems(env, case) == []
-    # The import that was cut off goes on where it stopped.
+    # The import that was cut off was begun by an importer of an earlier version than the one
+    # installed. It does not go on: the examiner is told which, and what to do. (That one begun and
+    # resumed in one version goes on: test_a_resumed_import_goes_on_from_the_records_not_from_the_job.)
     job = next(j for j in env.ok(env.client.get(f"/api/cases/{case}/jobs"))["jobs"]
                if j["status"] == "interrupted")
-    env.ok(env.client.post(f"/api/cases/{case}/jobs/{job['id']}/resume"), 202)
+    sets = f"/api/cases/{case}/datasets"
+    (cut_off,) = [d for d in env.ok(env.client.get(sets))["datasets"] if d["status"] == "interrupted"]
+    begun, installed = cut_off["importer_version"], registry.get(cut_off["importer"]).version
+    assert begun != installed
+    error = resume(env, case, job["id"], 409)
+    assert error == {"code": "importer_version_changed", "message":
+                     f"this import was begun with the importer {cut_off['importer']} {begun}; this "
+                     f"installation has version {installed}, which may read the file differently: "
+                     "withdraw the dataset and import the file again"}
+    # What the sentence says can be done with this old case.
+    env.ok(env.client.post(f"{sets}/{cut_off['id']}/withdraw", json={
+        "withdrawn": True, "reason": "cut off under an earlier version; imported again"}))
+    source = f"/api/cases/{case}/sources/{cut_off['source_file_id']}"
+    preview = env.ok(env.client.post(f"{source}/preview", json={"importer": cut_off["importer"]}))
+    started = env.ok(env.client.post(f"{source}/ingest", json={
+        "importer": cut_off["importer"], "options": preview["options"],
+        "mapping": preview["suggested_mapping"]}), 202)
     env.wait_jobs(case)
-    checked = verify(env, case)
-    assert checked["ok"] and checked["not_checked"] == [] and len(checked["resumed_imports"]) == 4
+    again = next(d for d in env.ok(env.client.get(sets))["datasets"] if d["id"] == started["dataset_id"])
+    assert (again["status"], again["importer_version"], again["withdrawn"]) == ("complete", installed, 0)
+    # All of the file: the records that were cut off, and those that came after them.
+    given = list(registry.get(cut_off["importer"]).iter_records(
+        env.state.store.get(case).directory / _stored_path(env, case, cut_off["source_file_id"]),
+        preview["options"]))
+    assert again["record_count"] == len(given) > cut_off["record_count"] > 0
+    # The six records of the withdrawn dataset are still there, and still said to have no hash.
+    after = verify(env, case)
+    assert after["ok"] and after["problems"] == [] and after["not_checked"] == checked["not_checked"]
+    assert after["resumed_imports"] == checked["resumed_imports"]
     # Its report can be read, and the case comes back from an archive written now.
     (report,) = env.ok(env.client.get(f"/api/cases/{case}/reports"))["reports"]
     shown = env.ok(env.client.get(f"/api/cases/{case}/reports/{report['report_uuid']}"))

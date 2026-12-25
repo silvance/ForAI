@@ -43,6 +43,10 @@ jobs:
         run: python ../.github/scripts/pdf-behind-launcher.py
       - name: Lint
         run: python -m ruff check . ../scripts ../frontend/e2e
+      - name: The validation run of a laboratory, from the source
+        # On Windows it is run from the installed bundle (windows-install below).
+        if: runner.os == 'Linux'
+        run: python ../scripts/validate.py --record "$RUNNER_TEMP/validation record"
       - name: Import speed on this machine
         if: always()
         run: python ../scripts/measure_import.py --rows 120000 --where --compare-wal
@@ -143,6 +147,6 @@ jobs:
       - name: Build the offline bundle into a folder with a space in its name
         shell: pwsh
         run: python scripts/build_offline_bundle.py --target windows --python-version 3.12 --output "C:\ForAI Test\offline-bundle"
-      - name: Install from the bundle, start it, run the demonstration
+      - name: Install from the bundle, start it, compare known answers, run the demonstration
         shell: pwsh
         run: ./.github/scripts/windows-install-check.ps1 -Bundle "C:\ForAI Test\offline-bundle"

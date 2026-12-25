@@ -2,7 +2,7 @@
 .SYNOPSIS
     Runs the Windows scripts of an offline bundle the way an examiner would: install,
     make the first account and reset its password by command, start, try to start a
-    second copy, stop, start again, then the demonstration.
+    second copy, stop, start again, compare known answers, then the demonstration.
     Used by .github/workflows/tests.yml; it can be run by hand on a Windows machine too:
         pwsh .github\scripts\windows-install-check.ps1 -Bundle "C:\path to\offline-bundle"
     Synthetic data and the scripted fake model only.
@@ -145,6 +145,29 @@ $cases = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/cases"
 if (@($cases.cases | Where-Object { $_.case_number -eq "SYN-WIN-1" }).Count -ne 1) { Fail "the case created before the restart is not listed" }
 Stop-Tree $third
 $third.WaitForExit(30000) | Out-Null
+
+Write-Host "== 5b. validate-forai.bat: known answers compared with what this installation gives"
+$record = Join-Path $logs "validation record"
+& (Join-Path $scripts "validate-forai.bat") --record $record
+if ($LASTEXITCODE -ne 0) { Fail "validate-forai.bat ended with exit code $LASTEXITCODE" }
+$json = Join-Path $record "validation-record.json"
+$html = Join-Path $record "validation-record.html"
+if (-not (Test-Path -LiteralPath $json) -or -not (Test-Path -LiteralPath $html)) { Fail "the validation run wrote no record" }
+$validation = Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
+if ($validation.every_comparison_agreed -ne $true) { Fail "the record of the validation run does not say that every comparison agreed" }
+if ("$($validation.installation.bundle_sha256sums)" -notmatch "^[0-9a-f]{64}$") { Fail "the record does not name the bundle it was made with" }
+$digest = (Get-FileHash -LiteralPath $json -Algorithm SHA256).Hash.ToLower()
+if ((Get-Content -LiteralPath $html -Raw -Encoding utf8) -notmatch $digest) { Fail "the page of the record does not hold the hash of the record" }
+Write-Host ("   agreed: {0}   not looked at: {1}" -f $validation.counts.agreed, $validation.counts.'not looked at')
+# The PowerShell script passes its parameters on: a data directory that exists is refused.
+$refusal = Start-Logged "validate-ps1" "powershell.exe" @(
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $scripts 'validate-forai.ps1')`"",
+    "-DataDir", "`"$record`"", "-Record", "`"$(Join-Path $logs 'no record')`"") $Bundle
+if (-not $refusal.WaitForExit(90000)) { Fail "validate-forai.ps1 did not refuse a data directory that exists" }
+$refusal.WaitForExit()
+$said = @(Get-Content -LiteralPath (Join-Path $logs "validate-ps1.err.txt") | Where-Object { $_.Trim() -ne "" })
+Write-Host ("   validate-forai.ps1 on an existing data directory: exit code {0}: {1}" -f $refusal.ExitCode, ($said -join " / "))
+if ($refusal.ExitCode -ne 2 -or $said.Count -ne 1 -or $said[0] -notmatch "exists already") { Fail "validate-forai.ps1 did not refuse a data directory that exists in one sentence" }
 
 Write-Host "== 6. scripts\demo.py (synthetic data, scripted fake model)"
 $demoData = Join-Path (Split-Path -Parent $Bundle) "demo data"

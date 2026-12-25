@@ -4,6 +4,7 @@
 *.py text eol=lf
 *.pem text eol=lf
 samples/synthetic/data/** -text
+samples/validation/data/** -text
 backend/tests/data/*.xlsx -text
 backend/tests/data/*.docx -text
 backend/tests/data/*.pdf -text

@@ -1,0 +1,13 @@
+﻿No,Time,From,To,Thread,Text,File
+M-0001,2025-01-20 09:00:00,Ada Quill,Bo Renn,T-1,The zephyrine crates are ready.,
+M-0002,2025-01-20 09:01:30,Bo Renn,Ada Quill,T-1,Good. Which code?,
+M-0004,2025-01-20 09:10:00,Ada Quill,Bo Renn;Cy Lund,T-2,Write to depot@depot.example or call +1 (555) 0142.,
+M-0041,2025-01-22 11:13:00,Ada Quill,Bo Renn,T-4,"Zdjęcie: 5 zł. Gęś, żółw.",photo_1.jpg
+M-0042,2025-02-03 08:00:00,Ada Quill,Bo Renn,T-10,shelf bay ramp 1,list.pdf
+P-1,2025-01-23 20:00:00,Dee Marsh,Cy Lund,T-1,Reached depot@depot.example.,
+P-2,2025-01-23 20:01:00,Dee Marsh,Cy Lund,T-1,Call +1-555-0142 again.,
+P-3,2025-01-23 20:02:00,Dee Marsh,Cy Lund,T-1,Only here: other@other.example,
+P-4,2025-01-23 20:03:00,Dee Marsh,Cy Lund,T-1,The zephyrine crates left.,
+P-5,2025-01-23 20:04:00,Dee Marsh,Cy Lund,T-1,Code VX-1042 was used.,
+P-6,2025-01-23 20:05:00,Dee Marsh,Cy Lund,T-1,Nothing else today.,
+P-7,2025-01-23 20:06:00,Dee Marsh,Cy Lund,T-1,Good night.,

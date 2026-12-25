@@ -11,6 +11,22 @@ from typing import Any
 ProgressFn = Callable[[int], None]
 
 
+# White space as Unicode defines it. ``str.strip()`` without an argument also takes the control
+# characters U+001C to U+001F, which are something a file holds and not nothing.
+WHITE_SPACE = ("\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+               "\u200a\u2028\u2029\u202f\u205f\u3000")
+
+
+def unmarked_utf16(encoding: str, head: bytes) -> bool:
+    """Whether a file is to be read as "utf-16" and has no byte-order mark to say which of the
+    two kinds it is: Python then raises a ``UnicodeError`` at the first character."""
+    return encoding.lower() == "utf-16" and bool(head) and not head.startswith((b"\xff\xfe", b"\xfe\xff"))
+
+
+NO_MARK = ("the file has no byte-order mark, so \"utf-16\" does not say how it is to be read; choose "
+           "utf-16-le or utf-16-be")
+
+
 def utf16_without_bom(head: bytes) -> str | None:
     """Recognise UTF-16 text that has no byte-order mark, by its alternating zero bytes."""
     sample = head[:4096]

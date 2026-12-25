@@ -446,7 +446,7 @@ def test_the_importers_own_fields_keep_their_names(tmp_path: Path) -> None:
     assert [name for name, _value in record.original["headers"]][1:5] == [
         "body", "Body", "Attachments", "_body"]
     python = ".".join(str(part) for part in sys.version_info[:3])
-    assert MAIL.version == f"2+python-{python}"
+    assert MAIL.version == f"3+python-{python}"
 
 
 def test_mail_is_proposed_for_mail(tmp_path: Path) -> None:

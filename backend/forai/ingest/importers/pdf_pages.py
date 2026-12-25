@@ -71,7 +71,7 @@ _PREVIEW_SECONDS = 20.0                # a preview as a whole (nobody can stop o
 _LET_GO_SECONDS = 2.0                  # for the process, then for its output, to end once it was ended
 _MAX_PAGES = 10_000_000
 _DATE = re.compile(r"^D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?"
-                   r"(?:([Zz])|([+-])(\d{2})'?(\d{2})?'?)?'?$")
+                   r"(?:([Zz])|([+-])(\d{2})'?(\d{2})?'?)?'?$", re.ASCII)
 _PRIVATE_USE = re.compile("[\ue000-\uf8ff]")
 _SHA256 = re.compile("[0-9a-f]{64}")
 # The names this importer gives to fields of the first record. A name out of the file
@@ -545,7 +545,7 @@ class _PreviewOver(Exception):
 
 class PdfImporter(Importer):
     name = "pdf_pages"
-    version = "2+" + _READER.replace(" ", "-")      # the parser's version is part of what reads
+    version = "3+" + _READER.replace(" ", "-")      # the parser's version is part of what reads
     label = "PDF (text of each page)"
     extensions = (".pdf",)
 

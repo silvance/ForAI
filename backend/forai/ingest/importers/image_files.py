@@ -38,6 +38,7 @@ _MAX_ARCHIVE = 64 * 1024 ** 3              # bytes unpacked out of one archive
 _MAX_MEMBERS = 2_000_000
 _MAX_DIRECTORY = 128 * 1024 ** 2           # bytes of an archive's directory (read in one step)
 _MAX_LISTED = 500                          # members that are not pictures, listed by name
+_PREVIEW_MEMBERS = 5_000                   # members a preview looks at (nobody can stop one)
 _NAMES = (".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".bmp", ".webp", ".tif", ".tiff")
 _BLOCK = 1 << 20
 SINGLE = "file"
@@ -80,6 +81,13 @@ def _member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> byte
         return stream.read(limit + 1)
 
 
+def _file(path: Path) -> bytes:
+    """A picture file's bytes, at most ``MAX_PICTURE`` + 1. Asked for by the file's size:
+    Python sets aside as much memory as is asked for, 256 MB for a picture of 58 bytes."""
+    with open(path, "rb") as handle:
+        return handle.read(min(path.stat().st_size, MAX_PICTURE) + 1)
+
+
 def member_number(locator: str) -> int | None:
     """The position in the archive a record's locator names; None for a single file."""
     if locator == SINGLE:
@@ -97,8 +105,7 @@ def picture_bytes(path: Path, locator: str) -> bytes:
     the archive's member. For showing a picture and for giving it to a model."""
     number = member_number(locator)
     if number is None:
-        with open(path, "rb") as handle:
-            data = handle.read(MAX_PICTURE + 1)
+        data = _file(path)
     else:
         try:
             with open_archive(path, _MAX_DIRECTORY) as archive:
@@ -106,7 +113,7 @@ def picture_bytes(path: Path, locator: str) -> bytes:
                 if number > len(members):
                     raise ImportError_("the archive no longer has this member")
                 data = _member(archive, members[number - 1], MAX_PICTURE)
-        except UNREADABLE as exc:
+        except (*UNREADABLE, MemoryError) as exc:
             raise ImportError_(f"the picture cannot be read out of the archive: {exc}") from exc
     if len(data) > MAX_PICTURE:
         raise ImportError_("the picture is larger than this software reads")
@@ -115,7 +122,7 @@ def picture_bytes(path: Path, locator: str) -> bytes:
 
 class ImageFilesImporter(Importer):
     name = "image_files"
-    version = "3"
+    version = "4"
     label = "Pictures (a picture file, or a ZIP archive of pictures): what each file says about itself"
     extensions = (*_NAMES, ".zip")
 
@@ -136,8 +143,7 @@ class ImageFilesImporter(Importer):
         return None
 
     def _single(self, path: Path) -> Iterator[RawRecord]:
-        with open(path, "rb") as handle:
-            data = handle.read(MAX_PICTURE + 1)
+        data = _file(path)
         if len(data) > MAX_PICTURE:
             raise ImportError_(f"the file is larger than the {MAX_PICTURE:,} bytes of one picture "
                                "this importer reads")
@@ -164,6 +170,12 @@ class ImageFilesImporter(Importer):
             others = encrypted = folders = 0
             for number, info in enumerate(members, start=1):
                 done += info.compress_size
+                if limit is not None and number > _PREVIEW_MEMBERS:
+                    break
+                # Before each member, and not only after a picture: an archive can hold a million
+                # files that are none, and an import is stopped here.
+                if progress:
+                    progress(int((done - info.compress_size) * scale))
                 # (is_dir() answers by the machine's separator. A member named like a folder
                 # that holds bytes is a member, and is read or listed like any other.)
                 if stored_name(info).endswith("/") and not info.file_size:
@@ -187,7 +199,7 @@ class ImageFilesImporter(Importer):
                             data = _member(archive, info, MAX_PICTURE)
                             if len(data) > MAX_PICTURE:
                                 reason = f"a picture of more than {MAX_PICTURE:,} bytes"
-                    except UNREADABLE as exc:
+                    except (*UNREADABLE, MemoryError) as exc:
                         reason = f"cannot be unpacked ({type(exc).__name__})"
                 if reason:
                     others += 1
@@ -203,8 +215,6 @@ class ImageFilesImporter(Importer):
                 assert picture is not None          # its first bytes were looked at above
                 pictures += 1
                 yield _record(f"member:{number}", stored_name(info), data, picture)
-                if progress:
-                    progress(int(done * scale))
             if limit is not None:
                 return
             # Last, because only now is it known: what the archive held besides pictures.
@@ -234,18 +244,21 @@ class ImageFilesImporter(Importer):
 
     def preview(self, path: Path, options: dict[str, Any], limit: int = 25) -> Preview:
         records = list(self._read(path, None, limit))
-        fields: list[str] = []
+        fields: dict[str, None] = {}
         for item in records:
-            fields.extend(key for key in item.fields if key not in fields)
+            fields.update(dict.fromkeys(item.fields))
         notes = ["One picture is one record of what the file says about itself: format, size, SHA-256, "
                  "and the values it carries (camera, dates, position, text). The picture itself is not "
                  "looked at here.",
                  "A date or a position is what the file states. A camera's clock can be wrong and any "
                  "value can have been edited."]
-        if records and records[0].locator != SINGLE:
+        if not records or records[0].locator != SINGLE:
             notes.append("Members of the archive that are not pictures in a format that is read are "
-                         "counted and listed in a last record; they are not imported.")
-        return Preview(fields=fields, records=records, options={}, notes=notes, choices={})
+                         "counted and listed in a last record; they are not imported. A preview looks at "
+                         f"the first {_PREVIEW_MEMBERS:,} members at most.")
+        if not records:
+            notes.append("No picture was found among the members looked at.")
+        return Preview(fields=list(fields), records=records, options={}, notes=notes, choices={})
 
     def iter_records(self, path: Path, options: dict[str, Any],
                      progress: ProgressFn | None = None) -> Iterator[RawRecord]:

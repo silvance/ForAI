@@ -222,8 +222,9 @@ FETCHING = re.compile(
 def test_the_scripts_an_examiner_starts_contact_nobody() -> None:
     scripts = [path for path in sorted((ROOT / "scripts").iterdir())
                if path.suffix in (".ps1", ".bat", ".sh")]
-    assert [path.name for path in scripts] == ["install-offline.bat", "install-offline.ps1",
-                                               "start-forai.bat", "start-forai.ps1", "start-forai.sh"]
+    assert [path.name for path in scripts] == [
+        "install-offline.bat", "install-offline.ps1", "start-forai.bat", "start-forai.ps1", "start-forai.sh",
+        "validate-forai.bat", "validate-forai.ps1", "validate-forai.sh"]
     for path in scripts:
         text = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
                          if not re.match(r"\s*(#|rem\b|::)", line, re.I))

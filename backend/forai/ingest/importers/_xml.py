@@ -12,6 +12,8 @@ held in memory. An XML document is hostile input:
 * a reference to an entity the document does not define (possible when it names an
   external subset, which is not read) is kept as the text ``&name;`` and reported, not
   dropped;
+* one tag, comment or instruction is limited: the parser holds it whole before it says
+  anything of it;
 * nesting is limited, and so is the length of a namespace name when names are read with
   their namespaces (the parser writes it out again for every element);
 * an encoding that depends on the machine reading the file is refused.
@@ -32,6 +34,7 @@ from forai.ingest.base import ImportError_
 START, END, TEXT, UNRESOLVED = 0, 1, 2, 3
 MAX_DEPTH = 256
 MAX_NAMESPACE_NAME = 1024              # characters of one namespace name
+MAX_TOKEN = 64 * 1024 * 1024           # bytes of one tag with its attributes, one comment, one instruction
 # Windows gives these names to "whatever code page this machine is set to": the same file
 # would read differently on two workstations. Everywhere else they are unknown names.
 _MACHINE_ENCODINGS = frozenset(("mbcs", "ansi", "dbcs", "oem"))
@@ -111,11 +114,17 @@ def events(stream: BinaryIO, *, namespaces: bool = False, doctype: bool = True,
     parser.XmlDeclHandler = declaration
     if namespaces:
         parser.StartNamespaceDeclHandler = namespace
+    fed = 0
     while True:
         block = stream.read(_BLOCK)
+        fed += len(block)
         failure: ImportError_ | None = None
         try:
             parser.Parse(block, not block)
+            # (Where the parser stands: at the beginning of what is not finished yet.)
+            if fed - parser.CurrentByteIndex > MAX_TOKEN:
+                raise _Refused(f"a tag, comment or instruction near line {parser.CurrentLineNumber} is "
+                               f"longer than {MAX_TOKEN:,} bytes")
         except (_Refused, LookupError, ValueError, expat.ExpatError) as exc:
             failure = _explained(what, exc)
         # What was read before the fault comes first: it stands in the file, and the caller

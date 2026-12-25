@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from generated_inputs.of_csv import names_of as names_by_hand
 
 from forai.ingest import registry
 from forai.ingest.base import ImportError_, RawRecord
 from forai.ingest.importers import html_text
-from forai.ingest.importers.csv_generic import _headers
+from forai.ingest.importers.csv_generic import names_of
 from forai.ingest.importers.html_text import HtmlImporter, declared_codec
 
 HTML = HtmlImporter()
@@ -226,7 +227,7 @@ def _parser_reads(markup: str) -> str:
 
 def test_versions_of_python_read_some_comments_differently_and_the_records_say_so(tmp_path: Path) -> None:
     python = ".".join(str(part) for part in sys.version_info[:3])
-    assert HTML.version == f"2+python-{python}" and registry.get("html_text").version == HTML.version
+    assert HTML.version == f"3+python-{python}" and registry.get("html_text").version == HTML.version
     # Observed: Python 3.13.18 ends a comment that begins "<!-->" there, as a browser does; 3.12.10
     # (the last 3.12 with an installer for Windows) and the 3.12.3 that Ubuntu ships read on to the
     # next "-->". 3.13.18 and Ubuntu's 3.12.3 end a comment at "--!>"; 3.12.10 does not. What this
@@ -359,11 +360,11 @@ def test_time_does_not_grow_with_the_square_of_what_a_page_repeats(tmp_path: Pat
     assert list(row.fields)[:3] == ["same", "same_2", "same_3"] and len(row.fields) == 16_384
     assert HTML.preview(tmp_path / "x.html", {}).fields == list(row.fields)
     assert time.perf_counter() - started < 20
-    # The names are those the delimited-text importer gives.
+    # The names are those the delimited-text importer gives, and those found by trying each number.
     for cells in (["a", "", "a", " ", "a", "column_2", "a_2", "a_2", "", "column_9", "A"],
                   ["", "column_1", "", "column_3", "column_3_2", "", "x", "x_2", "x", "x", "x_3", "x"],
                   ["same"] * 300 + ["same_2", "same_301", ""] * 3, [], [""], ["a_2", "a", "a", "a_3", "a"]):
-        assert html_text._names(cells) == _headers(cells), cells
+        assert html_text.names_of(cells, 1024) == names_of(cells, 1024) == names_by_hand(cells), cells
 
 
 def test_html_is_proposed_for_pages(tmp_path: Path) -> None:

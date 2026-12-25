@@ -273,9 +273,12 @@ Controls
   offered only if its stored definition begins as an ordinary table's does and names
   that table (SQLite decides from that text what an entry is, so a virtual table
   entered under another type is never opened); **a row is limited as well as a value**
-  - the sizes of a row's stored values are asked for before the row is read, and a
-  table with computed columns gets a lower limit per value - because a file of a few
-  kilobytes could claim a row of gigabytes; and a table is only read by walking it as
+  - the sizes of a row's stored values are asked for before the row is read - because a
+  file of a few kilobytes could claim a row of gigabytes. After generated inputs were
+  tried: a column that SQLite would compute on reading is not read at all (twenty-odd such
+  columns took gigabytes of memory when the table was opened, and one could occupy SQLite
+  for hours in a step that nothing stops), and the reading ends where pages are used more
+  than once (a file of five kilobytes had more rows than can be read). And a table is only read by walking it as
   stored: SQLite's plan is asked for first and a table it would sort or read through an
   index is refused, so no text of the file is gathered in memory or written to a
   temporary file. *Residual:* the SQLite library itself parses the file; a defect in it

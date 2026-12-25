@@ -4,7 +4,9 @@ For examiners using ForAI Workbench 0.1.0 (Phase 1). Read `KNOWN_LIMITATIONS.md`
 this software has **not** been validated for casework, and everything a language model
 writes is a lead to check, never a finding.
 
-Installation is covered in `OFFLINE_INSTALL.md`; configuration in `DEPLOYMENT.md`.
+Installation is covered in `OFFLINE_INSTALL.md`; configuration in `DEPLOYMENT.md`. How your
+laboratory compares this installation with known answers, and exports of its own tools with
+what those tools show, is in `VALIDATION.md` (`scripts\validate-forai.bat`).
 
 ## 1. What the workbench is for
 
