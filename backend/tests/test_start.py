@@ -344,3 +344,107 @@ def test_nobody_else_gets_a_single_address_of_a_port_that_is_held_for_all() -> N
     finally:
         for sock in held:
             sock.close()
+
+
+# ---- what a second review found ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", [
+    "証拠\u3000資料", "Fälle\u00a02025", "پرونده\u200cها", "case \U0001fae8", "Fälle"])
+def test_a_folder_may_have_any_name_a_folder_can_have(tmp_path: Path, name: str) -> None:
+    # A wide space, a space that does not break, a joiner, a character newer than this Python.
+    text = f'data_dir = "d/{name}"\nimport_roots = ["{name}"]\n'
+    config = load_config(toml(tmp_path, text), env={})
+    assert config.data_dir.name == name and config.import_roots[0].name == name
+    for unusable in ("a\\u0000b", "a\\u001bb", "a\\nb", "a\\u0085b"):
+        with pytest.raises(ConfigError, match="not a path this machine can use"):
+            load_config(toml(tmp_path, f'data_dir = "{unusable}"\n'), env={})
+
+
+@pytest.mark.parametrize("command", [(), ("--first-account", "ada"), ("--reset-password", "ada")])
+def test_data_that_this_version_cannot_start_with_is_a_sentence(tmp_path: Path,
+                                                                command: tuple[str, ...]) -> None:
+    import sqlite3
+
+    accounts = {"FORAI_ACCOUNTS": "true"} if command else {}
+    port = {"FORAI_PORT": str(free_port())}
+    data = tmp_path / "data"
+    made = AppConfig(data_dir=data)
+    program.CaseStore(made).init()
+    # Written by a newer version: the case of going back after an update.
+    with sqlite3.connect(made.registry_path) as conn:
+        conn.execute("PRAGMA user_version = 999")
+    conn.close()
+    newer = run(tmp_path, *command, env={**accounts, **port})
+    assert newer.code == 4, newer.err
+    assert len(newer.err.splitlines()) == 1 and "cannot be used by this version" in newer.err
+    assert "999" in newer.err and "Traceback" not in newer.err and newer.out == ""
+    # No database at all, and a folder in its place.
+    made.registry_path.write_bytes(b"this is no database, " * 100)
+    damaged = run(tmp_path, *command, env={**accounts, **port})
+    assert damaged.code == 4 and len(damaged.err.splitlines()) == 1, damaged.err
+    assert "is not a registry of the workbench, or is damaged" in damaged.err
+    assert made.registry_path.read_bytes() == b"this is no database, " * 100
+    made.registry_path.unlink()
+    made.registry_path.mkdir()
+    folder = run(tmp_path, *command, env={**accounts, **port})
+    if command[:1] == ("--reset-password",):
+        assert folder.code == 2 and "there is no workbench data" in folder.err
+    else:
+        assert folder.code == 4 and len(folder.err.splitlines()) == 1, folder.err
+        assert "Traceback" not in folder.err
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_a_name_that_is_none_and_a_certificate_that_cannot_be_looked_at_are_sentences(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for host in ("a..b", ".", "a" * 64 + ".lab"):
+        with pytest.raises(listening.CannotListen) as refused:
+            listening.listen(host, 8765)
+        assert refused.value.code == 4 and "is not known on this machine" in str(refused.value)
+
+    def no_entry(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+    monkeypatch.setattr(Path, "is_file", no_entry)
+    closed = tmp_path / "closed"
+    config = AppConfig(data_dir=tmp_path / "data", accounts=True, tls_certificate=closed / "c.pem",
+                       tls_key=closed / "k.pem")
+    said = program.start_refusal(config)
+    assert said is not None and "named for HTTPS cannot be read (Permission denied)" in said
+
+
+def test_a_configuration_nested_without_end_is_a_sentence(tmp_path: Path) -> None:
+    done = run(tmp_path, "--config", str(toml(tmp_path, "x = " + "[" * 5000 + "]" * 5000 + "\n")))
+    assert done.code == 4 and len(done.err.splitlines()) == 1 and "Traceback" not in done.err, done.err[-400:]
+
+
+def test_a_console_that_cannot_show_a_letter_does_not_end_the_start(tmp_path: Path) -> None:
+    # Started without the scripts, which set UTF-8: the folder's name is in the first lines printed.
+    port = free_port()
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("FORAI_")}
+    with open(tmp_path / "said.txt", "wb") as said:
+        server = subprocess.Popen(                                                     # noqa: S603
+            [sys.executable, "-m", "forai"], cwd=tmp_path, stdout=said, stderr=subprocess.STDOUT,
+            env={**inherited, "PYTHONPATH": str(BACKEND), "FORAI_DATA_DIR": str(tmp_path / "証拠"),
+                 "FORAI_PORT": str(port), "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"})
+        try:
+            answered = False
+            for _ in range(600):
+                if server.poll() is not None:
+                    break
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=5).close()
+                    answered = True
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        finally:
+            server.kill()
+            server.wait(30)
+    written = (tmp_path / "said.txt").read_bytes().decode("cp1252")
+    assert answered and "Traceback" not in written, written[-600:]

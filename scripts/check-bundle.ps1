@@ -22,9 +22,8 @@ $ErrorActionPreference = "Stop"
 $listName = "SHA256SUMS.txt"
 $manifestName = "BUNDLE_MANIFEST.json"
 $codeDirs = @("backend/", "frontend/", "samples/", "scripts/", "wheels/")
-# What Windows runs when a command's name is typed, or a program loads when it starts; and Python.
-$run = @(".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc",
-    ".dll", ".pyd", ".py", ".pyc", ".pth")
+# What nothing runs or loads by its name; every other name does not belong beside the programs of the bundle.
+$plain = @(".toml", ".json", ".txt", ".md", ".log", ".pdf", ".csv")
 $largest = 1048576          # bytes of the list, and of the manifest
 $ordinal = [System.StringComparison]::Ordinal
 $anyCase = [System.StringComparison]::OrdinalIgnoreCase
@@ -178,8 +177,9 @@ try {
             } elseif ($isFolder) {
                 $stack.Push($name + "/")
             } elseif (-not $listed.ContainsKey($name) -and -not (Test-Same $name $listName)) {
-                $bare = $said.TrimEnd([char]".", [char]" ")
-                foreach ($ending in $run) { if ($bare.EndsWith($ending, $anyCase)) { $where = $unlisted } }
+                $runs = $true
+                foreach ($ending in $plain) { if ($said.EndsWith($ending, $anyCase)) { $runs = $false } }
+                if ($runs) { $where = $unlisted }
                 $where.Add("unlisted  $said")
             }
         }

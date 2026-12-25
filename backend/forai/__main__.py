@@ -22,7 +22,7 @@ from forai.audit import Actor
 from forai.auth import accounts
 from forai.cases import CaseStore
 from forai.config import AppConfig, ConfigError, load_config, reachable_here, said, start_refusal
-from forai.db.core import is_busy, latest_version
+from forai.db.core import SchemaError, is_busy, latest_version
 from forai.errors import AppError
 from forai.instance import AlreadyRunning, InstanceLock
 from forai.listening import SET_ANOTHER_PORT, CannotListen, answers_as, listen
@@ -66,7 +66,7 @@ def _registry_ready(config: AppConfig, store: CaseStore) -> None:
     for _ in range(100):
         try:
             lock.acquire()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             _stop(_no_data_directory(config, exc) + " Nothing was changed.", 4)
         except AlreadyRunning:
             if config.registry_path.is_file():
@@ -76,10 +76,12 @@ def _registry_ready(config: AppConfig, store: CaseStore) -> None:
             time.sleep(0.1)            # the server is starting
             continue
         try:
-            store.init()
-            return
+            refusal = _made_ready(config, store)
         finally:
             lock.release()
+        if refusal:
+            _stop(refusal, 4)
+        return
     _stop("the workbench server is still starting; try again in a moment.", 3)
 
 
@@ -129,9 +131,12 @@ def reset_password(config: AppConfig, username: str) -> None:
         lock.acquire()
     except AlreadyRunning:
         _stop("stop the workbench server first, then run this again.", 3)
+    except (OSError, ValueError) as exc:
+        _stop(_no_data_directory(config, exc) + " Nothing was changed.", 4)
     try:
         store = CaseStore(config)
-        store.init()
+        if (refusal := _made_ready(config, store)) is not None:
+            _stop(refusal, 4)
         with store.registry() as reg:
             row = reg.execute("SELECT id, username, disabled FROM accounts WHERE username = ?",
                               (accounts.sign_in_name(username),)).fetchone()
@@ -156,6 +161,8 @@ def _configuration(path: Path | None) -> AppConfig:
         return load_config(path)
     except ConfigError as exc:                  # a whole sentence already
         _stop(str(exc), 4)
+    except RecursionError:
+        _stop("the configuration cannot be read: it is nested deeper than a configuration is.", 4)
     except (OSError, ValueError) as exc:        # tomllib.TOMLDecodeError is a ValueError
         said = " ".join(str(exc).split())
         hint = (" In forai.toml a Windows path is written with / or with \\\\ in place of each \\."
@@ -202,6 +209,32 @@ def _no_data_directory(config: AppConfig, exc: Exception) -> str:
             "that this account may write to.")
 
 
+def _no_registry(config: AppConfig, exc: Exception) -> str:
+    """Workbench data that this version cannot start with, as a sentence."""
+    where = said(config.data_dir, 400)
+    if isinstance(exc, SchemaError):
+        return (f"The workbench data in {where} cannot be used by this version: {said(exc, 300)}. Start "
+                "the version that wrote it, or go back to the copy of the data directory made before the "
+                "update. Nothing was changed.")
+    if isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError):
+        return (f"The file registry.db in {where} is not a registry of the workbench, or is damaged "
+                f"({said(exc, 200)}). Go back to a copy of the data directory, or name another one with "
+                "data_dir. Nothing was changed.")
+    return _no_data_directory(config, exc)
+
+
+def _made_ready(config: AppConfig, store: CaseStore) -> str | None:
+    """Makes or upgrades the registry, as the server does when it starts; why it cannot be, as a
+    sentence. To be called by whoever holds the lock of the data directory."""
+    try:
+        store.init()
+    except (SchemaError, sqlite3.Error, OSError, ValueError) as exc:
+        if isinstance(exc, sqlite3.OperationalError) and is_busy(exc):
+            raise
+        return _no_registry(config, exc)
+    return None
+
+
 def _refuse(sentence: str, code: int) -> NoReturn:
     print(f"ForAI Workbench was not started. {sentence}", file=sys.stderr)
     sys.exit(code)
@@ -219,6 +252,10 @@ def main() -> None:
                          help="set a new password for an account and exit (the server must be stopped)")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        # A console that cannot show a letter of a path shows its number: no start ends on that.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     config = _configuration(args.config)
     if args.first_account is not None or args.reset_password is not None:
         try:
@@ -254,12 +291,29 @@ def main() -> None:
         sockets = listen(config.host, config.port)
     except CannotListen as exc:
         _refuse(str(exc), exc.code)
-    try:
-        app = create_app(config)
-    except (ConfigError, OSError) as exc:
+    def not_started(sentence: str, code: int) -> NoReturn:
         for sock in sockets:
             sock.close()
-        _refuse(str(exc) if isinstance(exc, ConfigError) else _no_data_directory(config, exc), 4)
+        _refuse(sentence, code)
+
+    try:
+        app = create_app(config)
+        # What the application does when it starts (forai/main.py), done here first: there it
+        # can only end in a traceback. A second copy that started meanwhile is found there.
+        # It comes last, because it makes the registry: a start that is refused changes nothing.
+        probe.acquire()
+        try:
+            unusable = _made_ready(config, CaseStore(config))
+        finally:
+            probe.release()
+        if unusable is not None:
+            not_started(unusable, 4)
+    except AlreadyRunning as exc:
+        not_started(str(exc), 3)
+    except ConfigError as exc:
+        not_started(str(exc), 4)
+    except (OSError, ValueError) as exc:
+        not_started(_no_data_directory(config, exc), 4)
     tls = config.tls_certificate is not None
     url = address_of(config)
     print(f"ForAI Workbench {__version__}\n  data directory: {said(config.data_dir, 400)}\n  address: {url}")

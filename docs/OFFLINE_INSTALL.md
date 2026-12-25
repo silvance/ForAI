@@ -44,15 +44,16 @@ instead of the archive, compare the SHA-256 of `SHA256SUMS.txt`, `scripts\check-
 
 What counts as a problem: a listed file that is missing or changed; a file, or a link to a folder,
 that is not listed under `backend`, `frontend`, `samples`, `scripts` or `wheels` (what is there can
-be run or installed); at the top of the folder and under `docs`, a file that is not listed and has a name
-that Windows or Python runs or loads (`powershell.exe`, `version.dll`, `uvicorn.py`: Windows looks in the
-current folder first when a command is typed); a line of the list that is not a hash and a name, that names
+be run or installed); at the top of the folder and under `docs`, a file that is not listed, unless its name
+ends in `.toml`, `.json`, `.txt`, `.md`, `.log`, `.pdf` or `.csv` (`powershell.exe`, `version.dll`, `uvicorn.py`,
+`py.pyw`, a shortcut: Windows looks in the current folder first when a command is typed, which endings it
+runs is a list of the machine, and Explorer does not show the ending of a shortcut); a line of the list that is not a hash and a name, that names
 something outside the folder (`..\`, a drive letter, an absolute path), holds other characters than the
 builder puts into a name, or names a file a second time; a list that names
 another number of files than `BUNDLE_MANIFEST.json` says, because it was cut; a `BUNDLE_MANIFEST.json`
 that is not, to the byte, in the form the builder writes. Line ends of Windows or
-of Linux in the list are both accepted. A file elsewhere that is not listed is only mentioned: your
-`forai.toml`, reports you saved. So is a folder the bundle does not have, once and without looking
+of Linux in the list are both accepted. A file with one of those endings that is not listed is only mentioned:
+your `forai.toml`, notes you saved; keep anything else outside the folder of the bundle. So is a folder the bundle does not have, once and without looking
 into it: `.venv`, `forai-data`, `installation-records`. How many things there are in the folder that are not
 of the bundle stands behind the number of problems. In names, characters other than those from space to `~` are
 written out, as in `[U+00AD]`. **`.venv` is not checked by anything, before the installation or after
@@ -105,13 +106,18 @@ What the builder does, and what to know of it:
 * The output folder is cleared first, but only if it holds nothing except a bundle: every file in it, at any
   depth, has to be named in the `SHA256SUMS.txt` that is there and to have the contents listed there. Otherwise
   the builder names the first file that is not of the bundle, and changes nothing: there may be cases in a
-  folder in which the workbench was installed. That holds too for a bundle that was not finished,
+  folder in which the workbench was installed. An empty folder that somebody made in it counts as well.
+  That holds too for a bundle that was not finished,
   or was built before this rule, if its list does not say all of that; remove such a folder yourself.
 * The page `<output>-hashes.txt` is replaced only if it is one the builder wrote on which nothing was filled in, and
   with `--zip` `<output>.zip` only if that page beside it gives its SHA-256.
+* Once an archive was built, build with `--zip` every time, or remove the archive first: without `--zip` the
+  page would be written anew and the archive of the earlier build would stay beside a page that is not its
+  own, so the builder stops and changes nothing.
 * A file whose name holds other characters than those from space to `~` stops the builder.
 * Other targets: `--target linux`, `--target linux-arm64`, `--target macos-arm64` (for a
-  future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset.
+  future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset. A bundle for
+  Windows is for one platform, `win_amd64` or `win_arm64`: the installer there takes no other.
 
 ## On the offline workstation
 

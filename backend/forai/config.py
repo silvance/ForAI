@@ -12,6 +12,7 @@ import os
 import re
 import ssl
 import tomllib
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -129,7 +130,12 @@ def start_refusal(config: AppConfig) -> str | None:
         return "tls_certificate and tls_key belong together: set both, or neither."
     else:
         for path in (config.tls_certificate, config.tls_key):
-            if not path.is_file():
+            try:
+                there = path.is_file()
+            except OSError as exc:              # a folder this account may not enter, a name too long
+                return (f"The file {said(path, 400)} named for HTTPS cannot be read "
+                        f"({said(exc.strerror or type(exc).__name__)}).")
+            if not there:
                 return f"The file {said(path, 400)} named for HTTPS does not exist."
         if (unusable := _unusable(config.tls_certificate, config.tls_key)) is not None:
             return unusable
@@ -262,7 +268,9 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
 
     def folder(key: str, written: str) -> Path:
         try:
-            if not written.isprintable():          # a NUL or an escape: no path, and not for a console
+            # A NUL or an escape is no path and not for a console. Nothing else is refused: a
+            # folder may be named with a wide space, or with a character newer than this Python.
+            if any(unicodedata.category(ch) == "Cc" for ch in written):
                 raise ValueError
             return Path(written).expanduser().resolve()
         except (OSError, RuntimeError, ValueError) as exc:    # also: no such user for ~name

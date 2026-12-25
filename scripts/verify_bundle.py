@@ -11,8 +11,9 @@ anything is installed; the two call the same things a problem, in the same words
     missing    a listed file is not there
     unlisted   a file, or a link to a folder, that is not listed, under backend, frontend,
                samples, scripts or wheels: what is there can be run or installed. At the top
-               of the folder, or in another folder of the bundle: a file that is not listed and
-               has a name that Windows or Python runs or loads (powershell.exe, version.dll). A
+               of the folder, or in another folder of the bundle: a file that is not listed,
+               unless its name ends in .toml .json .txt .md .log .pdf or .csv, which nothing
+               runs or loads (powershell.exe, version.dll, py.pyw and a shortcut are not such). A
                folder whose name ends in a dot or a space, which Windows cannot look into
     refused    a line of the list that is not a hash and a name, a name that is no plain path
                inside the bundle, or a name that stands in the list twice
@@ -20,7 +21,7 @@ anything is installed; the two call the same things a problem, in the same words
                files than BUNDLE_MANIFEST.json says, or has another SHA-256 than the one given;
                or BUNDLE_MANIFEST.json is not written as the builder writes it
 
-A file elsewhere that is not listed - your forai.toml, a report you saved - is only mentioned,
+A file with one of those endings that is not listed - your forai.toml, a note - is only mentioned,
 and so is a folder of which the list names nothing (.venv, forai-data): it is mentioned once
 and not looked into. How many such things there are stands beside the number of problems.
 Lines may end in LF or CRLF.
@@ -59,9 +60,10 @@ LIST, MANIFEST, UNFINISHED = "SHA256SUMS.txt", "BUNDLE_MANIFEST.json", "BUNDLE_I
 CODE_DIRS = ("backend/", "frontend/", "samples/", "scripts/", "wheels/")
 LINE = re.compile(r"([0-9a-f]{64})  (.+)")
 NOT_IN_A_NAME = re.compile(r'[^ -~]|[\\:*?"<>|]')
-# What Windows runs when a command's name is typed, or a program loads when it starts; and Python.
-RUN = (".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc",
-       ".dll", ".pyd", ".py", ".pyc", ".pth")
+# What nothing runs or loads by its name. Every other name does not belong beside the programs of
+# the bundle: which endings Windows runs when a name is typed, or opens with a program on a double
+# click, is a list of the machine and not of this file.
+PLAIN = (".toml", ".json", ".txt", ".md", ".log", ".pdf", ".csv")
 LARGEST = 1 << 20                            # bytes of the list, and of the manifest
 
 # The sentences of both programs.
@@ -197,7 +199,7 @@ def not_listed(root: Path, listed: dict[str, str]) -> tuple[list[str], list[str]
             elif folder:
                 stack.append(entry)
             elif name not in listed and name != LIST:
-                (bad if said.rstrip(". ").lower().endswith(RUN) else where).append(f"unlisted  {said}")
+                (where if said.lower().endswith(PLAIN) else bad).append(f"unlisted  {said}")
     return sorted(bad), sorted(noted)
 
 

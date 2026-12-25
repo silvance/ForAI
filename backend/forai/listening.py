@@ -43,7 +43,7 @@ def listen(host: str, port: int) -> list[socket.socket]:
     try:
         found = dict.fromkeys(socket.getaddrinfo(name or None, port, type=socket.SOCK_STREAM,
                                                  flags=socket.AI_PASSIVE))
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:      # also a name that is none: "a..b", a part too long
         raise CannotListen(f"The address {host} is not known on this machine. Set host to an address of "
                            "this machine, or to 127.0.0.1.", 4) from exc
     sockets: list[socket.socket] = []

@@ -1586,10 +1586,15 @@ unless configured.
   environment; **a complete one that was planted in the folder is reused, and what is in it runs.** The check before the
   installation names it ("not of the bundle"), the installer says that it reuses one, and the record says that
   it was there before; whoever installs has to act on that.
-* Of what is in the folder and not of the bundle, a file that has the name of a program or a module is a problem; anything
-  else at the top (a `forai.toml`, which decides where the cases go and what may be contacted) or under `docs` is
-  counted and named, not refused. Which names these are is a list of endings, not a look at the contents. An
-  empty folder is not mentioned.
+* Of what is in the folder and not of the bundle, a file at the top or under `docs` is a problem unless its name ends in
+  `.toml`, `.json`, `.txt`, `.md`, `.log`, `.pdf` or `.csv`; a file with one of those endings (a `forai.toml`, which decides
+  where the cases go and what may be contacted) is counted and named, not refused. That is a list of endings, not a look at
+  the contents, and it means that a file of your own with another ending in the folder of the bundle stops the check and the
+  installer. An empty folder is not mentioned.
+* Where a listed file is there and cannot be opened at all, the two checks do not use the same words: one says that it is
+  missing, the other that the bundle could not be checked, with the system's own reason. Neither passes it. Seen with a
+  link to itself on Linux; not looked for on Windows (a file another program holds open).
+* After a build with `--zip`, a build without it into the same folder is refused until the archive is removed.
 * What the built interface was built from cannot be told from the bundle: it is not part of the commit. The
   manifest gives one hash over it, to be compared with an interface built again.
 * `check-bundle.bat`, the installer in its present form and the update were written on Linux. Their logic was

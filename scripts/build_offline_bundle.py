@@ -55,7 +55,7 @@ import sys
 import tempfile
 import zipfile
 from email import message_from_string
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -245,17 +245,28 @@ def not_built_here(out: Path) -> str:
     # Without a list that names the manifest nothing says that it is a bundle: any file is one that is not.
     if verify_bundle.MANIFEST not in listed:
         listed = {}
-    others = sorted(re.sub(r" \(a [^()]*\)$", "", line.split("  ", 1)[1])
-                    for part in verify_bundle.not_listed(out, listed) for line in part)
-    others = [name for name in others if not (listed and name == UNFINISHED)]
-    if others and (out / others[0]).is_dir():
-        below = (path.relative_to(out).as_posix() for path in (out / others[0]).rglob("*") if path.is_file())
-        return verify_bundle.shown(min(below, default=others[0]))
-    if not listed and not others and any(out.iterdir()):
-        return verify_bundle.LIST
+    own = {*listed, verify_bundle.LIST} if listed else set()
+    folders = {parent.as_posix() for name in own for parent in PurePosixPath(name).parents}
+    # The folder itself is walked, name by name: what a check would only mention is not ours either,
+    # nor is a folder that holds nothing of the list, or a link.
+    stack = [out]
+    others: list[str] = []
+    while stack:
+        for path in stack.pop().iterdir():
+            name = path.relative_to(out).as_posix()
+            if path.is_dir() and not path.is_symlink() and name in folders:
+                stack.append(path)
+            elif not (path.is_file() and not path.is_symlink()
+                      and (name in own or (listed and name == UNFINISHED))):
+                others.append(name)
+    if others:
+        first = out / min(others)
+        below = (path.relative_to(out).as_posix() for path in first.rglob("*") if path.is_file()) \
+            if first.is_dir() and not first.is_symlink() else ()
+        return verify_bundle.shown(min(below, default=min(others)))
     changed = (f"{name}, changed since then" for name, digest in listed.items()
                if (out / name).is_file() and sha256(out / name) != digest)
-    return next(iter(others), "") or next(changed, "")
+    return next(changed, "")
 
 
 def is_the_page(page: Path) -> bool:
@@ -268,8 +279,9 @@ def is_the_page(page: Path) -> bool:
         return False
 
 
-def in_the_way(out: Path, archive: Path | None, page: Path) -> str:
-    """A sentence, if building would replace something that this program did not write."""
+def in_the_way(out: Path, archive: Path, page: Path, zipped: bool) -> str:
+    """A sentence, if building would replace something that this program did not write, or
+    would leave an archive beside a page that no longer speaks of it."""
     other = not_built_here(out)
     if other and (out / UNFINISHED).exists() and not (out / verify_bundle.LIST).exists():
         return (f"{out} holds a bundle that was not finished, and no list that says which files in it are "
@@ -281,7 +293,13 @@ def in_the_way(out: Path, archive: Path | None, page: Path) -> str:
     if os.path.lexists(page) and not is_the_page(page):
         return (f"{page} exists and is not a page as this program writes it; it is left as it is. "
                 "Name another folder with --output, or remove the page yourself.")
-    if archive and os.path.lexists(archive) and not (
+    if not zipped and os.path.lexists(archive):
+        # The page is written anew for this build. An archive of an earlier one would stand beside
+        # a page that gives other values than its own, and step 5 compares the two.
+        return (f"{archive} is there from an earlier build, and without --zip it would stay beside a page "
+                "that no longer belongs to it; nothing was changed. Build with --zip, or remove the "
+                "archive yourself.")
+    if os.path.lexists(archive) and not (
             page.is_file() and archive.is_file()
             and f"SHA-256 of {archive.name}\n    {sha256(archive)}\n" in page.read_text(encoding="utf-8")):
         return (f"{archive} exists, and no page {page.name} beside it gives its SHA-256, so that it may not "
@@ -348,6 +366,12 @@ def main(given: list[str] | None = None) -> int:
     args = parser.parse_args(given)
 
     platforms = args.platform or TARGETS[args.target]
+    if any(tag.startswith("win") for tag in platforms) and (
+            len(platforms) > 1 or platforms[0] not in ("win_amd64", "win_arm64")):
+        # The installer on Windows takes one of these two from BUNDLE_TARGET.txt and nothing else.
+        print("A bundle for Windows is for one platform, win_amd64 or win_arm64: "
+              f"{verify_bundle.shown(', '.join(platforms))} was given. Nothing was built.", file=sys.stderr)
+        return 2
     label = ", ".join(platforms)
     dist = ROOT / "frontend" / "dist"
     if not (dist / "index.html").is_file() and not args.allow_missing_ui:
@@ -369,7 +393,7 @@ def main(given: list[str] | None = None) -> int:
     out: Path = args.output.resolve()
     unfinished = out / UNFINISHED
     archive, page = out.with_name(out.name + ".zip"), out.with_name(out.name + "-hashes.txt")
-    refused = in_the_way(out, archive if args.zip else None, page)
+    refused = in_the_way(out, archive, page, args.zip)
     if refused:
         print(refused, file=sys.stderr)
         return 2
@@ -458,8 +482,6 @@ def main(given: list[str] | None = None) -> int:
           f"{manifest['user_interface']['files']} files: {manifest['user_interface']['sha256']}")
     if args.zip:
         write_archive(out, archive)
-    elif archive.exists():
-        print(f"note: {archive.name} beside it is of an earlier build (no --zip was given).")
     page.write_text(hashes_page(out, archive if args.zip else None, manifest), encoding="utf-8")
     if args.zip:
         print(f"SHA-256 of {archive.name}: {sha256(archive)}")

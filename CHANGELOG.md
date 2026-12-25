@@ -139,6 +139,53 @@ each of the following by running it. The packaging findings are listed with pack
   where the system refuses the second program anyway; that it holds on Windows rests on the
   hosted check.
 
+##### What a second reader found in those fixes
+
+The fixes above and those of the packaging were given to somebody else again, to defeat them. Nothing
+planted ran during an installation while both checks said that there was no problem; what was found:
+
+* **A folder with a wide space in its name was refused** as "not a path this machine can use": the new
+  check of `data_dir`, `import_roots` and the other paths took every character that Python does not call
+  printable for a control character - the full-width space of Japanese and Chinese names, the space that
+  does not break, the joiner of Persian, a character newer than the Python in use. An update would have
+  stopped an installation whose data directory has such a name. Only control characters are refused now.
+* **Workbench data that this version cannot start with ended in a traceback**: a registry written by a
+  newer version (the case of going back after an update, which `docs/OFFLINE_INSTALL.md` describes), a
+  `registry.db` that is no database, a folder in its place; for the start and for `--first-account` and
+  `--reset-password`. Each is one sentence and exit code 4 now, and the file is left as it was. A start
+  that is refused for another reason still makes nothing in the data directory.
+* **Also a sentence now**: a certificate in a folder this account may not enter, a host name that is none
+  (`a..b`, a part longer than 63 characters), a `forai.toml` nested thousands of levels deep, and a
+  console that cannot show a letter of the data directory's name when the program is started without the
+  scripts (the letter is written as its number).
+* **The builder refused its own archive.** After a build with `--zip`, one without it wrote the page
+  anew and left the archive beside a page that no longer spoke of it; the next build with `--zip` then
+  took the archive for somebody else's. The build without `--zip` is what stops now, with a sentence
+  that says to build with `--zip` or to remove the archive, and it changes nothing.
+* **The builder still deleted what was not its own** under two names: a folder called
+  `BUNDLE_INCOMPLETE.txt`, and a file whose name ends like a remark of the check (`... (a copy)`). It
+  read what the check printed; it walks the folder itself now, name by name, and an empty folder that
+  somebody made in a bundle stops it as well.
+* **Names that Windows or Python runs passed as a note**: `py.pyw` (Python on Windows imports it like
+  `.py`, and its installer makes the ending a command), a shortcut `check-bundle.bat.lnk` (Explorer
+  hides the ending), `.msi`, `.hta`, `.scr`, `.cpl`, `.url`, `.pif`, `.pyz`. A list of the endings that
+  run is a list of the machine, so the rule is turned round: at the top of the bundle and under `docs`
+  an unlisted file is a problem unless its name ends in `.toml`, `.json`, `.txt`, `.md`, `.log`, `.pdf`
+  or `.csv`. **A file of your own with another ending in the bundle folder is now a problem of the
+  check**, and the installer stops for it: keep such files elsewhere.
+* **`--platform win_amd64 --platform win_arm64` built a bundle that the installer on Windows refuses**,
+  which would have shown on the offline machine: the builder refuses it.
+* Left as it is, and written down: where a listed file cannot be opened at all (seen with a link to
+  itself, on Linux), one check calls it missing and the other says that the bundle could not be
+  checked; neither passes it.
+
+Run for this, on Linux: the whole backend suite (2,146 tests) with PowerShell 7.4 present, so that both
+checks ran; the packaging, start and document tests once more on Python 3.12 (276); the validation run
+(676 comparisons agreed). Each new test was seen to fail on the code as it was pushed before. The fixes
+of the first review ran on the hosted Windows machine before these were written: the installation
+check passed there with its new steps (a planted `powershell.bat` at the top and beside the scripts, a
+planted `.venv`, what the two records say was there before), and so did the page tests.
+
 #### Offline packaging as a procedure (package 4)
 
 * **`scripts\check-bundle.bat`** (`check-bundle.ps1`): checks an unpacked bundle against its list with

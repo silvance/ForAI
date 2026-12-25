@@ -245,6 +245,52 @@ def test_only_what_the_builder_wrote_is_replaced(bundle: Path, tmp_path: Path,
     refused(other, "a bundle that was not finished")
 
 
+def test_what_a_second_review_found_in_the_builder(bundle: Path, source: Path, tmp_path: Path,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    def refused(out: Path, said: str, *more: str) -> None:
+        capsys.readouterr()
+        assert build(out, *more) == 2
+        heard = capsys.readouterr().err
+        assert said in heard and len(heard.splitlines()) == 1, heard
+
+    # A folder with the name of the unfinished mark, and names that end like a remark of the check:
+    # both were passed over, and what they held was deleted.
+    for name in ("BUNDLE_INCOMPLETE.txt/case.db", "BUNDLE_INCOMPLETE.txt (a copy)", "docs/x (a copy)",
+                 "docs/mine/2025/notes.txt"):
+        write(bundle, name, "the only copy")
+        refused(bundle, f"({name})")
+        assert (bundle / name).read_text(encoding="utf-8") == "the only copy"
+        (bundle / name).unlink()
+        for folder in ("BUNDLE_INCOMPLETE.txt", "docs/mine/2025", "docs/mine"):
+            if (bundle / folder).is_dir():
+                (bundle / folder).rmdir()
+    # A folder somebody made and left empty is not the builder's to remove either.
+    (bundle / "docs/mine/2025").mkdir(parents=True)
+    refused(bundle, "(docs/mine)")
+    assert (bundle / "docs/mine/2025").is_dir()
+    (bundle / "docs/mine/2025").rmdir()
+    (bundle / "docs/mine").rmdir()
+    assert build(bundle) == 0
+
+    # After a build with an archive, a build without one would leave the archive beside a page
+    # that gives other values; the build after that then refused the archive as nobody's.
+    out, archive, page = tmp_path / "c", tmp_path / "c.zip", tmp_path / "c-hashes.txt"
+    assert build(out, "--zip") == 0
+    before = (archive.read_bytes(), page.read_bytes(), sha256(out / LIST))
+    refused(out, "c.zip is there from an earlier build")
+    assert (archive.read_bytes(), page.read_bytes(), sha256(out / LIST)) == before      # nothing was changed
+    assert build(out, "--zip") == 0 and build(out, "--zip") == 0
+    archive.unlink()
+    assert build(out) == 0 and build(out) == 0 and build(out, "--zip") == 0
+
+    # The installer on Windows takes one platform from BUNDLE_TARGET.txt: no bundle is built that it refuses.
+    for platforms in (["win_amd64", "win_arm64"], ["win32"], ["win_amd64", "manylinux_2_28_x86_64"]):
+        capsys.readouterr()
+        given = [word for tag in platforms for word in ("--platform", tag)]
+        assert builder.main(["--output", str(tmp_path / "d"), *given]) == 2 and not (tmp_path / "d").exists()
+        assert "A bundle for Windows is for one platform" in capsys.readouterr().err
+
+
 def test_an_archive_and_a_page_of_somebody_else_are_left(source: Path, tmp_path: Path,
                                                          capsys: pytest.CaptureFixture[str]) -> None:
     out, archive, page = tmp_path / "b", tmp_path / "b.zip", tmp_path / "b-hashes.txt"
@@ -402,12 +448,19 @@ CHECKS: dict[str, tuple[Callable[[Path], object], int, list[str]]] = {
     "no line end at the end": (lambda r: change_list(r, lambda d: d[:-1]), 0, []),
     "what an installation adds": (lambda r: [add(n)(r) for n in (
         ".venv/Lib/x.py", "forai-data/cases/c/case.db", "forai.toml", "validation-records/1/r.json",
-        "docs/my notes.txt", "docs/exe", "my.pyx")], 0, []),
+        "docs/my notes.txt", "docs/more/a table.CSV", "smoke_ollama_report.json")], 0, []),
     "a program at the top": (add("powershell.bat"), 1, ["unlisted  powershell.bat"]),
     "a program at the top, in capital letters": (add("PowerShell.EXE"), 1, ["unlisted  PowerShell.EXE"]),
     "a library at the top": (add("version.dll"), 1, ["unlisted  version.dll"]),
     "a module at the top": (add("uvicorn.py"), 1, ["unlisted  uvicorn.py"]),
     "a program among the documents": (add("docs/more/open me.vbs"), 1, ["unlisted  docs/more/open me.vbs"]),
+    # Which names Windows runs or opens with a program is a list of the machine: anything but a
+    # few endings that nothing runs is a problem (a review found .pyw, which Python on Windows
+    # imports and its installer makes a command; and a shortcut, whose ending Explorer hides).
+    **{f"at the top, a name that may run: {name}": (add(name), 1, [f"unlisted  {name}"]) for name in (
+        "py.pyw", "check-bundle.bat.lnk", "setup.msi", "open.hta", "screen.scr", "panel.cpl", "page.url",
+        "old.pif", "app.pyz", "exe", "my.pyx", "a.txt.exe")},
+    "among the documents, a name that may run": (add("docs/l.pyw"), 1, ["unlisted  docs/l.pyw"]),
     "a program in a folder of the bundle in other letters": (
         lambda r: write(r, "Docs/x.exe", "x"), 1, [
             f"unlisted  {'docs' if os.name == 'nt' else 'Docs'}/x.exe"]),
@@ -559,8 +612,9 @@ def test_both_programs_call_the_same_things_a_problem(bundle: Path, name: str, p
     if name == "what an installation adds":
         noted = [text for text in lines if text.startswith("note: ")]
         assert [text.split(" (")[0].split(": not")[0] for text in noted] == [
-            f"note: unlisted  {x}" for x in (".venv", "docs/exe", "docs/my notes.txt", "forai-data",
-                                             "forai.toml", "my.pyx", "validation-records")]
+            f"note: unlisted  {x}" for x in (".venv", "docs/more/a table.CSV", "docs/my notes.txt",
+                                             "forai-data", "forai.toml", "smoke_ollama_report.json",
+                                             "validation-records")]
         assert counted[0].endswith("; 7 thing(s) in this folder are not of the bundle")
 
 
@@ -749,7 +803,11 @@ def test_an_environment_somebody_put_there_is_refused(bundle: Path, planted: lis
         write(bundle, name, "import os")
     before = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*"))
     code, said = install(bundle, "-Python", sys.executable)
-    assert code == 1 and "holds no Python environment made by this installer" in error_of(said), said
+    # A file with that name is a problem of the check already; a folder is the installer's to refuse.
+    refusal = ("The bundle was not found to be as it was built" if planted == [".venv"] else
+               "holds no Python environment made by this installer")
+    assert code == 1 and refusal in error_of(said), said
+    assert ("unlisted  .venv\n" in said) == (planted == [".venv"])
     assert "Using 64-bit" not in said and "Creating" not in said
     assert sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*")) == before
 
@@ -876,9 +934,9 @@ def test_both_programs_use_the_same_words() -> None:
     for sentence in (f"{verifier.AS_LISTED} {verifier.COMPARE}", f"{verifier.AS_LISTED} {verifier.AS_GIVEN}",
                      verifier.NOT_THE_BUNDLE, verifier.COMPILED):
         assert f'"{sentence.replace("SHA256SUMS.txt", "$listName")}"' in script or f'"{sentence}"' in script
-    for text in (*verifier.CODE_DIRS, *verifier.RUN):
+    for text in (*verifier.CODE_DIRS, *verifier.PLAIN):
         assert f'"{text}"' in script
-    assert re.findall(r'"(\.\w+)"', script) == list(verifier.RUN)
+    assert re.findall(r'"(\.\w+)"', script) == list(verifier.PLAIN)
     assert f"$largest = {verifier.LARGEST} " in script
     # The form of the manifest is written with the same lines in both.
     source = (SCRIPTS / "verify_bundle.py").read_text(encoding="utf-8")

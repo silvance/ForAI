@@ -57,13 +57,14 @@ file.
 valid TOML, a key that does not exist (with the key that was probably meant), a word where a
 number belongs, a number outside the limits given below, something other than true or false for
 a switch, an importer module that cannot be loaded, a number or a list where a text between
-quotation marks belongs, a path that this machine cannot use or that holds a character that
-cannot be printed, a folder for `frontend_dist` that does not exist, a name in `allowed_hosts`
+quotation marks belongs, a path that this machine cannot use or that holds a control
+character, a folder for `frontend_dist` that does not exist, a name in `allowed_hosts`
 that no browser sends (one with a port, a path, `*`, or letters other than a to z - an
 international name is written in its `xn--` form), a list of `allowed_hosts` that names nobody.
 Nothing is changed to the nearest permitted value. The exit code is 4 for all of these and for
 a data directory that cannot be made or written to (a drive that is not there, a file where the
-folder should be), 5 for a port that another program uses, 3 for a second copy on the same data
+folder should be) or whose registry this version cannot use (written by a newer version, or
+damaged: go back to the version that wrote it or to a copy; nothing in it is changed), 5 for a port that another program uses, 3 for a second copy on the same data
 directory. A byte order mark at the beginning of the file, which Notepad ("UTF-8 with BOM") and
 Windows PowerShell write, says nothing and is passed over; a file saved as UTF-16 ("Unicode" in
 Notepad) is refused with that sentence. **One thing cannot be noticed**: an environment variable `FORAI_...` that no key belongs
@@ -466,7 +467,7 @@ A start that is refused says why in one sentence and ends with another number th
 | Number | Why |
 | --- | --- |
 | 3 | a workbench is running on the data directory already (also: the server ended while it was starting) |
-| 4 | the configuration cannot be used: the file, a key, a value, the certificate, the listen address, an importer module |
+| 4 | the configuration cannot be used: the file, a key, a value, the certificate, the listen address, an importer module; or the data directory cannot: it cannot be made or written to, or its registry is of a newer version or damaged |
 | 5 | the port cannot be used, mostly because another program is using it. Close that program, or set another `port` |
 
 The port is taken before anything in the data directory is touched, and with `--open-browser`
