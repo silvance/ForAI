@@ -1,0 +1,57 @@
+# The measurement of a case of a million records on a hosted Windows machine
+# (docs/PHASE4_PLAN.md, package 2): scripts/measure_case.py, generated fictional records and
+# the scripted model only. It takes hours, so it is no part of the checks of every push: it
+# runs when asked for, and when this file or the script it runs is changed. No time fails it;
+# a request that fails does. The figures are in the job's output and in the file it keeps.
+name: measure at size
+
+on:
+  workflow_dispatch:
+    inputs:
+      records:
+        description: about how many records
+        default: "1000000"
+  push:
+    paths:
+      - .github/workflows/measure-at-size.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-at-size
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: a case of ${{ inputs.records || '1000000' }} records (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 345
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the locked dependencies
+        run: python -m pip install --require-hashes -r requirements.lock.txt -r requirements-dev.lock.txt
+      - name: The machine
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfCores, NumberOfLogicalProcessors
+          "{0:N1} GiB of memory" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n="Free GiB";e={[math]::Round($_.Free / 1GB, 1)}}
+          python -c "import sqlite3, sys; print(sys.version); print('SQLite', sqlite3.sqlite_version)"
+      - name: Measure
+        env:
+          RECORDS: ${{ inputs.records || '1000000' }}
+        run: python ../scripts/measure_case.py --records $env:RECORDS --repeats 3 --json "${{ runner.temp }}\figures.json"
+      - name: Keep the figures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: figures-windows
+          path: ${{ runner.temp }}/figures.json
+          if-no-files-found: warn

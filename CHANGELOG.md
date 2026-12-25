@@ -96,13 +96,54 @@ true now.
 * `scripts/demo.py` waited for ever when its port was taken: it takes the port first now and says
   so in a sentence. The Windows install check starts the workbench once with the port held by
   another program and once with a misspelled key, and expects the sentence and the exit code
-  (5 and 4) of each - **not yet run on Windows when this was written**.
+  (5 and 4) of each; both were seen on the hosted Windows machine.
+* **A test of the page failed once on Windows and was wrong, not the page**: the clean-up of one
+  test set the address back, the test environment gives the event of that through a timer of the
+  machine a millisecond later, and the next test's clock had by then gone on five seconds on a
+  machine that was slow just then - so the event counted as somebody being there. Reproduced here
+  by leaving such an event on its way at the start of the test and keeping the machine busy
+  behind the clock's step; the clean-up now waits for the event. Nothing of the page changed.
+
+##### What an independent review of these changes found
+
+Somebody who had written none of it read the changes above and the packaging below, and showed
+each of the following by running it. The packaging findings are listed with package 4.
+
+* **A value of the wrong kind in `forai.toml` ended the start with a traceback**, not with the
+  sentence promised: a number or `true` for `import_roots`, `allowed_hosts` or
+  `extra_importer_modules`; `~name` for a user this machine does not have. `data_dir = ["a"]`
+  was taken as a folder named `['a']`. Each is refused now with a sentence that names the key,
+  and so is a path with a character that cannot be printed, and a `frontend_dist` that does not
+  exist (it was passed over, and the workbench started without pages).
+* **A data directory that could not be made** - a drive that is not there, a file in the place
+  of the folder - **gave a traceback**; so did `--first-account` there. One sentence, exit code 4.
+* **Text of the configuration reached the console as it was written**: an escape sequence or a
+  line break in `host` or in the name of a certificate. `host` holds only what an address or a
+  name can hold now, and what is repeated from the configuration is written without what a
+  console acts on.
+* **`--open-browser` said "what answers ... is not this workbench" of a workbench that answered**,
+  when the first name of `allowed_hosts` was one that cannot be sent (`"forai.lab:8443"`,
+  `"müller.lab"`, `"*"`): such a name is refused in the configuration now, because no browser
+  ever matched it, and an empty list as well. Where the address the browser would open is not
+  among `allowed_hosts`, the browser is not opened and the start says under which names it can be.
+* **A `forai.toml` with a byte order mark** (Notepad's "UTF-8 with BOM", `-Encoding UTF8` of
+  Windows PowerShell) was refused with a hint about backslashes. The mark is passed over; a file
+  in UTF-16 is refused with a sentence that says so.
+* **"Show older conversations" pressed twice** put the same conversations in twice, counted them
+  as shown, and with that stopped saying that there were more and stopped offering them. One
+  request at a time now, and nothing is put in twice. The same on the identifiers page, found
+  while looking for it elsewhere: "Load more" pressed twice listed the same mentions twice.
+* Not shown, and changed all the same: on Windows a server that listens on every address of the
+  machine leaves each single address of the port to a program that asks for it later. The port
+  is asked for exclusively there now (`SO_EXCLUSIVEADDRUSE`). **Its test cannot fail on Linux**,
+  where the system refuses the second program anyway; that it holds on Windows rests on the
+  hosted check.
 
 #### Offline packaging as a procedure (package 4)
 
 * **`scripts\check-bundle.bat`** (`check-bundle.ps1`): checks an unpacked bundle against its list with
   what Windows has before anything is installed, Windows PowerShell 5.1; no Python. The same rules and
-  words as `scripts/verify_bundle.py`: the test suite alters a bundle in 34 ways and runs both on each,
+  words as `scripts/verify_bundle.py`: the test suite alters a bundle in 66 ways and runs both on each,
   on the hosted Windows machine too. Both take the SHA-256 of the list written down when the bundle was built
   (`-ListSha256`, `--list-sha256`), which is the only thing that shows a list changed together with a file.
 * **`BUNDLE_MANIFEST.json`** in the bundle: version, commit and the files that differ from it, platform,
@@ -135,11 +176,49 @@ true now.
 * `--output bundle-0.1.0 --zip` wrote `bundle-0.1.zip`. An interface older than its sources was packed without
   a word; it is refused.
 
+**What an independent review of it found.** Each was shown again before it was changed, and has a test that
+fails without the change:
+
+* **A planted `.venv` ran its code during the installation.** `python -m venv` keeps what is in the folder, so
+  that an `evil.pth` put there beforehand ran three times while the check said 0 problems and the record said
+  that all agreed. The installer refuses a `.venv` without an environment in it. A complete one is still
+  reused; the document says so, and the record says whether `.venv` was there before.
+* **A `powershell.exe` in the bundle's folder replaced the check and the installer**, because the `.bat` files started
+  `powershell` by its bare name, which Windows looks for in the current folder first (by reading: there is no
+  Windows here; the check on the hosted machine now plants one). They use the full path. A file with the name
+  of a program or module at the top of the folder or under `docs` is a problem for both checkers, not a note.
+* **A planted `forai.toml` was used without a word.** It can name another interface and allow a public address. The
+  installer says that it keeps one, the record too, and the check says behind the number of problems how many
+  things in the folder are not of the bundle.
+* **The builder deleted what it had not written**: `docs/my notes.txt` in a bundle built before, a whole folder
+  of somebody else with a `docs`, a `README.md` and a `SHA256SUMS.txt`; and wrote over a foreign archive and page
+  beside it. It replaces only files that the list in the folder names, unchanged, and only its own page and archive.
+* **`check-bundle.ps1` passed over characters that cannot be seen**: a last line of the list of only U+00AD, and
+  `-ListSha256` with only that, counted as nothing. PowerShell's `-eq` compares as a language does; every
+  comparison of text there and in the installer is now by its characters.
+* **The two checkers disagreed** on a folder named `BUNDLE_INCOMPLETE.txt`, on `K` (U+212A) and `σ`/`ς` as other letters,
+  on characters outside the first 65,536 and on a manifest in another layout. One rule in both: names in the
+  list hold the characters from space to `~`, only A to Z are the same as a to z, other characters are
+  written out, and the manifest is taken only in the exact form the builder writes. The builder refuses other names.
+* A manifest of 200,000 brackets ended `verify_bundle.py` in a traceback. No content does now, and the list and
+  the manifest are read up to 1 MiB.
+* **The installer gave the text of `BUNDLE_TARGET.txt` to the Python launcher before anything was checked.** It
+  makes the check first, with `check-bundle.ps1`, and takes only what the builder writes there.
+* An altered `frontend/dist` never stood among the files that differ from the commit, because git ignores it.
+  The manifest (format 2), the builder and the page to print say so and give one hash over it.
+* The installation record passed over `pip` and `setuptools` silently; it names them as not compared.
+* A test that reads the PowerShell scripts for later syntax stopped at the first comment of each; it reads all.
+
 **Run where**: on Linux the whole procedure by hand, with a real Linux bundle in a folder with a space in its name,
 and `check-bundle.ps1` and `install-offline.ps1` under PowerShell 7.4 (the latter with a stand-in for
-`python.exe`). **Not run when this was written**: any of it under Windows PowerShell 5.1 or on Windows; the
-hosted check does that on the next push. A workstation without any Python, a bundle carried to
-another machine, a build on Windows compared with one on Linux: not tried.
+`python.exe`). On the hosted Windows machine, with the push that followed: the bundle built twice
+(the two archives and lists equal), then the steps of the document in their order through the
+`.bat` files, which run the scripts under Windows PowerShell 5.1 - the check before anything is
+installed (242 files, no problem; one problem for each of three alterations), the installation
+with its record, the start, the validation run from the installed folder (676 comparisons,
+all agreed), and the update into a new folder with the case opened and verified there. A
+workstation without any Python, a bundle carried to another machine, a build on Windows
+compared with one on Linux: not tried.
 
 #### A validation procedure for laboratories (package 6)
 

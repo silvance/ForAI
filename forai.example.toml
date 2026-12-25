@@ -17,7 +17,8 @@ port = 8765
 
 # Host names a browser may use to reach the workbench (protection against DNS rebinding).
 # For use over a network, add the name or address the examiners type, for example
-# "forai.lab.example" or "192.168.10.20".
+# "forai.lab.example" or "192.168.10.20". A name is written as a browser sends it: without a
+# port, with the letters a to z, digits, "-", "_" and "." only.
 allowed_hosts = ["127.0.0.1", "localhost", "[::1]"]
 
 # ---- Use by several examiners (off by default) -----------------------------------------

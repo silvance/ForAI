@@ -67,7 +67,7 @@ def wheel(folder: Path, name: str, version: str, needs: str = "") -> None:
 def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "source of it"
     for name in ("build_offline_bundle.py", "verify_bundle.py", "installation_record.py", "check-bundle.bat",
-                 "check-bundle.ps1"):
+                 "check-bundle.ps1", "install-offline.bat", "install-offline.ps1"):
         write(root, f"scripts/{name}", (SCRIPTS / name).read_bytes())
     write(root, "scripts/start-forai.sh", "#!/bin/sh\necho start\n")
     write(root, "backend/forai/__init__.py", '__version__ = "9.8.7"\n')
@@ -75,7 +75,7 @@ def source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     write(root, "backend/requirements.lock.txt", "made-up==1.0 \\\n    --hash=sha256:00\n")
     write(root, "backend/pyproject.toml", "")
     write(root, "docs/GUIDE.md", "line\nline\n")
-    write(root, "docs/Straße [1].md", "a name\n")
+    write(root, "docs/Guide [1].md", "a name\n")
     write(root, "samples/synthetic/data/mixed.csv", b"a\r\nb\n")
     write(root, "samples/synthetic/generate.py", "")
     write(root, "samples/validation/data/expected.json", "{}")
@@ -208,10 +208,103 @@ def test_an_installation_with_cases_is_never_built_over(bundle: Path,
     write(bundle, "forai-data/cases/x/case.db", "the only copy")
     assert build(bundle) == 2
     said = capsys.readouterr().err
-    assert "forai-data" in said and "left as it is" in said
+    assert "(forai-data/cases/x/case.db)" in said and "left as it is" in said
     assert (bundle / "forai-data/cases/x/case.db").read_text(encoding="utf-8") == "the only copy"
     shutil.rmtree(bundle / "forai-data")
     assert build(bundle) == 0                                # only a bundle: built again
+
+
+def test_only_what_the_builder_wrote_is_replaced(bundle: Path, tmp_path: Path,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """Names at the top say nothing of what is below them, and other people have a docs folder too."""
+    def refused(out: Path, names: str, *more: str) -> None:
+        capsys.readouterr()
+        assert build(out, *more) == 2
+        said = capsys.readouterr().err
+        assert names in said and "left as it is" in said and len(said.splitlines()) == 1
+
+    write(bundle, "docs/my notes.txt", "mine")
+    refused(bundle, "(docs/my notes.txt)")
+    assert (bundle / "docs/my notes.txt").read_text(encoding="utf-8") == "mine"
+    (bundle / "docs/my notes.txt").unlink()
+    write(bundle, "README.md", "with my remarks")
+    refused(bundle, "(README.md, changed since then)")
+    # Another program's folder, with a list of its own.
+    other = tmp_path / "release"
+    for name in ("docs/thesis.txt", "README.md"):
+        write(other, name, "the only copy")
+    write(other, LIST, "".join(f"{sha256(other / n)}  {n}\n" for n in ("docs/thesis.txt", "README.md")))
+    refused(other, "(README.md)")
+    write(other, LIST, "mine")
+    refused(other, f"({LIST})")
+    (other / LIST).unlink()
+    refused(other, "(README.md)")
+    assert (other / "docs/thesis.txt").read_text(encoding="utf-8") == "the only copy"
+    # A bundle that was not finished has no list that says what in it is the builder's.
+    write(other, "BUNDLE_INCOMPLETE.txt", "x")
+    refused(other, "a bundle that was not finished")
+
+
+def test_an_archive_and_a_page_of_somebody_else_are_left(source: Path, tmp_path: Path,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    out, archive, page = tmp_path / "b", tmp_path / "b.zip", tmp_path / "b-hashes.txt"
+    archive.write_text("mine", encoding="utf-8")
+    assert build(out, "--zip") == 2 and not out.exists()
+    assert "no page b-hashes.txt beside it" in capsys.readouterr().err
+    assert archive.read_text(encoding="utf-8") == "mine"
+    archive.unlink()
+    page.write_text("signed", encoding="utf-8")
+    for more in ([], ["--zip"]):
+        assert build(out, *more) == 2 and page.read_text(encoding="utf-8") == "signed"
+    assert "not a page as this program writes it" in capsys.readouterr().err
+    page.unlink()
+    assert build(out, "--zip") == 0 and build(out, "--zip") == 0           # its own are replaced
+    written = page.read_text(encoding="utf-8")
+    page.write_text(written.replace("signature:       ____", "signature: A. B. ____"), encoding="utf-8")
+    assert build(out, "--zip") == 2                                      # not one that was filled in
+    page.write_text(written, encoding="utf-8")
+    with open(archive, "ab") as fh:
+        fh.write(b"x")
+    assert build(out, "--zip") == 2                                      # nor another archive
+
+
+def test_a_name_that_is_not_plain_does_not_go_into_a_bundle(source: Path, tmp_path: Path,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    write(source, "docs/Straße.md", "x")
+    assert build(tmp_path / "out") == 2 and not (tmp_path / "out").exists()
+    assert "docs/Stra[U+00DF]e.md cannot go into a bundle" in capsys.readouterr().err
+
+
+def test_the_names_of_this_repository_can_go_into_a_bundle() -> None:
+    known = builder.built_from()[2]
+    names = builder.files_to_copy(known)
+    assert len(names) > 100 and [name for name in names if not verifier.is_plain(name)] == []
+
+
+def test_the_manifest_says_the_interface_is_not_of_the_commit(source: Path, tmp_path: Path,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    """git ignores it, so that an interface somebody altered is never among the differences."""
+    write(source, ".gitignore", "frontend/dist/\n")
+    committed(source)
+    hashes = []
+    for number, name in enumerate(("assets/a.js", "assets/injected.js")):
+        write(source, f"frontend/dist/{name}", "alert(1)")
+        out = tmp_path / str(number)
+        assert build(out) == 0
+        manifest = json.loads((out / "BUNDLE_MANIFEST.json").read_text(encoding="utf-8"))
+        said = manifest["user_interface"]
+        assert manifest["differs_from_commit"] == [] and "not part of the commit" in said["note"]
+        # By the words of the note, from the files of the source.
+        dist = source / "frontend/dist"
+        names = sorted(p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file())
+        lines = "".join(f"{sha256(dist / n)}  {n}\n" for n in names)
+        assert said["files"] == len(names) == number + 2
+        assert said["sha256"] == hashlib.sha256(lines.encode()).hexdigest()
+        printed = capsys.readouterr().out
+        assert f"not compared with it. SHA-256 over its {len(names)} files: {said['sha256']}" in printed
+        assert said["sha256"] in out.with_name(f"{number}-hashes.txt").read_text(encoding="utf-8")
+        hashes.append(said["sha256"])
+    assert hashes[0] != hashes[1]
 
 
 def test_what_the_builder_refuses(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -271,6 +364,18 @@ def changed_with_its_line(root: Path) -> None:
         root / "backend/forai/__main__.py").encode()))
 
 
+def manifest(change: Callable[[bytes], bytes]) -> Callable[[Path], None]:
+    """The manifest changed together with its line in the list."""
+    def do(root: Path) -> None:
+        old = (root / "BUNDLE_MANIFEST.json").read_bytes()
+        new = change(old)
+        assert new != old
+        (root / "BUNDLE_MANIFEST.json").write_bytes(new)
+        change_list(root, lambda data: data.replace(hashlib.sha256(old).hexdigest().encode(),
+                                                    hashlib.sha256(new).hexdigest().encode()))
+    return do
+
+
 def link(root: Path) -> None:
     target = root.parent / "elsewhere"
     target.mkdir()
@@ -284,8 +389,9 @@ def link(root: Path) -> None:
 
 
 NONE = "0" * 64
-FILES = 21                                   # in the list of the made-up bundle
+FILES = 23                                   # in the list of the made-up bundle
 PLAIN = "is no plain path inside the bundle"
+FORM = "list      BUNDLE_MANIFEST.json is not as the builder writes it"
 COUNT = f"list      {LIST} names {{}} files, and BUNDLE_MANIFEST.json does not say that it is so many"
 NO = "This is not the bundle as it was built: do not install it; copy it again."
 CANNOT = "The bundle could not be checked: "
@@ -296,7 +402,57 @@ CHECKS: dict[str, tuple[Callable[[Path], object], int, list[str]]] = {
     "no line end at the end": (lambda r: change_list(r, lambda d: d[:-1]), 0, []),
     "what an installation adds": (lambda r: [add(n)(r) for n in (
         ".venv/Lib/x.py", "forai-data/cases/c/case.db", "forai.toml", "validation-records/1/r.json",
-        "docs/my notes.txt")], 0, []),
+        "docs/my notes.txt", "docs/exe", "my.pyx")], 0, []),
+    "a program at the top": (add("powershell.bat"), 1, ["unlisted  powershell.bat"]),
+    "a program at the top, in capital letters": (add("PowerShell.EXE"), 1, ["unlisted  PowerShell.EXE"]),
+    "a library at the top": (add("version.dll"), 1, ["unlisted  version.dll"]),
+    "a module at the top": (add("uvicorn.py"), 1, ["unlisted  uvicorn.py"]),
+    "a program among the documents": (add("docs/more/open me.vbs"), 1, ["unlisted  docs/more/open me.vbs"]),
+    "a program in a folder of the bundle in other letters": (
+        lambda r: write(r, "Docs/x.exe", "x"), 1, [
+            f"unlisted  {'docs' if os.name == 'nt' else 'Docs'}/x.exe"]),
+    "a folder that has the name of the unfinished mark": (add("BUNDLE_INCOMPLETE.txt/x"), 2, [
+        f"{CANNOT}it holds BUNDLE_INCOMPLETE.txt, so that building it did not end; build it again."]),
+    "a folder with a letter that looks like K": (add("bac\u212aend/x.txt"), 0, []),
+    "names that cannot be seen or read": (
+        lambda r: [add(n)(r) for n in ("scripts/a\U000e0041.py", "scripts/b\U000f0000.txt", "docs/c\xad.exe",
+                                       "scripts/\u202eStraße.md")], 1,
+        ["unlisted  docs/c[U+00AD].exe", "unlisted  scripts/[U+202E]Stra[U+00DF]e.md",
+         "unlisted  scripts/a[U+E0041].py", "unlisted  scripts/b[U+F0000].txt"]),
+    # What a comparison made for people passes over.
+    **{f"a last line of only {char!a}": (
+        lambda r, char=char: change_list(r, lambda d: d + char.encode()), 1,
+        [f"refused   line {FILES + 1} of {LIST} is not a hash and a name"])
+       for char in ("\xad", "\u200d", "\ufeff", "\0")},
+    "a part of a name that cannot be seen": (line(f"{NONE}  docs/\xad/x"), 1, [
+        f"refused   docs/[U+00AD]/x (line {FILES + 1}) {PLAIN}"]),
+    "a second list whose name looks like the first": (add("SHA256SUMS\xad.txt"), 0, []),
+    "a list that names other letters than A to Z": (
+        line(f"{NONE}  docs/\u03c3\n{NONE}  docs/\u03c2\n{NONE}  docs/\u0130"), 1, [
+            f"refused   docs/[U+{code}] (line {FILES + n}) {PLAIN}"
+            for n, code in enumerate(("03C3", "03C2", "0130"), 1)]),
+    "a list that is too large": (lambda r: change_list(r, lambda d: d + b"x" * (1 << 20)), 2, [
+        f"{CANNOT}its list {LIST} is larger than a list of the builder."]),
+    "a name longer than a name can be": (line(f"{NONE}  docs/{'a' * 300}"), 1, [
+        f"missing   docs/{'a' * 300}", COUNT.format(FILES + 1)]),
+    # The manifest is taken only as the builder writes it, and never read as code or to the end of the stack.
+    **{f"a manifest {what}": (manifest(change), 1, [FORM]) for what, change in {
+        "in one line": lambda d: json.dumps(json.loads(d)).encode(),
+        "with a number that is none": lambda d: d.replace(b'"files": %d\n' % FILES,
+                                                          b'"files": %d.0\n' % FILES),
+        "with a byte order mark": lambda d: b"\xef\xbb\xbf" + d,
+        "with CRLF line ends": lambda d: d.replace(b"\n", b"\r\n"),
+        "with the number twice": lambda d: d.replace(b"\n}\n", b',\n "files": 3\n}\n'),
+        "nested very deep": lambda _: b"[" * 200_000,
+        "that is a number": lambda _: b"9" * 5000,
+        "that is not text": lambda _: b"\xff\xfe\x00",
+        "that is empty": lambda _: b"",
+        "that is too large": lambda d: d + b" " * (1 << 20),
+        "without the commit": lambda d: re.sub(rb' "commit": [^\n]*\n', b"", d),
+        "with a text written another way": lambda d: d.replace(b'"9.8.7"', b'"9.8.\\u0037"'),
+    }.items()},
+    "a manifest with another number": (
+        manifest(lambda d: d.replace(b'"files": %d\n' % FILES, b'"files": 3\n')), 1, [COUNT.format(FILES)]),
     "a file changed": (add("backend/forai/__main__.py"), 1, ["modified  backend/forai/__main__.py"]),
     "a document changed": (add("docs/GUIDE.md"), 1, ["modified  docs/GUIDE.md"]),
     "a file removed": (lambda r: (r / "README.md").unlink(), 1, ["missing   README.md"]),
@@ -385,6 +541,8 @@ def test_both_programs_call_the_same_things_a_problem(bundle: Path, name: str, p
     change(bundle)
     ended, lines = program(bundle)
     assert ended == code, lines
+    if program is by_powershell and name != "no list":          # (that sentence holds the path)
+        assert (ended, lines) == by_python(bundle)              # word for word
     if code == 2:
         assert len(lines) == 1 and lines[0].startswith(CANNOT)
         assert not expected or lines == expected
@@ -392,14 +550,18 @@ def test_both_programs_call_the_same_things_a_problem(bundle: Path, name: str, p
     problems = [text for text in lines if text.startswith(KINDS)]
     assert problems == expected
     assert f"SHA-256 of {LIST}: {sha256(bundle / LIST)}" in lines
-    assert any(re.fullmatch(rf"\d+ files listed, {len(expected)} problem\(s\)", text) for text in lines)
+    others = sum("unlisted  " in text for text in lines)
+    counted = [text for text in lines if " files listed, " in text]
+    assert len(counted) == 1 and re.fullmatch(rf"\d+ files listed, {len(expected)} problem\(s\)" + (
+        rf"; {others} thing\(s\) in this folder are not of the bundle" if others else ""), counted[0])
     assert lines[-1] == (NO if code else f"{verifier.AS_LISTED} {verifier.COMPARE}")
     assert (verifier.COMPILED in lines) == (name == "a compiled file added")
     if name == "what an installation adds":
         noted = [text for text in lines if text.startswith("note: ")]
         assert [text.split(" (")[0].split(": not")[0] for text in noted] == [
-            f"note: unlisted  {x}" for x in (".venv", "docs/my notes.txt", "forai-data", "forai.toml",
-                                             "validation-records")]
+            f"note: unlisted  {x}" for x in (".venv", "docs/exe", "docs/my notes.txt", "forai-data",
+                                             "forai.toml", "my.pyx", "validation-records")]
+        assert counted[0].endswith("; 7 thing(s) in this folder are not of the bundle")
 
 
 @BOTH
@@ -412,22 +574,52 @@ def test_only_the_value_written_down_shows_a_list_changed_with_its_file(bundle: 
     assert program(bundle)[0] == 0                         # nothing else would tell
     code, lines = program(bundle, written_down)
     assert code == 1 and f"list      {LIST} has not the SHA-256 that was given" in lines
-    code, lines = program(bundle, "1234")
-    assert code == 2 and lines == [
-        f"{CANNOT}the SHA-256 given is not 64 of the characters 0 to 9 and a to f."]
+    # A value that cannot be seen is one that was given.
+    for given in ("1234", "\xad", "\u200d", written_down + "\ufeff"):
+        code, lines = program(bundle, given)
+        assert code == 2 and lines == [
+            f"{CANNOT}the SHA-256 given is not 64 of the characters 0 to 9 and a to f."], given
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot have these names")
-def test_names_that_cannot_be_seen_are_written_out(bundle: Path) -> None:
-    write(bundle, "scripts/a\n0 problem(s)\u202e.py", "x")
-    code, lines = by_python(bundle)
-    assert code == 1 and "unlisted  scripts/a[U+000A]0 problem(s)[U+202E].py" in lines
+@BOTH
+def test_names_that_cannot_be_seen_are_written_out(bundle: Path, program: Any) -> None:
+    for name in ("scripts/a\n0 problem(s)\u202e.py", "powershell.exe. .", "docs./x.txt", "docs/more /x.txt"):
+        write(bundle, name, "x")
+    code, lines = program(bundle)
+    assert code == 1 and [text for text in lines if text.startswith("unlisted")] == [
+        f"unlisted  {name}" for name in (
+            "docs. (a folder that Windows takes for another; not looked into)",
+            "docs/more  (a folder that Windows takes for another; not looked into)", "powershell.exe. .",
+            "scripts/a[U+000A]0 problem(s)[U+202E].py")]
+
+
+def test_the_form_of_the_manifest_is_that_of_the_builder(bundle: Path) -> None:
+    """The pattern takes a text exactly if json.dumps, with the options of the builder, writes it."""
+    written = (bundle / "BUNDLE_MANIFEST.json").read_text(encoding="utf-8")
+    texts = ["", 'a "b" \\ /', *map(chr, range(0x300)), "\u2028", "\ufffe", "\ud800", "\U0001f600"]
+    assert re.fullmatch(verifier.TEXT, r'"\u0041"') is None
+    for text in texts:
+        assert re.fullmatch(verifier.TEXT, json.dumps(text)), ascii(text)
+    for one in range(0x300):
+        for way in (f'"\\u{one:04x}"', f'"\\u{one:04X}"', f'"{chr(one)}"', f'"\\{chr(one)}"'):
+            try:
+                same = json.dumps(json.loads(way)) == way
+            except ValueError:
+                same = False
+            assert bool(re.fullmatch(verifier.TEXT, way)) == same, ascii(way)
+    for change in (lambda m: m, lambda m: {**m, "wheels": []}, lambda m: {**m, "wheels": m["wheels"] * 3},
+                   lambda m: {**m, "differs_from_commit": ["a", "\ud800Ü\n"]},
+                   lambda m: {**m, "target": {"platforms": ["a", "b"], "python": "3.13"}},
+                   lambda m: {**m, "lock_files": dict(list(m["lock_files"].items())[:1])}):
+        text = json.dumps(change(json.loads(written)), indent=1, ensure_ascii=True) + "\n"
+        assert re.fullmatch(verifier.FORM, text), text
 
 
 def test_a_bundle_the_real_builder_wrote_is_one_without_problems(bundle: Path) -> None:
     result = verifier.check(bundle)
     assert len(result.listed) == FILES and result.problems == result.noted == []
-    assert "docs/Straße [1].md" in result.listed
+    assert "docs/Guide [1].md" in result.listed
 
 
 # ---- the record of an installation ----------------------------------------------------------------
@@ -473,12 +665,17 @@ def test_the_record_holds_what_was_compared(bundle: Path, installed: Path, tmp_p
     assert verifier.check(bundle).problems == []              # nothing was left in the checked folders
     assert record(installed, "--record", str(folder))[0] == 2       # none is written over
     # Without the value written down that comparison was not made, and the record says so.
-    code, lines = record(installed, "--new-record", "--reused")
+    assert set(made["there_before"].values()) == {recorder.NOT_SAID}
+    code, lines = record(installed, "--new-record", "--environment", "there-before",
+                         "--configuration", "made")
     assert code == 0 and lines[-1] == "Every one of the 3 comparisons made agreed."
     found = list((bundle / "installation-records").glob(f"*/{recorder.JSON_NAME}"))
     made = json.loads(found[0].read_bytes())
     assert made["compared"][0]["result"] == "not looked at"
-    assert "was there before" in made["machine"]["environment"]
+    assert "it was there before" in made["there_before"]["The folder .venv"]
+    assert "there was none" in made["there_before"]["The file forai.toml"]
+    page = found[0].with_name(recorder.PAGE_NAME).read_text(encoding="utf-8")
+    assert "What was there before" in page and "it was there before this run of the installer" in page
 
 
 def test_what_differs_stands_in_the_record(bundle: Path, installed: Path, tmp_path: Path) -> None:
@@ -495,7 +692,124 @@ def test_what_differs_stands_in_the_record(bundle: Path, installed: Path, tmp_pa
         "made-up 1.0: installed is 1.1", "stranger 2: not of the bundle"]
     assert made["compared"][3]["found"] == "9.9.9"
     page = (tmp_path / "r" / recorder.PAGE_NAME).read_text(encoding="utf-8")
+    assert made["bundle"]["user_interface"]["sha256"] in page
     assert "<b>evil" not in page and "<script" not in page and "http:" not in page and "https:" not in page
+
+
+def test_the_record_names_what_it_did_not_compare(bundle: Path, installed: Path, tmp_path: Path) -> None:
+    places = next((bundle / ".venv").rglob("made_up-1.0.dist-info")).parent
+    for name in ("pip", "setuptools"):
+        write(places, f"{name}-99.dist-info/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: 99\n")
+    code, _ = record(installed, "--record", str(tmp_path / "r"))
+    step = json.loads((tmp_path / "r" / recorder.JSON_NAME).read_bytes())["compared"][2]
+    assert code == 0 and step["found"].splitlines() == ["1 packages", *(
+        f"{name} 99: not compared; Python puts it into a new environment, and it is not among the wheels"
+        for name in ("pip", "setuptools"))]
+    assert any("of pip and setuptools only if" in text for text in recorder.NOT_SHOWN)
+
+
+def test_a_broken_package_ends_in_a_sentence(bundle: Path, installed: Path, tmp_path: Path) -> None:
+    info = next((bundle / ".venv").rglob("made_up-1.0.dist-info"))
+    for content in (b"\xff\xfe\x00", b"", None):
+        if content is None:
+            (info / "METADATA").unlink()
+        else:
+            (info / "METADATA").write_bytes(content)
+        code, lines = record(installed, "--record", str(tmp_path / f"r {content!r:.4}".replace("\\", "")))
+        assert code in (1, 2) and lines, lines              # record() has looked for a traceback
+    write(bundle, "BUNDLE_MANIFEST.json", "[" * 200_000)
+    code, lines = record(installed, "--record", str(tmp_path / "none"))
+    assert code == 2 and len(lines) == 1 and lines[0].startswith("No installation record was written: ")
+
+
+# ---- the installer, as far as it goes without Windows ---------------------------------------------
+
+
+def install(root: Path, *given: str) -> tuple[int, str]:
+    if POWERSHELL is None:
+        pytest.skip("there is no PowerShell on this machine")
+    command = [POWERSHELL, "-NoProfile", *(["-ExecutionPolicy", "Bypass"] if os.name == "nt" else []),
+               "-File", str(root / "scripts/install-offline.ps1"), *given]
+    done = subprocess.run(command, cwd=root.parent, capture_output=True, check=False)
+    return done.returncode, done.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def error_of(said: str) -> str:
+    errors = [text for text in said.splitlines() if "ERROR: " in text]
+    assert len(errors) == 1, said
+    return errors[0]
+
+
+@pytest.mark.parametrize("planted", [
+    [".venv/Lib/site-packages/evil.pth"], [".venv/lib/python3.12/site-packages/evil.pth"], [".venv"],
+    [".venv/Scripts/python.exe"], [".venv/pyvenv.cfg"]], ids=str)
+def test_an_environment_somebody_put_there_is_refused(bundle: Path, planted: list[str]) -> None:
+    """python -m venv keeps what is in the folder: a planted .pth file ran while installing."""
+    for name in planted:
+        write(bundle, name, "import os")
+    before = sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*"))
+    code, said = install(bundle, "-Python", sys.executable)
+    assert code == 1 and "holds no Python environment made by this installer" in error_of(said), said
+    assert "Using 64-bit" not in said and "Creating" not in said
+    assert sorted(p.relative_to(bundle).as_posix() for p in bundle.rglob("*")) == before
+
+
+@pytest.mark.parametrize("text", [
+    "platform=win_amd64\npython=cprint('RAN')#\n", "platform=win_amd64\npython=3.12 -c x\n",
+    "platform=win_amd64\npython=3.12\npython=3.13\n", "platform=win_amd64\npython=3.12\xad\n",
+    "platform=manylinux_2_28_x86_64\npython=3.12\n", "python=3.12\n", ""], ids=ascii)
+def test_only_a_target_the_builder_writes_is_used(bundle: Path, text: str) -> None:
+    old = sha256(bundle / "BUNDLE_TARGET.txt")
+    write(bundle, "BUNDLE_TARGET.txt", text)
+    code, said = install(bundle, "-Python", sys.executable)          # altered: refused before it is read
+    assert code == 1 and "modified  BUNDLE_TARGET.txt" in said and "Nothing was installed" in error_of(said)
+    new = sha256(bundle / "BUNDLE_TARGET.txt")
+    change_list(bundle, lambda data: data.replace(old.encode(), new.encode()))
+    code, said = install(bundle, "-Python", sys.executable)
+    assert code == 1 and "BUNDLE_TARGET.txt does not name 64-bit Windows" in error_of(said), said
+    assert "RAN" not in said and not (bundle / ".venv").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a stand-in for python.exe that is a shell script; on Windows "
+                                            "the install check runs the installer itself")
+def test_the_installer_says_and_records_what_was_there_before(bundle: Path, tmp_path: Path) -> None:
+    inside = ('case "$*" in *"-m pip"*) d="$here/lib/made_up-1.0.dist-info"; mkdir -p "$d";'
+              " printf 'Metadata-Version: 2.1\\nName: made_up\\nVersion: 1.0\\n' > \"$d/METADATA\"; "
+              "exit 0;; esac\n")
+    probe = 'case "$*" in *calcsize*) echo "3.12 64"; exit 0;; esac\n'
+    stand_in = tmp_path / "python"
+    stand_in.write_text(f"""#!/bin/sh
+{probe}for last; do :; done
+mkdir -p "$last/Scripts" "$last/lib"; echo x > "$last/pyvenv.cfg"
+cat > "$last/Scripts/python.exe" <<'END'
+#!/bin/sh
+here="$(cd "$(dirname "$0")/.." && pwd)"
+{probe}{inside}case "$1" in -I) shift; export PYTHONPATH="$here/lib";; esac
+exec "{sys.executable}" -S "$@"
+END
+chmod +x "$last/Scripts/python.exe"
+""", encoding="utf-8")
+    stand_in.chmod(0o755)
+
+    def run(name: str) -> tuple[str, dict[str, str], bytes]:
+        code, said = install(bundle, "-Python", str(stand_in), "-Record", str(tmp_path / name))
+        assert code == 0, said
+        made = json.loads((tmp_path / name / recorder.JSON_NAME).read_bytes())
+        return said, made["there_before"], (bundle / "forai.toml").read_bytes()
+
+    kept = "forai.toml was there before this installation and is kept; read it before the first start"
+    write(bundle, "forai.toml", 'frontend_dist = "ui"\n')
+    said, before, content = run("1")
+    assert kept in said and "Created forai.toml" not in said and "Creating virtual environment" in said
+    assert "it was there before" in before["The file forai.toml"] and content == b'frontend_dist = "ui"\n'
+    assert "there was none" in before["The folder .venv"]
+    assert "1 thing(s) in this folder are not of the bundle" in said
+    (bundle / "forai.toml").unlink()
+    said, before, _ = run("2")
+    assert kept not in said and "Created forai.toml" in said
+    assert "Reusing the existing virtual environment." in said
+    assert "it was there before" in before["The folder .venv"]
+    assert "there was none" in before["The file forai.toml"]
 
 
 # ---- the scripts and the document, read -----------------------------------------------------------
@@ -513,11 +827,48 @@ def test_the_windows_scripts_can_be_read_by_windows_powershell_5_1() -> None:
             assert "exit /b %CODE%" in text and "FORAI_NO_PAUSE" in text, path.name
             assert (path.with_suffix(".ps1")).is_file(), path.name
             continue
-        code = re.sub(r"<#.*?#>|(?m:^\s*#.*$)", "", text, flags=re.S)
+        code = re.sub(r"<#.*?#>|(?m:^\s*#[^\n]*$)", "", text, flags=re.S)
         for later in (r"\?\?", r"\s\?\s[^{]*\s:\s", r"&&", r"\|\|", r"\?\.", r"-Parallel\b", r"-AsByteStream",
                       r"-Encoding\s+utf8", r"ConvertFrom-Json\s+-", r"Join-Path\s+\S+\s+\S+\s+\"",
                       r"\bGet-FileHash\b", r"\$Is(Windows|Linux)\b", r"\bclean\s*\{"):
             assert not re.search(later, code), (path.name, later)
+
+
+def test_a_bat_file_starts_nothing_by_its_bare_name() -> None:
+    """cmd.exe looks for a bare name in the current folder first: a powershell.bat at the top of the
+    bundle was run in place of the check, and of the installer."""
+    inside = {"@echo", "rem", "set", "if", "exit", "pause", "setlocal", "pushd", "popd", "shift", "goto", ")"}
+    paths = ('"%WINDOWS_POWERSHELL%" ', '".venv\\Scripts\\python.exe" ', '"%PYTHON%" ')
+    for path in SCRIPTS.glob("*.bat"):
+        text = path.read_text(encoding="ascii")
+        for command in filter(None, (x.strip() for x in text.splitlines())):
+            first = command.split()[0].lower()
+            assert first in inside or command.startswith((":", "echo ", "echo(", *paths)), (
+                path.name, command)
+            if first == "if":
+                nested = re.findall(r"(?:(?<!\^)\(|not defined FORAI_NO_PAUSE )(\w+)", command)
+                assert set(nested) <= {"set", "echo", "pause"}, (path.name, command)
+        assert "echo." not in text                      # looks for a file named echo
+        if "WINDOWS_POWERSHELL" in text:
+            assert ('set "WINDOWS_POWERSHELL=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"'
+                    in text and 'if not exist "%WINDOWS_POWERSHELL%" (' in text)
+    for path in SCRIPTS.glob("*.ps1"):
+        text = path.read_text(encoding="ascii")
+        assert "Start-Process" not in text and "Invoke-Expression" not in text
+        for started in re.findall(r"^[^#\n]*?(?<!2>)& (\S+)", text, re.M):
+            assert started in {"$exe", "$venvPython", "$python", "(Join-Path"}, (path.name, started)
+
+
+def test_text_from_the_bundle_is_compared_by_its_characters() -> None:
+    """-eq and its like pass over characters that cannot be seen: only numbers are compared with them."""
+    for name in ("check-bundle.ps1", "install-offline.ps1"):
+        text = (SCRIPTS / name).read_text(encoding="ascii")
+        code = re.sub(r"<#.*?#>|(?m:(?:^|\s)#\s[^\n]*$)", "", text, flags=re.S)
+        assert not re.search(r"\s-[ci]?(?:(?:not)?(?:like|match|contains|in)|replace|split)"
+                             r"\s|\bswitch\s*\(|Sort-Object|Where-Object|@\{", code), name
+        for left, right in re.findall(r"(\S+) -[ci]?(?:eq|ne) (\S+)", code):
+            assert re.fullmatch(r"\d+\)*", right) and left.endswith((".Length", ".Count", "$LASTEXITCODE")), (
+                name, left, right)
 
 
 def test_both_programs_use_the_same_words() -> None:
@@ -525,13 +876,19 @@ def test_both_programs_use_the_same_words() -> None:
     for sentence in (f"{verifier.AS_LISTED} {verifier.COMPARE}", f"{verifier.AS_LISTED} {verifier.AS_GIVEN}",
                      verifier.NOT_THE_BUNDLE, verifier.COMPILED):
         assert f'"{sentence.replace("SHA256SUMS.txt", "$listName")}"' in script or f'"{sentence}"' in script
-    for folder in verifier.CODE_DIRS:
-        assert f'"{folder}"' in script
+    for text in (*verifier.CODE_DIRS, *verifier.RUN):
+        assert f'"{text}"' in script
+    assert re.findall(r'"(\.\w+)"', script) == list(verifier.RUN)
+    assert f"$largest = {verifier.LARGEST} " in script
+    # The form of the manifest is written with the same lines in both.
+    source = (SCRIPTS / "verify_bundle.py").read_text(encoding="utf-8")
+    form = re.findall(r"r'([^'\n]+)'", source[source.index("\nTEXT ="):source.index(').replace("WHEEL"')])
+    assert len(form) == 13 and all(f"'{text}'" in script for text in form)
 
 
 def test_python_takes_no_module_from_the_folder_it_is_started_in() -> None:
-    """A file uvicorn.py at the top of the bundle is only mentioned by the check; it must
-    therefore not be what is started."""
+    """A file uvicorn.py can be put at the top of the folder after the check; it must not be what
+    is started."""
     for name in ("start-forai.bat", "start-forai.ps1", "start-forai.sh", "install-offline.ps1"):
         assert re.search(r'PYTHONSAFEPATH\s*=\s*"?1', (SCRIPTS / name).read_text(encoding="utf-8")), name
     installer = (SCRIPTS / "install-offline.ps1").read_text(encoding="utf-8")
@@ -580,6 +937,9 @@ def test_what_the_document_says_one_should_see_is_what_is_printed(
     built = capsys.readouterr().out
     listed = sha256(out / LIST)
     checked = "\n".join(by_python(out, listed)[1])
+    assert "not of the bundle" not in checked               # a folder just unpacked holds nothing else
+    write(out, "forai.toml", "")
+    noted = "\n".join(by_python(out, listed)[1])
     script = {name: (SCRIPTS / name).read_text(encoding="utf-8") for name in (
         "install-offline.ps1", "install-offline.bat", "start-forai.bat", "installation_record.py",
         "validate.py")}
@@ -600,6 +960,9 @@ def test_what_the_document_says_one_should_see_is_what_is_printed(
     # What is said to be printed when something is wrong.
     assert stands_in("ERROR:", installer) and "`ERROR:`" in found["8"][2]
     for step, sentence, printed in (("8", "Reusing the existing virtual environment.", installer),
+                                    ("8", "forai.toml was there before this installation and is kept",
+                                     installer),
+                                    ("6", "thing(s) in this folder are not of the bundle", noted),
                                     ("10", "already running on the data directory", refused),
                                     ("U6", "already running on the data directory", refused)):
         assert f"`{sentence}`" in found[step][2] and sentence in printed

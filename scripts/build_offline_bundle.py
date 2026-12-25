@@ -12,12 +12,16 @@ What goes into the bundle:
     wheels/             every Python dependency as a wheel for the target platform
     scripts/ docs/ samples/ and the top-level documents
     BUNDLE_TARGET.txt   the platform and the Python version it is for
-    BUNDLE_MANIFEST.json what it was built from: version, commit, lock files, wheels
+    BUNDLE_MANIFEST.json what it was built from: version, commit, lock files, wheels, and one
+                        hash over the built interface, which no commit holds
     SHA256SUMS.txt      a hash of every file, for checking the copy after transfer
 
 Beside the bundle, <output>-hashes.txt is written: the values to compare on the offline
 machine, to be printed and carried separately. Neither it nor the bundle names the machine,
 its user or its folders, and none of them holds a time: the same files give the same bundle.
+
+What stands at <output> already is replaced only if it is a bundle this program built, with
+nothing added and nothing changed; the archive and the page beside it likewise.
 
 What does NOT go into it, and must be staged separately on the offline machine:
 
@@ -43,6 +47,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -75,10 +80,18 @@ TARGETS = {
 }
 UNFINISHED = verify_bundle.UNFINISHED    # present from the first file until the list is written
 SKIP = {"__pycache__", ".pytest_cache", ".ruff_cache", "node_modules", ".venv"}
-# Everything a bundle has at its top. A folder with anything else is not only a bundle: with a
-# .venv or a forai-data in it, it is an installation, and there may be cases in it.
-AT_THE_TOP = {name.split("/")[0] for name in (*COPY_DIRS, *COPY_FILES)} | {
-    "frontend", "wheels", "BUNDLE_TARGET.txt", verify_bundle.LIST, verify_bundle.MANIFEST, UNFINISHED}
+INTERFACE = "frontend/dist"
+INTERFACE_NOTE = (
+    "The built interface is not part of the commit, so that differs_from_commit says nothing of it. The "
+    "SHA-256 is over the lines '<SHA-256>  <name>' of its files, sorted by name: compare it with that of an "
+    "interface built from the commit on a machine of your own.")
+# The page beside the bundle: its first lines, and the lines to be filled in by hand.
+PAGE_HEAD = ["ForAI Workbench: an offline bundle, and the values to compare on the offline machine",
+             "Print this page and carry it separately from the bundle (docs/OFFLINE_INSTALL.md).", ""]
+PAGE_END = ["", "SHA-256 of the Python installer (Get-FileHash)", "    " + "_" * 64,
+            "SHA-256 of the Ollama installer, if used", "    " + "_" * 64, "",
+            "Built by, date, signature:       " + "_" * 40,
+            "Transferred by, date, signature: " + "_" * 40, ""]
 CRLF_ENDS = {".bat", ".ps1"}
 LF_ENDS = {".py", ".sh", ".md", ".toml", ".txt", ".sql", ".html"}
 AS_THEY_ARE = ("samples/synthetic/data/", "samples/validation/data/")  # evidence-like: byte for byte
@@ -217,6 +230,75 @@ def missing_requirements(wheels: Path, environment: dict[str, str]) -> list[str]
     return sorted(f"{name} (needed by {wheel})" for name, wheel in needed.items() if name not in present)
 
 
+def not_built_here(out: Path) -> str:
+    """The first thing at ``out`` that is not of a bundle as this program built it there, or "".
+    Everything the list in the folder names has to be as listed, and nothing else may be there."""
+    if not out.is_dir():
+        return out.name if out.exists() else ""
+    wrong: list[str] = []
+    try:
+        listed = verify_bundle.read_list((out / verify_bundle.LIST).read_text(encoding="utf-8"), wrong)
+    except (OSError, ValueError):
+        listed = {}
+    if wrong:
+        return verify_bundle.LIST
+    # Without a list that names the manifest nothing says that it is a bundle: any file is one that is not.
+    if verify_bundle.MANIFEST not in listed:
+        listed = {}
+    others = sorted(re.sub(r" \(a [^()]*\)$", "", line.split("  ", 1)[1])
+                    for part in verify_bundle.not_listed(out, listed) for line in part)
+    others = [name for name in others if not (listed and name == UNFINISHED)]
+    if others and (out / others[0]).is_dir():
+        below = (path.relative_to(out).as_posix() for path in (out / others[0]).rglob("*") if path.is_file())
+        return verify_bundle.shown(min(below, default=others[0]))
+    if not listed and not others and any(out.iterdir()):
+        return verify_bundle.LIST
+    changed = (f"{name}, changed since then" for name, digest in listed.items()
+               if (out / name).is_file() and sha256(out / name) != digest)
+    return next(iter(others), "") or next(changed, "")
+
+
+def is_the_page(page: Path) -> bool:
+    """Whether it is a page as hashes_page writes it, on which nothing was filled in."""
+    form = (re.escape("\n".join(PAGE_HEAD)) + r"\n(?:[A-Z][^\n:]*: [^\n]*\n){4}\n"
+            r"(?:SHA-256 [^\n]*\n    [0-9a-f]{64}\n)+" + re.escape("\n".join(PAGE_END)))
+    try:
+        return re.fullmatch(form, page.read_text(encoding="utf-8")) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def in_the_way(out: Path, archive: Path | None, page: Path) -> str:
+    """A sentence, if building would replace something that this program did not write."""
+    other = not_built_here(out)
+    if other and (out / UNFINISHED).exists() and not (out / verify_bundle.LIST).exists():
+        return (f"{out} holds a bundle that was not finished, and no list that says which files in it are "
+                "this program's; it is left as it is. Remove it yourself, or name another folder "
+                "with --output.")
+    if other:
+        return (f"{out} exists and holds what is not of a bundle built there ({other}); it is left as it is. "
+                "Name another folder with --output, or remove this one yourself.")
+    if os.path.lexists(page) and not is_the_page(page):
+        return (f"{page} exists and is not a page as this program writes it; it is left as it is. "
+                "Name another folder with --output, or remove the page yourself.")
+    if archive and os.path.lexists(archive) and not (
+            page.is_file() and archive.is_file()
+            and f"SHA-256 of {archive.name}\n    {sha256(archive)}\n" in page.read_text(encoding="utf-8")):
+        return (f"{archive} exists, and no page {page.name} beside it gives its SHA-256, so that it may not "
+                "be this program's; it is left as it is. Name another folder with --output, or remove the "
+                "archive yourself.")
+    return ""
+
+
+def interface(out: Path) -> dict[str, Any]:
+    """What the manifest says of the built interface (without one: no files, the hash of nothing)."""
+    dist = out / INTERFACE
+    names = sorted(path.relative_to(dist).as_posix() for path in dist.rglob("*") if path.is_file())
+    lines = "".join(f"{sha256(dist / name)}  {name}\n" for name in names)
+    return {"folder": INTERFACE, "files": len(names),
+            "sha256": hashlib.sha256(lines.encode("utf-8")).hexdigest(), "note": INTERFACE_NOTE}
+
+
 def write_archive(out: Path, archive: Path) -> None:
     """The same bundle gives the same archive: fixed times and rights, and stored uncompressed,
     because what compression gives depends on the library of this machine."""
@@ -236,17 +318,13 @@ def hashes_page(out: Path, archive: Path | None, manifest: dict[str, Any]) -> st
     values += [(name, sha256(out / name)) for name in (
         verify_bundle.LIST, "scripts/check-bundle.bat", "scripts/check-bundle.ps1")]
     return "\n".join([
-        "ForAI Workbench: an offline bundle, and the values to compare on the offline machine",
-        "Print this page and carry it separately from the bundle (docs/OFFLINE_INSTALL.md).", "",
-        f"Workbench version:  {manifest['workbench']}", f"Built from commit:  {commit}",
+        *PAGE_HEAD, f"Workbench version:  {manifest['workbench']}", f"Built from commit:  {commit}",
         f"For:                {', '.join(manifest['target']['platforms'])}, "
         f"Python {manifest['target']['python']}",
         f"Files in the list:  {manifest['files']}", "",
-        *(f"SHA-256 of {name}\n    {digest}" for name, digest in values), "",
-        "SHA-256 of the Python installer (Get-FileHash)", "    " + "_" * 64,
-        "SHA-256 of the Ollama installer, if used", "    " + "_" * 64, "",
-        "Built by, date, signature:       " + "_" * 40,
-        "Transferred by, date, signature: " + "_" * 40, ""])
+        *(f"SHA-256 of {name}\n    {digest}" for name, digest in values),
+        f"SHA-256 over the built interface, which is not part of the commit\n"
+        f"    {manifest['user_interface']['sha256']}", *PAGE_END])
 
 
 def python_version(text: str) -> str:
@@ -290,20 +368,25 @@ def main(given: list[str] | None = None) -> int:
 
     out: Path = args.output.resolve()
     unfinished = out / UNFINISHED
+    archive, page = out.with_name(out.name + ".zip"), out.with_name(out.name + "-hashes.txt")
+    refused = in_the_way(out, archive if args.zip else None, page)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
+    commit, changed, known = built_from()
+    copied = files_to_copy(known)
+    odd = next((rel for rel in copied if not verify_bundle.is_plain(rel)), None)
+    if odd is not None:
+        print(f"{verify_bundle.shown(odd)} cannot go into a bundle: a name in it holds only the characters "
+              'from space to ~, none of \\ : * ? " < > |, and no part of it ends in a dot or a space.',
+              file=sys.stderr)
+        return 2
     if out.exists():
-        there = {entry.name for entry in out.iterdir()} if out.is_dir() else {out.name}
-        others = sorted(there - AT_THE_TOP)
-        if there and (others or not there & {verify_bundle.LIST, UNFINISHED}):
-            print(f"{out} exists and is not only a bundle"
-                  + (f" (it also holds {', '.join(others[:5])})" if others else "")
-                  + "; it is left as it is. Name another folder with --output.", file=sys.stderr)
-            return 2
         shutil.rmtree(out)
     out.mkdir(parents=True)
     unfinished.write_text("This bundle was not completed. Do not use it.\n", encoding="utf-8")
 
-    commit, changed, known = built_from()
-    for rel in files_to_copy(known):
+    for rel in copied:
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         (out / rel).write_bytes(with_line_ends(rel, (ROOT / rel).read_bytes()))
 
@@ -348,10 +431,10 @@ def main(given: list[str] | None = None) -> int:
              for rel in ("backend/requirements.lock.txt", "frontend/package-lock.json")
              if (ROOT / rel).is_file()}
     manifest = {
-        "manifest": "offline bundle of ForAI Workbench", "format": 1,
+        "manifest": "offline bundle of ForAI Workbench", "format": 2,
         "workbench": version[1] if version else "unknown", "commit": commit, "differs_from_commit": changed,
         "target": {"platforms": platforms, "python": args.python_version}, "lock_files": locks,
-        "user_interface": "included" if (out / "frontend" / "dist" / "index.html").is_file() else "missing",
+        "user_interface": interface(out),
         "wheels": entries, "files": len(files)}
     (out / verify_bundle.MANIFEST).write_text(
         json.dumps(manifest, indent=1, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n")
@@ -371,12 +454,12 @@ def main(given: list[str] | None = None) -> int:
     for name in changed:
         print(f"  not as in that commit: {verify_bundle.shown(name)}")
 
-    archive = out.with_name(out.name + ".zip")
+    print("The built interface is not part of the commit and was not compared with it. SHA-256 over its "
+          f"{manifest['user_interface']['files']} files: {manifest['user_interface']['sha256']}")
     if args.zip:
         write_archive(out, archive)
     elif archive.exists():
         print(f"note: {archive.name} beside it is of an earlier build (no --zip was given).")
-    page = out.with_name(out.name + "-hashes.txt")
     page.write_text(hashes_page(out, archive if args.zip else None, manifest), encoding="utf-8")
     if args.zip:
         print(f"SHA-256 of {archive.name}: {sha256(archive)}")

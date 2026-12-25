@@ -79,9 +79,13 @@ function Detail({
   const [next, setNext] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
   const token = useRef(0);
+  const asked = useRef<number | null>(null);
 
   const loadMentions = useCallback(
     async (after: number | null) => {
+      // A further part is asked for once: pressed twice, the same records were put in twice.
+      if (after !== null && asked.current === after) return;
+      asked.current = after;
       const mine = after === null ? ++token.current : token.current;
       try {
         const page = await post<{ items: EntityMention[]; next_after_id: number | null }>(`${base}/mentions`, {
@@ -94,6 +98,7 @@ function Detail({
         setNext(page.next_after_id);
       } catch (err) {
         if (token.current === mine) setError(err);
+        if (asked.current === after) asked.current = null;      // it can be asked for again
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps

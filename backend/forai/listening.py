@@ -14,6 +14,8 @@ import os
 import socket
 import ssl
 
+from forai.config import said
+
 SET_ANOTHER_PORT = "set another port (port in forai.toml, or the variable FORAI_PORT)"
 
 
@@ -31,10 +33,13 @@ def listen(host: str, port: int) -> list[socket.socket]:
     before anything in the data directory is touched, and is said in a sentence.
 
     SO_REUSEADDR is set where it means "also right after the last server ended", and not
-    on Windows, where it means "also when another program is listening". A program there can
-    listen on the same port for another set of addresses all the same; whose answer a
-    browser gets is therefore asked again before one is opened (``answers_as``)."""
+    on Windows, where it means "also when another program is listening". There the port is
+    asked for exclusively instead (SO_EXCLUSIVEADDRUSE): without that, a server on every
+    address of the machine leaves each single address of it to whoever asks for one later.
+    Whose answer a browser gets is asked again all the same before one is opened
+    (``answers_as``)."""
     name = host.strip().strip("[]")
+    host = said(host)
     try:
         found = dict.fromkeys(socket.getaddrinfo(name or None, port, type=socket.SOCK_STREAM,
                                                  flags=socket.AI_PASSIVE))
@@ -53,6 +58,8 @@ def listen(host: str, port: int) -> list[socket.socket]:
             sockets.append(sock)
             if os.name == "posix":
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            elif hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             if family == socket.AF_INET6:
                 sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             try:

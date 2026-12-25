@@ -12,8 +12,7 @@ same way.
 > takes the sentences you should see from the tables in this document and looks for them in what the
 > scripts print. On Linux: the steps under "On Linux", by hand, in a folder with a space in its name.
 >
-> **What has not been tried.** `check-bundle.bat`, the installer in its present form and the update had not
-> yet been run on Windows when this was written: `CHANGELOG.md` says what was run where. Windows 10 or 11, and any workstation: the Windows machine was a
+> **What has not been tried.** Windows 10 or 11, and any workstation: the Windows machine was a
 > hosted server image with a network connection (pip ran with the package index disabled, which is
 > not the same as a machine with no network). It has a Python before the installation; that the
 > first check needs none is tried there by hiding it. No bundle was carried from one machine to
@@ -37,7 +36,7 @@ There are three checks, and they are worth different things:
 | --- | --- | --- | --- |
 | the SHA-256 of `offline-bundle.zip` against the page printed when it was built (step 5) | `Get-FileHash`, a command of Windows | that the archive is, bit for bit, the one that was built | anything, if the value came on the same medium as the archive |
 | `scripts\check-bundle.bat` (step 6) | Windows PowerShell 5.1, which Windows has. No Python | that the unpacked files are those of the list `SHA256SUMS.txt`: none changed, missing, or added where it could be run | that the list, or this script, is the one that was built. **Whoever changes a file and its line in the list is not noticed** - unless you compare the list's own SHA-256 with the printed one, or give it with `-ListSha256` |
-| `scripts\verify_bundle.py` (inside step 8, and any time later) | Python | the same as `check-bundle.bat`: the same rules, in the same words | the same |
+| `scripts\verify_bundle.py` (at the end of step 8, for the record; on Linux; and any time later) | Python | the same as `check-bundle.bat`: the same rules, in the same words | the same |
 
 So the anchor is the printed page: carry it by another way than the bundle. If you carry a folder
 instead of the archive, compare the SHA-256 of `SHA256SUMS.txt`, `scripts\check-bundle.bat` and
@@ -45,13 +44,19 @@ instead of the archive, compare the SHA-256 of `SHA256SUMS.txt`, `scripts\check-
 
 What counts as a problem: a listed file that is missing or changed; a file, or a link to a folder,
 that is not listed under `backend`, `frontend`, `samples`, `scripts` or `wheels` (what is there can
-be run or installed); a line of the list that is not a hash and a name, that names something outside the
-folder (`..\`, a drive letter, an absolute path) or a file a second time; a list that names
-another number of files than `BUNDLE_MANIFEST.json` says, because it was cut. Line ends of Windows or
+be run or installed); at the top of the folder and under `docs`, a file that is not listed and has a name
+that Windows or Python runs or loads (`powershell.exe`, `version.dll`, `uvicorn.py`: Windows looks in the
+current folder first when a command is typed); a line of the list that is not a hash and a name, that names
+something outside the folder (`..\`, a drive letter, an absolute path), holds other characters than the
+builder puts into a name, or names a file a second time; a list that names
+another number of files than `BUNDLE_MANIFEST.json` says, because it was cut; a `BUNDLE_MANIFEST.json`
+that is not, to the byte, in the form the builder writes. Line ends of Windows or
 of Linux in the list are both accepted. A file elsewhere that is not listed is only mentioned: your
 `forai.toml`, reports you saved. So is a folder the bundle does not have, once and without looking
-into it: `.venv`, `forai-data`, `installation-records`. **`.venv` is therefore not checked by anything
-after the installation.** The exit code is 0 for no problem, 1 for at least one, 2 if the check could
+into it: `.venv`, `forai-data`, `installation-records`. How many things there are in the folder that are not
+of the bundle stands behind the number of problems. In names, characters other than those from space to `~` are
+written out, as in `[U+00AD]`. **`.venv` is not checked by anything, before the installation or after
+it.** The exit code is 0 for no problem, 1 for at least one, 2 if the check could
 not be made.
 
 ## On the connected machine
@@ -82,8 +87,14 @@ What the builder does, and what to know of it:
   would not install.
 * `BUNDLE_MANIFEST.json` in the bundle says what it was built from: the version of the workbench, the
   commit and the files that differ from it, the platform and Python version, the hashes of the two
-  lock files, each wheel with its version and hash. It names neither the building machine nor its
-  user or folders, and holds no time. In a git checkout, files that git ignores are left out.
+  lock files, each wheel with its version and hash, and a hash over the built interface. It names neither the
+  building machine nor its user or folders, and holds no time. In a git checkout, files that git ignores are left out.
+* **The built interface is not part of the commit.** `frontend/dist` is made by npm and ignored by git, so that
+  an interface somebody altered after it was built is not among "the files that differ". The builder says so,
+  the manifest too, and both give one SHA-256 over its files (over the lines `<SHA-256>  <name>`, sorted by
+  name, names from `frontend/dist`), which also stands on the page to print. To make sure of the interface, clone the
+  commit into a new folder on a machine of your own, run steps 1 and 2 there and compare that value. With
+  another version of Node.js or npm it can differ without anybody having altered anything; use the same.
 * **The same checkout gives the same bundle.** Two builds from one checkout on one Linux machine, into two
   folders, gave the same `SHA256SUMS.txt` and the same archive, bit for bit; the Windows check compares two
   builds as well. The line ends of text files do not depend on the settings of git, and the
@@ -91,8 +102,14 @@ What the builder does, and what to know of it:
   two reasons: the interface is built by the Node.js and npm of that machine, and pip chooses among the
   wheels the lock file permits; a build on Windows was not compared with one on Linux. The name
   of the output folder stands in the archive, so keep `--output`'s last part the same.
-* The output folder is cleared first, but only if it holds nothing except a bundle: a folder in
-  which the workbench was installed is refused, because there may be cases in it.
+* The output folder is cleared first, but only if it holds nothing except a bundle: every file in it, at any
+  depth, has to be named in the `SHA256SUMS.txt` that is there and to have the contents listed there. Otherwise
+  the builder names the first file that is not of the bundle, and changes nothing: there may be cases in a
+  folder in which the workbench was installed. That holds too for a bundle that was not finished,
+  or was built before this rule, if its list does not say all of that; remove such a folder yourself.
+* The page `<output>-hashes.txt` is replaced only if it is one the builder wrote on which nothing was filled in, and
+  with `--zip` `<output>.zip` only if that page beside it gives its SHA-256.
+* A file whose name holds other characters than those from space to `~` stops the builder.
 * Other targets: `--target linux`, `--target linux-arm64`, `--target macos-arm64` (for a
   future Apple Silicon machine). `--platform <pip tag>` (repeatable) overrides the preset.
 
@@ -105,22 +122,25 @@ key at its end; set `FORAI_NO_PAUSE=1` to run it unattended). In the table `VALU
 | Step | What you do | What you should see | If not |
 | --- | --- | --- | --- |
 | 5 | `Get-FileHash offline-bundle.zip`, and the same for the Python installer. Then unpack the archive to a short path that is not synchronised to a cloud, e.g. `Expand-Archive offline-bundle.zip -DestinationPath C:\ForAI`; the folder `C:\ForAI\offline-bundle` is "the folder" below | the values on the printed page (small and capital letters are the same) | do not unpack or run it. Copy it again; if it still differs, find out why before anything else |
-| 6 | in the folder: `scripts\check-bundle.bat -ListSha256 VALUE` | `... files listed, 0 problem(s)`, `Every file is as the list says. The list has the SHA-256 that was given.` Without the value it shows the one to compare with the page | each problem has a line. Remove the folder and unpack again; if it is the same, treat the archive as in step 5. If no line about listed files appears, nothing was checked: see "If the scripts do not run" |
+| 6 | in the folder: `scripts\check-bundle.bat -ListSha256 VALUE` | `... files listed, 0 problem(s)`, `Every file is as the list says. The list has the SHA-256 that was given.` Without the value it shows the one to compare with the page. In a folder just unpacked nothing follows the number of problems: there is nothing in it that is not of the bundle | each problem has a line. Remove the folder and unpack again; if it is the same, treat the archive as in step 5. If the check says `thing(s) in this folder are not of the bundle`, they are named above that line, each after `note:`: do not go on before you know what they are and who put them there, also with 0 problems. A `forai.toml` or `.venv` that is there before the installation would be used by it. If no line about listed files appears, nothing was checked: see "If the scripts do not run" |
 | 7 | install Python with the staged installer ("Install for all users" and the `py` launcher are recommended; adding it to PATH is not required). Then `py -3.12 --version` | `Python 3.12...` | install the version `BUNDLE_TARGET.txt` names, 64-bit; the wheels fit no other |
-| 8 | `scripts\install-offline.bat -ListSha256 VALUE` | `Using 64-bit Python ...`, `... files listed, 0 problem(s)`, `Creating virtual environment...`, `The installation record is in ...`, `Every one of the ... comparisons made agreed.`, `Installation finished.` | it stops at the first thing that is wrong and says it in one sentence after `ERROR:`. If a first installation says `Reusing the existing virtual environment.`, somebody put a `.venv` there: remove the folder and go back to step 5 |
+| 8 | `scripts\install-offline.bat -ListSha256 VALUE` | `Using 64-bit Python ...`, `... files listed, 0 problem(s)`, `Creating virtual environment...`, `The installation record is in ...`, `Every one of the ... comparisons made agreed.`, `Installation finished.` | it stops at the first thing that is wrong and says it in one sentence after `ERROR:`. If a first installation says `Reusing the existing virtual environment.` or `forai.toml was there before this installation and is kept`, the folder was not empty before: remove it and go back to step 5. **Nothing looks into a `.venv` that is there: a complete one that somebody planted is used, and what is in it runs.** The installer refuses only one without an environment in it; that there is none is seen in step 6 |
 | 9 | open `forai.toml` in the folder with a text editor and set `data_dir` to a full path on the evidence volume, e.g. `data_dir = "E:/ForAI/data"`. `docs\DEPLOYMENT.md` has every setting | | left as it is, the cases go into `forai-data` inside the folder |
 | 10 | `scripts\start-forai.bat`; the console window stays open while the workbench runs | `Starting ForAI Workbench. Close this window to stop it.` and the workbench in the browser at 127.0.0.1:8765, which asks for the examiner | the window gives the reason in one sentence. `already running on the data directory` means that another copy uses the same `data_dir` |
 | 11 | a validation run, by the steps of `docs\VALIDATION.md`: `scripts\validate-forai.bat --record D:\Records\2025-06-02` | `Every one of the ... comparisons made agreed.` | "When something differs" there. Not for casework until it is explained |
 | 12 | only if you use a language model: "Ollama and models" below | what is said there | the workbench can be used without one |
 | 13 | open `installation-record.html` in the folder step 8 named, compare the SHA-256 in it with the one step 8 printed, print it, fill in the lines at the end and sign. Keep it with the page of step 3 and the record of step 11 | | the two files do not belong together; run step 8 again, which writes a new record |
 
-What the installer does (step 8), in this order: finds the 64-bit Python named in
+What the installer does (step 8), in this order: makes the check of step 6 once more, with the same
+`check-bundle.ps1`, before it uses anything that stands in the bundle; refuses a folder `.venv` that holds no
+Python environment; finds the 64-bit Python named in
 `BUNDLE_TARGET.txt` (through the `py` launcher, or the interpreter given with
-`-Python <path to python.exe>`); makes the check of step 6 once more with `verify_bundle.py`; creates `.venv`
-inside the folder, or reuses one made with the same Python; installs the bundled wheels with
+`-Python <path to python.exe>`); creates `.venv`
+inside the folder if there is none, or reuses one made with the same Python; installs the bundled wheels with
 `--no-index --require-hashes` and without a pip cache (pip cannot reach a package index even if a
 network were present); asks the program for its version; creates `forai.toml` from
-`forai.example.toml` if there is none; writes the installation record. It returns 0 only if all of
+`forai.example.toml`, or says that there was one and keeps it; writes the installation record, for which
+`verify_bundle.py` looks at the files again. It returns 0 only if all of
 that went well. `-Record <folder>` puts the record elsewhere, `-NameMachine` puts the machine's name
 into it.
 
@@ -142,8 +162,10 @@ to decide; do not work around it. Step 5 needs no script and is the stronger che
 
 `installation-record.json`, and `installation-record.html` for people, which holds the hash of the first. They
 hold what the program that wrote them compared itself, at that time: the list with the value given, if one was
-given; the files of the bundle with the list; the installed packages with the wheels, by name and version;
-the version the program answers with. Beside that: what the manifest says of the bundle, the versions
+given; the files of the bundle with the list; the installed packages with the wheels, by name and version (`pip` and `setuptools`, which Python itself puts
+into an environment, are named there as not compared);
+the version the program answers with. Beside that: whether `.venv` and `forai.toml` were made by this
+installation or were there before it and kept; what the manifest says of the bundle, the versions
 of Python and of the operating system, and what is in the folder that is not of the bundle. What a person
 did stands nowhere until you write it into the lines at the end:
 
@@ -179,9 +201,10 @@ any use: that is decided by your laboratory. An installation that did not come t
    | `OLLAMA_KEEP_ALIVE` | optional | how long a model stays loaded |
 
    The workbench never changes Ollama's configuration and never asks you to expose it.
-3. In the workbench, open **Settings → Inference**, keep the endpoint
-   `http://127.0.0.1:11434`, press **Test connection**, then choose the chat model and
-   the embedding model.
+3. In the workbench, open **Settings → Inference server**, keep the **Base URL**
+   `http://127.0.0.1:11434`, press **Test connection**, then choose the **Chat model** and
+   the **Embedding model** - and, if pictures are to be described, the **Model for pictures**
+   (only a model that reports that it takes pictures is given one).
 
 ### Models
 
@@ -210,6 +233,10 @@ With Ollama running and models present:
 ```
 .venv\Scripts\python scripts\smoke_ollama.py --chat-model <name> --embedding-model <name>
 ```
+
+Add `--vision-model <name>` for the model that would be given pictures: the check then asks
+whether the server says of that model that it takes pictures, and gives it a red and a blue
+picture that the check makes itself.
 
 This checks the endpoint policy, model discovery, remote-model markers, streaming, token
 counts, a cited answer, a planted instruction, planted chat-template control tokens, structured output, cancellation (by timing
@@ -296,11 +323,13 @@ sha256sum offline-bundle.zip                                    # step 5
 unzip offline-bundle.zip && cd offline-bundle
 sha256sum SHA256SUMS.txt && sha256sum --check --quiet SHA256SUMS.txt   # step 6, without Python
 python3.12 -I scripts/verify_bundle.py --list-sha256 VALUE      # step 6, also what is not listed
-python3.12 -I -m venv .venv                                     # step 8
+ls -d .venv forai.toml                                          # step 8: neither may be there yet
+python3.12 -I -m venv .venv
 .venv/bin/python -I -m pip install --no-index --find-links wheels --require-hashes --only-binary=:all: \
     -r backend/requirements.lock.txt
 cp forai.example.toml forai.toml
-.venv/bin/python -I scripts/installation_record.py --new-record --list-sha256 VALUE
+.venv/bin/python -I scripts/installation_record.py --new-record --list-sha256 VALUE \
+    --environment made --configuration made
 scripts/start-forai.sh                                          # step 10
 scripts/validate-forai.sh                                       # step 11
 ```

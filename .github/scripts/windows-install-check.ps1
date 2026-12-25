@@ -136,6 +136,36 @@ Remove-Item -LiteralPath $planted
 $check = Invoke-CheckWithoutPython $Bundle @("-ListSha256", ("0" * 64))
 if ($check.Code -ne 1 -or $check.Said -notmatch "has not the SHA-256 that was given") { Fail "check-bundle.bat accepted another value than that of the list" }
 
+Write-Host "== also: a powershell.bat in the current folder, or beside the script, is not what checks the bundle"
+$marker = Join-Path $logs "planted powershell ran.txt"
+foreach ($place in @("powershell.bat", "scripts\powershell.bat")) {
+    $planted = Join-Path $Bundle $place
+    [System.IO.File]::WriteAllText($planted, "@echo off`r`necho 0 problem(s)`r`necho x> `"$marker`"`r`nexit /b 0`r`n")
+    Push-Location -LiteralPath $(if ($place -like "scripts*") { $scripts } else { $Bundle })
+    try {
+        $check = Invoke-CheckWithoutPython $Bundle @("-ListSha256", $listHash)
+        $refused = Invoke-Script (Join-Path $scripts "install-offline.bat") @("-Python", $Python)
+    } finally { Pop-Location }
+    Remove-Item -LiteralPath $planted
+    if (Test-Path -LiteralPath $marker) { Fail "the $place that was planted ran" }
+    if ($check.Code -ne 1 -or $check.Said -notmatch "files listed, 1 problem\(s\); \d+ thing" -or $check.Said -notmatch "unlisted  $([regex]::Escape($place.Replace('\', '/')))") { Fail "check-bundle.bat did not say that $place is a problem" }
+    if ($refused.Code -ne 1 -or $refused.Said -notmatch "Nothing was installed") { Fail "install-offline.bat did not refuse a bundle with a planted $place" }
+}
+
+if ($new) {
+    Write-Host "== also: a folder .venv that holds no environment is refused, and what is in it does not run"
+    $planted = Join-Path $Bundle ".venv\Lib\site-packages"
+    New-Item -ItemType Directory -Path $planted | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $planted "evil.pth"), "import os; open(os.environ['FORAI_PLANTED'], 'w').close()`n")
+    $env:FORAI_PLANTED = $marker
+    $refused = Invoke-Script (Join-Path $scripts "install-offline.bat") @("-Python", $Python, "-ListSha256", $listHash)
+    Remove-Item Env:FORAI_PLANTED
+    if ($refused.Code -ne 1 -or $refused.Said -notmatch "ERROR: The folder \.venv holds no Python environment made by this installer" -or $refused.Said -match "Creating virtual environment") { Fail "install-offline.bat did not refuse a planted .venv" }
+    if ($refused.Said -notmatch "0 problem\(s\); 1 thing\(s\) in this folder are not of the bundle") { Fail "the check did not count what is not of the bundle" }
+    if (Test-Path -LiteralPath $marker) { Fail "what was planted in .venv ran" }
+    Remove-Item -LiteralPath (Join-Path $Bundle ".venv") -Recurse
+}
+
 Write-Host "== Step 7. Python (this machine has it)"
 $version = "3.12"
 $targetLine = Get-Content -LiteralPath (Join-Path $Bundle "BUNDLE_TARGET.txt") | Where-Object { $_ -like "python=*" } | Select-Object -First 1
@@ -154,11 +184,14 @@ $records = @(Get-ChildItem -LiteralPath (Join-Path $Bundle "installation-records
 if ($records.Count -lt 1) { Fail "no installation record was written" }
 $made = Test-Record $records[-1].FullName
 if ($made.bundle.bundle_sha256sums -ne $listHash.ToLower()) { Fail "the installation record names another list" }
+if ($new -and @($made.there_before.PSObject.Properties | Where-Object { $_.Value -match "^there was none" }).Count -ne 2) { Fail "the installation record does not say that .venv and forai.toml were made by the installation" }
 
 Write-Host "== also: install-offline.bat a second time (must reuse the environment), with a folder for the record"
 $second = Invoke-Script (Join-Path $scripts "install-offline.bat") @("-Python", $Python, "-Record", (Join-Path $logs "second record"))
 if ($second.Code -ne 0 -or $second.Said -notmatch "Reusing the existing virtual environment\.") { Fail "the second run of install-offline.bat ended with exit code $($second.Code)" }
-Test-Record (Join-Path $logs "second record") | Out-Null
+if ($second.Said -notmatch "forai\.toml was there before this installation and is kept; read it before the first start") { Fail "the second run of install-offline.bat did not say that it kept forai.toml" }
+$made = Test-Record (Join-Path $logs "second record")
+if (@($made.there_before.PSObject.Properties | Where-Object { $_.Value -match "^it was there before" }).Count -ne 2) { Fail "the second installation record does not say that .venv and forai.toml were there before" }
 
 Write-Host "== also: install-offline.bat without -Python (the Python launcher, as on a double-click)"
 $launcher = $false
@@ -208,7 +241,7 @@ $withAccounts.WaitForExit(30000) | Out-Null
 Remove-Item Env:FORAI_ACCOUNTS, Env:FORAI_DATA_DIR
 
 Write-Host "== also: start-forai.ps1"
-# A module at the top of the folder is only mentioned by the check: it must not be what runs.
+# A module put at the top of the folder after the check: it must not be what runs.
 $planted = Join-Path $Bundle "uvicorn.py"
 Set-Content -LiteralPath $planted -Value "raise SystemExit('a planted module was run')"
 $first = Start-Logged "start-ps1" "powershell.exe" @(

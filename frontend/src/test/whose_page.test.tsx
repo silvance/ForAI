@@ -124,12 +124,22 @@ beforeEach(() => {
     return reply(key);
   });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   setAccount(null);
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  window.location.hash = "";
+  // The environment gives a hashchange through a timer of the machine, a millisecond later. The
+  // next test's clock waits without one, so the event of this test's end could arrive in the
+  // next test after its clock had gone on, and was then somebody being there (it did, once, on
+  // Windows, where the machine was slow just then). So it is waited for here.
+  if (window.location.hash !== "") {
+    const arrived = new Promise<void>((resolve) =>
+      window.addEventListener("hashchange", () => resolve(), { once: true }),
+    );
+    window.location.hash = "";
+    await arrived;
+  }
 });
 
 describe("a page that nobody uses", () => {

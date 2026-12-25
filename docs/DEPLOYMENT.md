@@ -56,8 +56,17 @@ file.
 **What is written wrongly stops the start**, with one sentence that names it: a file that is not
 valid TOML, a key that does not exist (with the key that was probably meant), a word where a
 number belongs, a number outside the limits given below, something other than true or false for
-a switch, an importer module that cannot be loaded. Nothing is changed to the nearest permitted
-value. **One thing cannot be noticed**: an environment variable `FORAI_...` that no key belongs
+a switch, an importer module that cannot be loaded, a number or a list where a text between
+quotation marks belongs, a path that this machine cannot use or that holds a character that
+cannot be printed, a folder for `frontend_dist` that does not exist, a name in `allowed_hosts`
+that no browser sends (one with a port, a path, `*`, or letters other than a to z - an
+international name is written in its `xn--` form), a list of `allowed_hosts` that names nobody.
+Nothing is changed to the nearest permitted value. The exit code is 4 for all of these and for
+a data directory that cannot be made or written to (a drive that is not there, a file where the
+folder should be), 5 for a port that another program uses, 3 for a second copy on the same data
+directory. A byte order mark at the beginning of the file, which Notepad ("UTF-8 with BOM") and
+Windows PowerShell write, says nothing and is passed over; a file saved as UTF-16 ("Unicode" in
+Notepad) is refused with that sentence. **One thing cannot be noticed**: an environment variable `FORAI_...` that no key belongs
 to, such as a misspelled one, because scripts have variables of their own that begin so. Compare
 *Settings → Workstation policy* with what you set; it shows the listen address, accounts, the
 two inference switches, the import folders and the data directory.
@@ -67,7 +76,7 @@ two inference switches, the import folders and the data directory.
 | `data_dir` | `forai-data` | registry, case folders, exports, temporary uploads |
 | `host` | `127.0.0.1` | listen address. Any other than this machine itself is refused at the start unless `accounts` is on and a certificate and key are set |
 | `port` | `8765` | listen port (1 to 65535) |
-| `allowed_hosts` | `127.0.0.1`, `localhost`, `[::1]` | accepted `Host` header names, without a port; an IPv6 address in brackets (they are added where they are missing) |
+| `allowed_hosts` | `127.0.0.1`, `localhost`, `[::1]` | accepted `Host` header names, as a browser sends them and without a port: letters a to z, digits, `-`, `_` and `.`, or an IP address; an IPv6 address in brackets (they are added where they are missing). With `--open-browser` the browser is opened only if the address it would open is among them; otherwise the start says so and goes on |
 | `accounts` | `false` | examiners sign in, and each acts under the examiner of their account ("Use by several examiners over a local network" below) |
 | `tls_certificate`, `tls_key` | *(none)* | certificate and private key for HTTPS (PEM files, the key without a password); both or neither. They are loaded before the start, which is refused when they cannot be used |
 | `session_idle_minutes` | `30` | with accounts: a session not used for this long ends (1 to 1440) |

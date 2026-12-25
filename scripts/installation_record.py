@@ -6,8 +6,9 @@
 The installer (install-offline.ps1) runs it at its end; on Linux it is run by hand
 (docs/OFFLINE_INSTALL.md). It holds what this program itself compared when it ran, and nothing
 that somebody was supposed to do: the files of the bundle with their list, what is installed in
-.venv with the wheels of the bundle, and whether the program answers. The page has lines for
-what a person did, to be filled in and signed.
+.venv with the wheels of the bundle, and whether the program answers. What was there before - a
+.venv, a forai.toml - is what the installer saw and says with --environment and --configuration.
+The page has lines for what a person did, to be filled in and signed.
 
 Exit code 0: every comparison made agreed. 1: at least one did not. 2: no record was written.
 """
@@ -28,6 +29,7 @@ import os  # noqa: E402
 import platform  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402, S404 - starts this Python with the program of this folder
+import unicodedata  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 from importlib import metadata  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -48,8 +50,11 @@ NOT_SHOWN = (
     "archive, or of the list, with the one written down when the bundle was built.",
     "It says nothing of the results the workbench gives. That is looked at by a validation run "
     "(docs/VALIDATION.md), which writes a record of its own.",
-    "Of the installed packages, the names and versions were compared. Their files in .venv were not: they "
-    "were compared with the list of accepted hashes once, by pip, while they were still packed.",
+    "Of the packages in .venv, the names and versions were compared with the wheels of the bundle; of pip "
+    "and setuptools only if they are among those wheels, because Python itself puts them into a new "
+    "environment. The files in .venv were compared with nothing: those of the wheels were compared with the "
+    "list of accepted hashes once, by pip, while they were still packed. A file in .venv that belongs to no "
+    "package is not noticed at all, also when it was there before.",
     "Python itself, the operating system, Ollama, the models and the settings in forai.toml were not "
     "compared with anything.",
     "It does not show that no program on this machine contacts another.",
@@ -63,6 +68,17 @@ TO_FILL_IN = (
     "data_dir set to, and who may read that folder", "Validation run: folder of its record, outcome",
     "Ollama and models, if used: versions, SHA-256", "Differences, and what was decided",
     "Installed by (name, function)", "Date", "Signature")
+APART = ("pip", "setuptools")
+NOT_SAID = "not said by whoever started this program"
+BEFORE = {
+    "environment": ("The folder .venv", {
+        "made": "there was none; this run of the installer made it",
+        "there-before": "it was there before this run of the installer and was used again; what stood in it "
+                        "was not examined"}),
+    "configuration": ("The file forai.toml", {
+        "made": "there was none; this run of the installer made it from forai.example.toml",
+        "there-before": "it was there before this run of the installer and was kept; what stands in it was "
+                        "not examined"})}
 STYLE = """body{font:14px/1.45 sans-serif;margin:2em auto;max-width:75em;padding:0 1em;color:#111;
 background:#fff}h1{font-size:1.5em}h2{font-size:1.15em;margin-top:2em;border-bottom:1px solid #888}
 table{border-collapse:collapse;width:100%;margin:.6em 0;table-layout:fixed}td,th{border:1px solid #bbb;
@@ -92,7 +108,7 @@ def compare_files(root: Path, given: str) -> tuple[Any, list[dict[str, str]]]:
     wrong = checked.problems
     steps = [
         _step("the SHA-256 of SHA256SUMS.txt with the one that was given", given or "none was given",
-              checked.list_sha256, "".join(given.split()).lower() == checked.list_sha256 if given else None),
+              checked.list_sha256, bundle.as_given(given) == checked.list_sha256 if given else None),
         _step("the files of the bundle with SHA256SUMS.txt",
               f"{len(checked.listed)} files listed, 0 problem(s)",
               "\n".join([f"{len(checked.listed)} files listed, {len(wrong)} problem(s)",
@@ -106,13 +122,16 @@ def compare_packages(manifest: dict[str, Any]) -> dict[str, str]:
         return re.sub(r"[-_.]+", "-", name).lower()
 
     wanted = {plain(str(w["name"])): str(w["version"]) for w in manifest.get("wheels") or []}
-    found = {plain(d.metadata["Name"]): d.version for d in metadata.distributions() if d.metadata["Name"]}
+    found = {plain(about.get("Name") or "a package without a name"): about.get("Version") or "unknown"
+             for about in (d.metadata for d in metadata.distributions())}
     said = [f"{name} {version}: {'not installed' if name not in found else 'installed is ' + found[name]}"
             for name, version in sorted(wanted.items()) if found.get(name) != version]
     said += [f"{name} {version}: not of the bundle" for name, version in sorted(found.items())
-             if name not in wanted and name not in ("pip", "setuptools")]
+             if name not in wanted and name not in APART]
+    apart = [f"{name} {version}: not compared; Python puts it into a new environment, and it is not among "
+             "the wheels" for name, version in sorted(found.items()) if name not in wanted and name in APART]
     return _step("the packages installed in .venv with the wheels of the bundle, by name and version",
-                 f"{len(wanted)} packages", "\n".join(said) or f"{len(wanted)} packages",
+                 f"{len(wanted)} packages", "\n".join([*(said or [f"{len(wanted)} packages"]), *apart]),
                  bool(wanted) and not said)
 
 
@@ -131,10 +150,16 @@ def ask_the_program(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
                  found == expected)
 
 
+def seen(text: str) -> str:
+    """Any script stays as it is; what cannot be seen is written out."""
+    return "".join(f"[U+{ord(c):04X}]" if unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" else c
+                   for c in text)
+
+
 def page(record: dict[str, Any], digest: str) -> str:
     """The record for people: tables, no script, nothing loaded from anywhere."""
     def e(value: Any) -> str:
-        return "\n".join(html.escape(bundle.shown(line), quote=True) for line in str(value).split("\n"))
+        return "\n".join(html.escape(seen(line), quote=True) for line in str(value).split("\n"))
 
     def pairs(rows: list[tuple[str, Any]]) -> str:
         return '<table class="p">' + "".join(
@@ -157,6 +182,7 @@ def page(record: dict[str, Any], digest: str) -> str:
           f'<td class="v">{e(s["expected"])}</td><td class="v">{e(s["found"])}</td>'
           f'<td>{e(s["result"])}</td></tr>'
           for s in record["compared"]), "</table>",
+        "<h2>What was there before</h2>", pairs(list(record["there_before"].items())),
         "<h2>What this record does not show</h2><ul>"
         + "".join(f"<li>{e(text)}</li>" for text in record["does_not_show"]) + "</ul>",
         "<h2>The bundle</h2>", pairs([
@@ -164,6 +190,8 @@ def page(record: dict[str, Any], digest: str) -> str:
             ("Not as in that commit", "\n".join(differs) or "nothing"),
             ("For", f"{', '.join(built['platforms'])}, Python {built['python']}"),
             ("SHA-256 of SHA256SUMS.txt", built["bundle_sha256sums"]), ("Files in the list", built["files"]),
+            ("SHA-256 over the built interface, which is not part of the commit",
+             built["user_interface"]["sha256"]),
             *((f"SHA-256 of {name}", value) for name, value in built["lock_files"].items())]),
         "<h2>The machine</h2>", pairs([(name.replace("_", " "), value)
                                       for name, value in record["machine"].items()]),
@@ -177,7 +205,8 @@ def page(record: dict[str, Any], digest: str) -> str:
     return "".join(parts)
 
 
-def make_record(root: Path, given: str, *, reused: bool, name_machine: bool) -> dict[str, Any]:
+def make_record(root: Path, given: str, *, environment: str, configuration: str,
+                name_machine: bool) -> dict[str, Any]:
     checked, compared = compare_files(root, given)
     manifest = checked.manifest
     if not manifest:
@@ -194,12 +223,13 @@ def make_record(root: Path, given: str, *, reused: bool, name_machine: bool) -> 
                    "differs_from_commit": manifest["differs_from_commit"],
                    "platforms": manifest["target"]["platforms"], "python": manifest["target"]["python"],
                    "lock_files": manifest["lock_files"], "wheels": manifest["wheels"],
-                   "files": manifest["files"], "bundle_sha256sums": checked.list_sha256},
+                   "files": manifest["files"], "user_interface": manifest["user_interface"],
+                   "bundle_sha256sums": checked.list_sha256},
+        "there_before": {name: said.get(value, NOT_SAID) for (name, said), value in (
+            (BEFORE["environment"], environment), (BEFORE["configuration"], configuration))},
         "machine": {"python": platform.python_version(), "operating_system":
                     f"{platform.system()} {platform.release()} ({platform.version()})",
                     "processor": platform.machine(),
-                    "environment": "the folder .venv was there before the installer ran" if reused
-                    else "not said to have been there before",
                     "machine_name": platform.node() if name_machine else "not recorded"},
         "not_part_of_the_bundle": [line.removeprefix("unlisted  ") for line in checked.noted],
         "does_not_show": list(NOT_SHOWN)}
@@ -233,26 +263,28 @@ def main(given: list[str] | None = None) -> int:
                        help="write it into a new folder under installation-records, in the bundle's folder")
     parser.add_argument("--list-sha256", default="", metavar="VALUE",
                         help="the SHA-256 of SHA256SUMS.txt written down when the bundle was built")
-    parser.add_argument("--reused", action="store_true", help="the installer found .venv there already")
+    for option, (name, said) in BEFORE.items():
+        parser.add_argument(f"--{option}", choices=list(said), default="",
+                            help=f"{name}: made by this installation, or there before it")
     parser.add_argument("--name-machine", action="store_true", help="put this machine's name into the record")
     args = parser.parse_args(given)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     folder = args.record or ROOT / "installation-records" / datetime.now().strftime("%Y-%m-%d_%H%M%S")
     try:
-        record = make_record(ROOT, args.list_sha256.strip(), reused=args.reused,
-                             name_machine=args.name_machine)
+        record = make_record(ROOT, args.list_sha256.strip(), environment=args.environment,
+                             configuration=args.configuration, name_machine=args.name_machine)
         digest = write_record(folder, record)
     except NoRecord as exc:
         print(f"No installation record was written: {exc}.")
         return 2
-    except (OSError, KeyError, TypeError, ValueError) as exc:
+    except Exception as exc:  # whatever is in the folder or in .venv, the answer is a sentence
         print(f"No installation record was written: something was not as expected "
-              f"({type(exc).__name__}: {' '.join(str(exc).split())}).")
+              f"({type(exc).__name__}: {seen(' '.join(str(exc).split()))[:300]}).")
         return 2
     for step in record["compared"]:
         if step["result"] == DIFFERS:
-            found = bundle.shown(" / ".join(step["found"].splitlines()[:10]))
+            found = seen(" / ".join(step["found"].splitlines()[:10]))
             print(f"Did not agree: {step['what']}: {found}")
     print(f"The installation record is in {folder.resolve()}. SHA-256 of {JSON_NAME}: {digest}")
     print(record["outcome"])

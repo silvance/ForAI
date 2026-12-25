@@ -21,7 +21,7 @@ from forai import __version__
 from forai.audit import Actor
 from forai.auth import accounts
 from forai.cases import CaseStore
-from forai.config import AppConfig, ConfigError, load_config, reachable_here, start_refusal
+from forai.config import AppConfig, ConfigError, load_config, reachable_here, said, start_refusal
 from forai.db.core import is_busy, latest_version
 from forai.errors import AppError
 from forai.instance import AlreadyRunning, InstanceLock
@@ -66,6 +66,8 @@ def _registry_ready(config: AppConfig, store: CaseStore) -> None:
     for _ in range(100):
         try:
             lock.acquire()
+        except OSError as exc:
+            _stop(_no_data_directory(config, exc) + " Nothing was changed.", 4)
         except AlreadyRunning:
             if config.registry_path.is_file():
                 with store.registry() as reg:
@@ -169,6 +171,14 @@ def address_of(config: AppConfig) -> str:
     return f"{'https' if config.tls_certificate is not None else 'http'}://{host}:{config.port}/"
 
 
+def opens_as(config: AppConfig) -> str | None:
+    """The name a browser on this machine sends when it opens ``address_of``, if the
+    workbench answers to that name; None if it would refuse it (allowed_hosts)."""
+    name = (reachable_here(config.host) or config.host).strip("[]").lower()
+    name = f"[{name}]" if ":" in name else name
+    return name if name in {allowed.lower() for allowed in config.allowed_hosts} else None
+
+
 def _open_browser(server: uvicorn.Server, url: str, started_as: str, allowed_host: str) -> None:
     """Opens the page once this server answers at its address, and not on anybody else's."""
     while not server.started:
@@ -181,6 +191,15 @@ def _open_browser(server: uvicorn.Server, url: str, started_as: str, allowed_hos
         print(f"The browser was not opened: what answers at {url} is not this workbench. Another program may "
               f"be using the port; end this one with Ctrl+C, and {SET_ANOTHER_PORT}.", file=sys.stderr,
               flush=True)
+
+
+def _no_data_directory(config: AppConfig, exc: Exception) -> str:
+    """A data directory that cannot be made or written to, as a sentence: a drive that is
+    not there, a file where a folder should be, a folder of somebody else."""
+    why = getattr(exc, "strerror", None) or type(exc).__name__
+    return (f"The data directory {said(config.data_dir, 400)} cannot be used ({said(why)}). Set data_dir "
+            "(in forai.toml, or the variable FORAI_DATA_DIR) to a folder that exists or can be made, and "
+            "that this account may write to.")
 
 
 def _refuse(sentence: str, code: int) -> NoReturn:
@@ -228,17 +247,22 @@ def main() -> None:
         probe.acquire()
     except AlreadyRunning as exc:
         _refuse(str(exc), 3)
+    except (OSError, ValueError) as exc:
+        _refuse(_no_data_directory(config, exc), 4)
     probe.release()
     try:
         sockets = listen(config.host, config.port)
-        app = create_app(config)
-    except ConfigError as exc:
-        _refuse(str(exc), 4)
     except CannotListen as exc:
         _refuse(str(exc), exc.code)
+    try:
+        app = create_app(config)
+    except (ConfigError, OSError) as exc:
+        for sock in sockets:
+            sock.close()
+        _refuse(str(exc) if isinstance(exc, ConfigError) else _no_data_directory(config, exc), 4)
     tls = config.tls_certificate is not None
     url = address_of(config)
-    print(f"ForAI Workbench {__version__}\n  data directory: {config.data_dir}\n  address: {url}")
+    print(f"ForAI Workbench {__version__}\n  data directory: {said(config.data_dir, 400)}\n  address: {url}")
     if config.accounts:
         print("  accounts: on - examiners sign in. The first account is made "
               + ("in a browser on this machine, or " if reachable_here(config.host) else "")
@@ -251,9 +275,14 @@ def main() -> None:
         ssl_certfile=str(config.tls_certificate) if tls else None,
         ssl_keyfile=str(config.tls_key) if tls else None))
     if args.open_browser:
-        allowed = config.allowed_hosts[0] if config.allowed_hosts else "127.0.0.1"
-        threading.Thread(target=_open_browser, args=(server, url, app.state.forai.started_as, allowed),
-                         daemon=True).start()
+        name = opens_as(config)
+        if name is not None:
+            threading.Thread(target=_open_browser, daemon=True,
+                             args=(server, url, app.state.forai.started_as, name)).start()
+        else:
+            print(f"  note: the browser is not opened: the name in {url} is not among allowed_hosts, so "
+                  "the workbench would refuse a browser that asks for it by that name. Open it under "
+                  f"one of: {', '.join(config.allowed_hosts)}.", file=sys.stderr)
     try:
         server.run(sockets=sockets)
     except KeyboardInterrupt:       # as uvicorn.run does: it was stopped, and said so

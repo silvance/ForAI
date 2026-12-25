@@ -130,7 +130,9 @@ scripts/                    launch, offline bundle (build_offline_bundle.py; che
                             every request at the size of a case (measure_case.py); validate.py: the
                             validation run of a laboratory (validate-forai.*)
 .github/                    the checks as they run on Windows and Linux on every push; the
-                            Windows install check (not part of the offline bundle)
+                            Windows install check (not part of the offline bundle); the
+                            measurement of a case of a million records on Windows, which takes
+                            hours and runs when asked for (workflows/measure-at-size.yml)
 docs/                       design and user documentation
 ```
 

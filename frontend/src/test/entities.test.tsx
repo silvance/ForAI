@@ -217,6 +217,27 @@ describe("EntitiesPage", () => {
     expect(mentions.querySelector("b")).toBeNull();
   });
 
+  it("puts a further part of the mentions in once when the button is pressed twice", async () => {
+    install();
+    const others = globalThis.fetch;
+    const asked: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!/\/entities\/\d+\/mentions$/.test(String(input))) return others(input, init);
+      const after = (JSON.parse(String(init?.body)) as { after_id?: number }).after_id;
+      asked.push(after);
+      if (after === undefined) return json(200, { items: [mention(11, "pattern", null)], next_after_id: 11 });
+      await new Promise((resolve) => setTimeout(resolve, 100));          // a slow answer
+      return json(200, { items: [mention(12, "pattern", null)], next_after_id: null });
+    });
+    show({ e: "1" });
+    const mentions = await screen.findByRole("list", { name: "Mentions" });
+    await userEvent.dblClick(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(within(mentions).getAllByRole("listitem")).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(within(mentions).getAllByRole("listitem")).toHaveLength(2);
+    expect(asked).toEqual([undefined, 11]);
+  });
+
   it("marks a model-suggested name as a suggestion and links the run it came from", async () => {
     install();
     show({ e: "4" });

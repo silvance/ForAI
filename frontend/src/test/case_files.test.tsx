@@ -112,6 +112,28 @@ it("says how many questions and conversations it shows, and shows the earlier on
   expect(screen.queryByRole("button", { name: "Show older conversations" })).toBeNull();
 });
 
+it("asks for older conversations once when the button is pressed twice, and still says what it leaves out", async () => {
+  const conversation = (id: number) => ({ id, title: `Talk ${id}`, created_at: "2025-01-01T00:00:00Z", runs: 3, last_run_at: null });
+  const asked = serve({
+    "GET /api/cases/u-1/conversations": { conversations: [conversation(7), conversation(6)], total: 4 },
+    "GET /api/cases/u-1/conversations?before_id=6": { conversations: [conversation(5)], total: 4 },
+  });
+  const answers = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("before_id")) await new Promise((resolve) => setTimeout(resolve, 150));   // a slow answer
+    return answers(input, init);
+  });
+  render(<AppProvider><AnalysisPage caseUuid="u-1" params={{}} /></AppProvider>);
+  await userEvent.dblClick(await screen.findByRole("button", { name: "Show older conversations" }));
+  expect(await screen.findByText("Talk 5")).toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(screen.getAllByText(/^Talk \d$/).map((title) => title.textContent)).toEqual(["Talk 7", "Talk 6", "Talk 5"]);
+  expect(asked.filter((key) => key.includes("before_id"))).toEqual(["GET /api/cases/u-1/conversations?before_id=6"]);
+  // The fourth is not shown, and the page goes on saying so and offering it.
+  expect(screen.getByText("3 of 4 conversations shown, the newest first.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Show older conversations" })).toBeEnabled();
+});
+
 it("does not leave a dataset standing as being read when its import ended between two answers", async () => {
   const dataset = (status: string) => ({ id: 1, name: "short.csv", status, withdrawn: false, record_count: 2, warning_count: 0,
     duplicate_count: 0, importer: "csv_generic", importer_version: "1", source_tool: "", source_tool_version: "",

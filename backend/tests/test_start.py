@@ -245,3 +245,102 @@ def test_every_start_has_a_value_of_its_own(tmp_path: Path) -> None:
     config = AppConfig(data_dir=tmp_path / "data")
     values = {create_app(config).state.forai.started_as for _ in range(3)}
     assert len(values) == 3 and all(len(value) == 32 for value in values)
+
+
+# ---- what an independent review found ----------------------------------------------------
+
+
+@pytest.mark.parametrize(("text", "key"), [
+    ("import_roots = 5\n", "import_roots"), ("import_roots = true\n", "import_roots"),
+    ("import_roots = [1]\n", "import_roots"), ("allowed_hosts = 1\n", "allowed_hosts"),
+    ("extra_importer_modules = 3\n", "extra_importer_modules"), ('data_dir = ["a"]\n', "data_dir"),
+    ("host = 5\n", "host"), ("tls_key = false\n", "tls_key"), ("frontend_dist = 1\n", "frontend_dist"),
+    ('data_dir = "a\\u0000b"\n', "data_dir"), ('import_roots = ["a\\u0000b"]\n', "import_roots"),
+    ('tls_certificate = "\\u001b[31mx"\n', "tls_certificate"),
+    ('host = "\\u001b[31mred\\nsecond line"\n', "host"),
+    ('frontend_dist = "no such folder zz"\n', "frontend_dist"),
+])
+def test_a_value_of_the_wrong_kind_is_a_sentence_and_no_traceback(tmp_path: Path, text: str,
+                                                                  key: str) -> None:
+    with pytest.raises(ConfigError, match=f"{key} in "):
+        load_config(toml(tmp_path, text), env={})
+    if key == "data_dir":          # the real command of these tests names the folder in a variable
+        return
+    done = run(tmp_path, "--config", str(toml(tmp_path, text)))
+    assert done.code == 4, done.err
+    assert len(done.err.splitlines()) == 1 and "\x1b" not in done.err and "\x00" not in done.err
+    assert done.err.startswith("ForAI Workbench: The ") and key in done.err
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="there ~name is put beside the home folder of whoever asks")
+def test_a_home_folder_of_nobody_is_a_sentence(tmp_path: Path) -> None:
+    for text in ('data_dir = "~nosuchuserzz/x"\n', 'import_roots = ["~nosuchuserzz/x"]\n'):
+        with pytest.raises(ConfigError, match="not a path this machine can use"):
+            load_config(toml(tmp_path, text), env={})
+
+
+@pytest.mark.parametrize("name", ["forai.lab:8443", "müller.lab", "*", "例.lab", "http://forai.lab", "a b"])
+def test_a_name_no_browser_sends_is_refused_in_allowed_hosts(tmp_path: Path, name: str) -> None:
+    # (In a variable a colon separates two names outside Windows.)
+    for given in ([] if ":" in name else [{"FORAI_ALLOWED_HOSTS": name}]) + [None]:
+        text = "" if given else f'allowed_hosts = ["127.0.0.1", "{name}"]\n'
+        with pytest.raises(ConfigError, match="a name that no browser sends"):
+            load_config(toml(tmp_path, text), env=given or {})
+    with pytest.raises(ConfigError, match="names no host"):
+        load_config(toml(tmp_path, "allowed_hosts = []\n"), env={})
+    kept = ("FORENSIC_WS1", "xn--mller-kva.lab", "192.168.10.20", "[fd00::5]", "forai.lab.")
+    written = ", ".join(f'"{name}"' for name in kept)
+    assert load_config(toml(tmp_path, f"allowed_hosts = [{written}]\n"), env={}).allowed_hosts == kept
+
+
+def test_a_byte_order_mark_says_nothing_and_utf16_is_named(tmp_path: Path) -> None:
+    # Notepad ("UTF-8 with BOM") and Windows PowerShell 5.1 (-Encoding UTF8) write the mark.
+    path = tmp_path / "forai.toml"
+    path.write_bytes(b"\xef\xbb\xbf" + b"session_hours = 3\n")
+    assert load_config(path, env={}).session_hours == 3
+    for encoding in ("utf-16", "utf-16-be"):
+        path.write_bytes(("\ufeff" if encoding.endswith("be") else "").encode(encoding)
+                         + "session_hours = 3\n".encode(encoding))
+        with pytest.raises(ConfigError, match="is saved as UTF-16"):
+            load_config(path, env={})
+    done = run(tmp_path, "--config", str(path))
+    assert done.code == 4 and len(done.err.splitlines()) == 1 and "Save it as UTF-8" in done.err
+
+
+@pytest.mark.parametrize("command", [(), ("--first-account", "ada")])
+def test_a_data_directory_that_cannot_be_made_is_a_sentence(tmp_path: Path, command: tuple[str, ...]) -> None:
+    (tmp_path / "a file").write_text("x", encoding="utf-8")
+    accounts = {"FORAI_ACCOUNTS": "true"} if command else {}
+    for unusable in (tmp_path / "a file" / "data", tmp_path / "a file"):
+        done = run(tmp_path, *command, env={"FORAI_DATA_DIR": str(unusable), **accounts})
+        assert done.code == 4, done.err
+        assert len(done.err.splitlines()) == 1 and "Traceback" not in done.err
+        assert f"The data directory {unusable} cannot be used (" in done.err and "FORAI_DATA_DIR" in done.err
+    assert (tmp_path / "a file").read_text(encoding="utf-8") == "x"
+
+
+def test_the_browser_is_opened_only_under_a_name_the_workbench_answers_to(tmp_path: Path) -> None:
+    def config(host: str, *allowed: str) -> AppConfig:
+        return AppConfig(data_dir=tmp_path / "data", host=host, allowed_hosts=allowed)
+
+    assert program.opens_as(AppConfig(data_dir=tmp_path / "data")) == "127.0.0.1"
+    assert program.opens_as(config("0.0.0.0", "forai.lab.example", "127.0.0.1")) == "127.0.0.1"   # noqa: S104
+    assert program.opens_as(config("::1", "[::1]")) == "[::1]"
+    assert program.opens_as(config("192.0.2.7", "192.0.2.7")) == "192.0.2.7"
+    # The first name of the list was asked before, whatever the address in the browser was.
+    assert program.opens_as(config("127.0.0.1", "forai.lab.example")) is None
+    assert program.opens_as(config("0.0.0.0", "forai.lab.example")) is None                        # noqa: S104
+
+
+def test_nobody_else_gets_a_single_address_of_a_port_that_is_held_for_all() -> None:
+    # On Windows a server on every address left each single one to whoever asked later,
+    # unless it asked for the port exclusively.
+    held = listening.listen("0.0.0.0", 0)                                                         # noqa: S104
+    try:
+        port = held[0].getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other, pytest.raises(OSError):
+            other.bind(("127.0.0.1", port))
+    finally:
+        for sock in held:
+            sock.close()

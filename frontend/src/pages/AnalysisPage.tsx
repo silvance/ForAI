@@ -244,6 +244,8 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
   const conversations = useLoad(() => get<ConversationPage>(`${base}/conversations`), [caseUuid]);
   // Conversations older than the first page, as far as they were asked for.
   const [older, setOlder] = useState<{ first: ConversationPage; items: Conversation[] } | null>(null);
+  const [olderLoading, setOlderLoading] = useState(false);
+  const olderAsked = useRef(false);
   const conversationList = conversations.data
     ? [...conversations.data.conversations, ...(older?.first === conversations.data ? older.items : [])]
     : [];
@@ -322,12 +324,23 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
   const loadOlderConversations = async () => {
     const first = conversations.data;
     const last = conversationList[conversationList.length - 1];
-    if (!first || !last) return;
+    // One request at a time: the same page put in twice counted as two more that are shown,
+    // and the ones behind it were then neither shown nor offered.
+    if (!first || !last || olderAsked.current) return;
+    olderAsked.current = true;
+    setOlderLoading(true);
     try {
       const page = await get<ConversationPage>(`${base}/conversations?before_id=${last.id}`);
-      setOlder((current) => ({ first, items: [...(current?.first === first ? current.items : []), ...page.conversations] }));
+      setOlder((current) => {
+        const items = current?.first === first ? current.items : [];
+        const shown = new Set([...first.conversations, ...items].map((conversation) => conversation.id));
+        return { first, items: [...items, ...page.conversations.filter((conversation) => !shown.has(conversation.id))] };
+      });
     } catch (err) {
       app.notifyError(err);
+    } finally {
+      olderAsked.current = false;
+      setOlderLoading(false);
     }
   };
 
@@ -506,7 +519,7 @@ export function AnalysisPage({ caseUuid, params }: { caseUuid: string; params: R
                 {formatCount(conversationList.length)} of {formatCount(conversations.data.total)} conversations shown, the
                 newest first.
               </span>
-              <button className="btn small" onClick={() => void loadOlderConversations()}>
+              <button className="btn small" disabled={olderLoading} onClick={() => void loadOlderConversations()}>
                 Show older conversations
               </button>
             </div>

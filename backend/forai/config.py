@@ -12,6 +12,7 @@ import os
 import re
 import ssl
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -108,7 +109,8 @@ def _unusable(certificate: Path, key: Path) -> str | None:
     except (OSError, ValueError) as exc:           # ssl.SSLError is an OSError
         reason = getattr(exc, "reason", None) or (exc.strerror if isinstance(exc, PermissionError) else None)
         why = f" ({reason})" if reason else ""
-        return (f"The certificate {certificate} and the key {key} cannot be used for HTTPS{why}: both "
+        return (f"The certificate {said(certificate, 400)} and the key {said(key, 400)} cannot be used "
+                f"for HTTPS{said(why)}: both "
                 "have to be PEM files that belong together, and the key must not be protected by a "
                 "password.")
     return None
@@ -128,17 +130,17 @@ def start_refusal(config: AppConfig) -> str | None:
     else:
         for path in (config.tls_certificate, config.tls_key):
             if not path.is_file():
-                return f"The file {path} named for HTTPS does not exist."
+                return f"The file {said(path, 400)} named for HTTPS does not exist."
         if (unusable := _unusable(config.tls_certificate, config.tls_key)) is not None:
             return unusable
     if is_loopback(config.host):
         return None
     if not config.accounts:
-        return (f"The address {config.host} can be reached from other machines, and without accounts "
+        return (f"The address {said(config.host)} can be reached from other machines, and without accounts "
                 "anyone who reaches it could read and change every case. Set host to 127.0.0.1, or "
                 "switch accounts on (accounts = true) and set tls_certificate and tls_key.")
     if config.tls_certificate is None:
-        return (f"The address {config.host} can be reached from other machines, and without HTTPS "
+        return (f"The address {said(config.host)} can be reached from other machines, and without HTTPS "
                 "passwords and case data would cross the network unprotected. Set tls_certificate and "
                 "tls_key to a certificate and its private key (PEM files).")
     return None
@@ -150,18 +152,26 @@ def said(value: object, limit: int = 120) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _as_hosts(value: object) -> list[str]:
-    """Names for ``allowed_hosts``. In one text they are separated by ``;`` or by what
+# An address or a name to listen on, and a name a browser sends as Host: nothing a console acts
+# on, no blank, no port. (An underscore is in the names of Windows machines.)
+_HOST = re.compile(r"[0-9A-Za-z_.:\-\[\]%]{0,255}")
+_NAME = re.compile(r"[0-9A-Za-z_.\-]{1,255}")
+
+
+def _host_parts(value: str) -> list[str]:
+    """Names for ``allowed_hosts`` given as one text: separated by ``;`` or by what
     separates a list on this machine (``:`` outside Windows), but never inside the brackets
-    of an IPv6 address; one that was written without brackets is given them, because that
-    is how a browser sends it."""
-    if isinstance(value, str):
-        parts = []
-        for part in value.split(";"):
-            parts += [part] if _is_ipv6(part) else re.findall(
-                rf"(?:\[[^\]]*\]|[^{re.escape(os.pathsep)}])+", part)
-    else:
-        parts = [str(v) for v in (value or [])]  # type: ignore[union-attr]
+    of an IPv6 address."""
+    parts: list[str] = []
+    for part in value.split(";"):
+        parts += [part] if _is_ipv6(part) else re.findall(
+            rf"(?:\[[^\]]*\]|[^{re.escape(os.pathsep)}])+", part)
+    return parts
+
+
+def _as_hosts(parts: list[str]) -> list[str]:
+    """An IPv6 address that was written without brackets is given them, because that is how a
+    browser sends it."""
     names = [part.strip() for part in parts if part.strip()]
     return [f"[{name}]" if _is_ipv6(name) else name for name in names]
 
@@ -186,8 +196,12 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
     if cfg_path is None and Path("forai.toml").is_file():
         cfg_path = Path("forai.toml")
     if cfg_path is not None:
-        with open(cfg_path, "rb") as fh:
-            raw = tomllib.load(fh)
+        written = Path(cfg_path).read_bytes()
+        if written[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            raise ConfigError(f"The configuration file {said(cfg_path, 400)} is saved as UTF-16 "
+                              '("Unicode" in Notepad). Save it as UTF-8.')
+        # Notepad and Windows PowerShell put a byte order mark before UTF-8. It says nothing.
+        raw = tomllib.loads(written.removeprefix(b"\xef\xbb\xbf").decode("utf-8"))
         known = [f.name for f in fields(AppConfig)]
         for key in raw:
             if key not in known:
@@ -231,37 +245,77 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
             return False
         raise ConfigError(f"The value of {where(key)} is neither true nor false: {said(value)}.")
 
-    def as_list(value: object) -> list[str]:
+    def text(key: str, value: object) -> str:
+        if not isinstance(value, str):
+            raise ConfigError(f"The value of {where(key)} is not a text between quotation marks: "
+                              f"{said(value)}.")
+        return value
+
+    def texts(key: str, value: object, separated: Callable[[str], list[str]]) -> list[str]:
+        """A list of texts; in a variable, and where a file gives one text, the parts of it."""
         if isinstance(value, str):
-            return [p for p in value.split(os.pathsep) if p]
-        return [str(v) for v in (value or [])]  # type: ignore[union-attr]
+            return [part for part in separated(value) if part]
+        if not isinstance(value, list) or not all(isinstance(part, str) for part in value):
+            raise ConfigError(f"The value of {where(key)} is not a list of texts between quotation "
+                              f"marks: {said(value)}.")
+        return [part for part in value if part]
 
-    def as_path(value: object) -> Path | None:
-        return Path(str(value)).expanduser().resolve() if value else None
+    def folder(key: str, written: str) -> Path:
+        try:
+            if not written.isprintable():          # a NUL or an escape: no path, and not for a console
+                raise ValueError
+            return Path(written).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:    # also: no such user for ~name
+            raise ConfigError(f"The value of {where(key)} is not a path this machine can use: "
+                              f"{said(written)}.") from exc
 
-    data_dir = Path(str(pick("data_dir", "forai-data"))).expanduser().resolve()
-    dist = pick("frontend_dist", "")
+    def as_path(key: str, value: object) -> Path | None:
+        written = text(key, value)
+        return folder(key, written) if written else None
+
+    host = text("host", pick("host", "127.0.0.1")).strip()
+    if not _HOST.fullmatch(host):
+        raise ConfigError(f"The value of {where('host')} is not an address or a name of this machine: "
+                          f"{said(host)}.")
+    hosts = _as_hosts(texts("allowed_hosts", pick("allowed_hosts", ["127.0.0.1", "localhost", "[::1]"]),
+                            _host_parts))
+    for name in hosts:
+        if not (_NAME.fullmatch(name) or (name.startswith("[") and _is_ipv6(name[1:-1]))):
+            raise ConfigError(
+                f"The value of {where('allowed_hosts')} has a name that no browser sends: {said(name)}. "
+                "A name is written without a port and without a path, with the letters a to z, digits, "
+                "'-', '_' and '.' (a name with other letters in the form that begins with xn--), or is "
+                "an IP address.")
+    if not hosts:
+        raise ConfigError(f"The value of {where('allowed_hosts')} names no host, so the workbench would "
+                          "answer nobody. Name at least 127.0.0.1.")
+    data_dir = folder("data_dir", text("data_dir", pick("data_dir", "forai-data")) or "forai-data")
+    dist = text("frontend_dist", pick("frontend_dist", ""))
     default_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    frontend_dist = Path(str(dist)).resolve() if dist else default_dist
+    frontend_dist = folder("frontend_dist", dist) if dist else default_dist
+    if dist and not frontend_dist.is_dir():
+        raise ConfigError(f"The folder {said(frontend_dist, 400)} named by {where('frontend_dist')} does "
+                          "not exist. Correct it, or remove the setting to use the interface that came "
+                          "with the workbench.")
     return AppConfig(
         data_dir=data_dir,
-        host=str(pick("host", "127.0.0.1")),
+        host=host,
         port=whole("port", pick("port", DEFAULT_PORT), 1, 65535),
-        allowed_hosts=tuple(_as_hosts(pick("allowed_hosts", ["127.0.0.1", "localhost", "[::1]"]))),
+        allowed_hosts=tuple(hosts),
         allow_lan_inference=switch("allow_lan_inference", pick("allow_lan_inference", False)),
         allow_public_inference=switch("allow_public_inference", pick("allow_public_inference", False)),
-        import_roots=tuple(
-            Path(p).expanduser().resolve() for p in as_list(pick("import_roots", []))
-        ),
+        import_roots=tuple(folder("import_roots", part) for part in
+                           texts("import_roots", pick("import_roots", []), lambda t: t.split(os.pathsep))),
         max_concurrent_jobs=whole("max_concurrent_jobs", pick("max_concurrent_jobs", 2), 1, None),
         import_cache_mb=whole("import_cache_mb", pick("import_cache_mb", 256), 0, 65536),
         import_wal_mb=whole("import_wal_mb", pick("import_wal_mb", 256), 0, 65536),
         max_upload_bytes=whole("max_upload_bytes", pick("max_upload_bytes", 64 * 1024**3), 1, None),
         frontend_dist=frontend_dist if frontend_dist.is_dir() else None,
-        extra_importer_modules=tuple(as_list(pick("extra_importer_modules", []))),
+        extra_importer_modules=tuple(texts("extra_importer_modules", pick("extra_importer_modules", []),
+                                           lambda t: t.split(os.pathsep))),
         accounts=switch("accounts", pick("accounts", False)),
-        tls_certificate=as_path(pick("tls_certificate", "")),
-        tls_key=as_path(pick("tls_key", "")),
+        tls_certificate=as_path("tls_certificate", pick("tls_certificate", "")),
+        tls_key=as_path("tls_key", pick("tls_key", "")),
         session_idle_minutes=whole("session_idle_minutes", pick("session_idle_minutes", 30), 1, 24 * 60),
         session_hours=whole("session_hours", pick("session_hours", 12), 1, 7 * 24),
     )
