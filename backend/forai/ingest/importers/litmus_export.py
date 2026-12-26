@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
-from forai.ingest.importers.json_generic import _Scanner, _SyntaxError, _unparsed, loaded
+from forai.ingest.importers.json_generic import _beginning, _Scanner, _SyntaxError, _unparsed, loaded
 from forai.ingest.registry import register
 from forai.util import Pairs, RawNumber, dumps_preserving, has_surrogate, replace_surrogates
 
@@ -326,10 +326,6 @@ class _Conversation:
     counted: bool           # whether it was listed before the records, so that its messages were counted
     waiting: RawRecord | None = None
     met: int = 0            # how many it gave
-
-
-def _beginning(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + "\u2026"
 
 
 def _digest(text: str) -> bytes:

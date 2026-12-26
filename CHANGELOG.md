@@ -129,6 +129,31 @@ added**, and the wrapper that had been begun was taken out again.
   text recognition, or another version of LITMUS. Loose pictures and scanned PDFs, for
   which LITMUS writes no structured export, do not reach the workbench this way.
 
+#### Fixed: a warning of the JSON importer that grew with a key
+
+* The JSON importer's warning that an object repeats a key named up to five of the keys
+  whole: a file of two megabytes with one key of a million characters, written twice, gave
+  a record with a warning of 1,000,126 characters. An importer's warning has a length that
+  does not depend on the file (`docs/IMPORTER_DEVELOPMENT.md`); the review of the importer
+  of LITMUS's export had found this in that importer, which took the sentence from here,
+  and corrected it there only. Each key is now given by its first 40 characters (and "…"
+  where it is longer), and the warning says "and more" when there are more than five, in
+  the words of the other importer; the warning for that file has 167 characters, and it
+  cannot have more than 2,156. The stored record and the field list hold the keys whole, as
+  before.
+* **The importer's version is 6**, because the same file gives another warning: where an
+  object repeats a key longer than 40 characters, or more than five keys. A dataset begun
+  with version 5 is not resumed with this one.
+* The smallest input is a test, with the limits at their real values (40 and 41
+  characters, five and six keys; each changed by one fails it). The generated inputs had
+  no long key written twice and did not measure a warning: the hostile family of the JSON
+  importer has such files now and every warning is measured, and a test shows that the
+  old behaviour is noticed. The first inputs of each family are the same bytes as before
+  (the stored digests are unchanged). Run long for the importer with three seeds.
+* Seen on the way and **not changed**: a line of a JSON Lines file that is no JSON carries
+  the parser's own reason in its warning, which Python 3.12 and 3.13 word differently
+  (`docs/KNOWN_LIMITATIONS.md`).
+
 ### Phase 4: hardening
 
 Plan and order of work: `docs/PHASE4_PLAN.md`. Each package below says what was run, where, and

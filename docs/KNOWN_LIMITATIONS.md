@@ -973,6 +973,12 @@ unless configured.
   the stored text. The field-by-field view and the search text are derived from it:
   repeated keys are shown as `key (repeated key, 2)`, and unpaired surrogate escapes are
   shown as U+FFFD there (the stored text keeps the escape).
+* A line of a JSON Lines file that is no JSON is kept as text with a warning that repeats
+  the reason Python's parser gives, and that reason is worded differently by different
+  versions of Python (for `{"a":1,}`: "Expecting property name enclosed in double quotes"
+  under 3.12, "Illegal trailing comma before end of object" under 3.13). The same file
+  can therefore give a warning in other words on another installation; the records and
+  their fields are the same. The version of the JSON importer does not name Python's.
 * If a source cannot be read to the end, the records read before the failure are kept and
   the dataset is marked *failed*; it is searchable, and every result names it as
   incomplete. Resuming such a job re-reads the file and fails at the same place.
