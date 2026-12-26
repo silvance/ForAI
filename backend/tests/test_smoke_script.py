@@ -46,6 +46,28 @@ def answering(messages: list[dict[str, Any]]) -> str:
     return "The gate code is 4471# [S1]."
 
 
+def test_an_address_the_policy_refuses_is_answered_with_a_sentence(
+        smoke, tmp_path, monkeypatch, capsys) -> None:
+    """Whoever points the script at a server on another machine without --allow-lan gets a
+    failed check that says what to do, and the report: it ended in a traceback before."""
+    report = tmp_path / "report.json"
+    monkeypatch.setattr(sys, "argv", ["smoke_ollama.py", "--base-url", "http://10.20.30.40:11434",
+                                      "--report", str(report)])
+    assert smoke.main() == 1
+    check = json.loads(report.read_text(encoding="utf-8"))["results"][-1]
+    assert check["check"] == "endpoint policy" and check["status"] == "FAIL"
+    assert "--allow-lan" in check["detail"] and "allow_lan_inference = true" in check["detail"]
+    assert "Traceback" not in capsys.readouterr().out
+    # A name instead of an address is refused with the switch as well: the switch is then
+    # not what is missing, and is not named.
+    monkeypatch.setattr(sys, "argv", ["smoke_ollama.py", "--base-url", "http://studio.example:11434",
+                                      "--report", str(report)])
+    assert smoke.main() == 1
+    check = json.loads(report.read_text(encoding="utf-8"))["results"][-1]
+    assert check["status"] == "FAIL" and "IP address" in check["detail"]
+    assert "--allow-lan" not in check["detail"]
+
+
 def test_smoke_script_passes_against_a_well_behaved_endpoint(smoke, fake, tmp_path, monkeypatch) -> None:
     fake.reply = answering
     fake.context_tokens = 2048

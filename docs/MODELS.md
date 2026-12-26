@@ -52,7 +52,9 @@ The same table is on the Settings page, under **Which model for which work**.
 * **Whether the machine holds it.** A model whose file is larger than the memory of the
   graphics card is split by Ollama between the card and main memory, and what runs from main
   memory is much slower. `ollama ps` shows the split for a loaded model. A model that answers
-  in a minute where another takes ten will be used on more of a case.
+  in a minute where another takes ten will be used on more of a case. Where the model server
+  is another machine (`DEPLOYMENT.md`), it is that machine's memory that counts, and the
+  table on the Settings page shows what that server reports.
 * **The context window.** It is a setting of the workbench (8192 tokens at first), sent with
   every request, and a model's own length is its ceiling. A larger window lets more records
   into one request - it decides how much of a document or of a conversation a model reads at

@@ -106,6 +106,21 @@ def classify_error_text(text: str, status: int | None) -> str:
     return "http"
 
 
+def _certificate_refused(exc: BaseException) -> bool:
+    """Whether a connection ended because the server's certificate was not accepted. The
+    library wraps the reason, so the chain of causes is followed, a few steps at most. The
+    exception is known by its name: this module does not import ``ssl``, which is on the
+    list of modules that can open a connection (``tests/test_offline_guarantees.py``)."""
+    seen: BaseException | None = exc
+    for _ in range(6):
+        if seen is None:
+            return False
+        if any(cls.__name__ == "SSLCertVerificationError" for cls in type(seen).__mro__):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
 def map_transport_error(exc: Exception) -> InferenceError:
     # No answer to the connection attempt is a server that cannot be reached, not a slow
     # one. Windows does not refuse a connection to a closed local port at once (it tries
@@ -116,6 +131,13 @@ def map_transport_error(exc: Exception) -> InferenceError:
                                             "connection attempt; is the server running at this address?)")
     if isinstance(exc, httpx.TimeoutException):
         return InferenceError("timeout", "the inference endpoint did not respond in time")
+    if _certificate_refused(exc):
+        # An https:// endpoint behind a laboratory's own certificate authority ends here:
+        # the workbench trusts the authorities that came with it and takes no other
+        # (trust_env=False keeps a certificate file named in the environment out as well).
+        return InferenceError("connection", "cannot reach the inference endpoint: its certificate is not "
+                                            "one the workbench trusts (it has no setting for a "
+                                            "laboratory's own certificate authority)")
     if isinstance(exc, httpx.TransportError):
         return InferenceError("connection", f"cannot reach the inference endpoint ({type(exc).__name__})")
     return InferenceError("protocol", f"unexpected inference error: {exc}")

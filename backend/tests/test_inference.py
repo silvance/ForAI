@@ -217,6 +217,39 @@ def test_unreachable_endpoint_is_reported_not_raised() -> None:
     assert err.value.kind == "connection"
 
 
+def test_a_certificate_that_is_not_trusted_is_said_to_be_one(tmp_path) -> None:
+    """A model server behind a laboratory's own certificate: the workbench has no setting
+    to trust it, and says that this is what stopped the connection - not that nothing
+    answers there. Seen first with a real server behind a certificate of a made-up
+    authority, where the message was "cannot reach the inference endpoint (ConnectError)"."""
+    import http.server
+    import ssl
+    import threading
+    from pathlib import Path
+
+    tls = Path(__file__).parent / "data" / "tls"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tls / "test_only_certificate.pem", tls / "test_only_key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        address = f"https://127.0.0.1:{server.server_address[1]}"
+        provider = OllamaProvider(address, Timeouts(connect=5, read=5))
+        health = provider.health()
+        assert health["ok"] is False and "certificate" in health["detail"], health
+        with pytest.raises(InferenceError) as err:
+            provider.list_models()
+        assert err.value.kind == "connection" and "certificate" in err.value.message
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    # A server that is not there is still said to be that, and nothing about a certificate.
+    assert "certificate" not in map_transport_error(httpx.ConnectError("refused")).message
+
+
 def test_ollama_embeddings(ollama: OllamaProvider, fake) -> None:
     vectors = ollama.embed("fake-embed:latest", ["pier nine", "kestrel street", "pier nine"])
     assert len(vectors) == 3 and len(vectors[0]) == 64 and vectors[0] == vectors[2]

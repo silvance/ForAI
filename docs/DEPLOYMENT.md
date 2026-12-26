@@ -173,7 +173,7 @@ data_dir/
 | Endpoint address | Default | To allow |
 | --- | --- | --- |
 | loopback (`127.0.0.1`, `[::1]`, `localhost`) | allowed | — |
-| private network (10/8, 172.16/12, 192.168/16, fc00::/7, link-local) | refused | `allow_lan_inference = true` |
+| private network (10/8, 172.16/12, 192.168/16, fc00::/7, link-local, and the other ranges that are not routed on the Internet) | refused | `allow_lan_inference = true` |
 | anything else | refused | `allow_public_inference = true` (do not) |
 
 The endpoint must be given as an IP address (`http://127.0.0.1:11434`,
@@ -243,8 +243,9 @@ you install):
   for another reason is skipped and counted; it is then not covered by semantic search.
   If the model refuses eight passages in a row, the job fails with the model's error
   instead: that is taken to mean the endpoint or the model is not working.
-* **Do not expose Ollama.** Leave `OLLAMA_HOST` unset so it binds to loopback. The
-  workbench never needs `OLLAMA_ORIGINS`.
+* **Do not expose Ollama.** Leave `OLLAMA_HOST` unset so it binds to loopback, unless it
+  is to serve workstations of an isolated network ("The model server on another machine",
+  below). The workbench never needs `OLLAMA_ORIGINS`.
 * **Disable cloud features**: `OLLAMA_NO_CLOUD=1` (listed by `ollama serve --help` in
   0.40.25; the test server was run with it), or `"disable_ollama_cloud": true` in
   `~/.ollama/server.json` (from the documentation, not tried).
@@ -286,20 +287,58 @@ through such an endpoint carries a warning to that effect. Prefer the Ollama pro
 the server is Ollama. The same address policy and the same refusal of remote models apply;
 this option does not make cloud APIs usable.
 
-## Future: inference server on an isolated forensic LAN
+## The model server on another machine of an isolated forensic LAN
 
-Not supported yet, but the design leaves room for it:
+The workbench stays where it is - on the workstation, with the cases - and asks a model
+server on another machine of the same isolated network: a machine with more memory for
+models than a workstation's graphics card has, an Apple Silicon machine for example. That
+is a matter of two settings, and of what is said below about the network.
 
-1. On the inference server (for example an Apple Silicon machine), run Ollama bound to
-   its LAN address and restrict access with the host firewall to the workstations'
-   addresses. Ollama has no authentication of its own.
-2. On each workstation set `allow_lan_inference = true` and enter the server's IP address
-   in Settings → Inference server.
-3. Case data (prompts containing evidence text) then crosses that LAN unencrypted unless
-   a TLS-terminating proxy is placed in front of Ollama. Only do this on a physically
-   isolated network.
+> **What was run, and what was not.** On 26 December 2026 a real Ollama server (0.40.25,
+> Linux) was bound to a network address of the development machine and to nothing else, and
+> the workbench on the same machine was pointed at that address: refused without
+> `allow_lan_inference`, and with it the smoke test passed and the application listed the
+> server's models, built embeddings, searched by meaning and answered a question, each run
+> recorded with the model's digest. **Never run:** a second machine, a real network between
+> the two, macOS, Apple Silicon, a model of the size such a machine is bought for, and more
+> than one workstation asking at once. Step 1 is taken from Ollama's own documentation and
+> was not tried on a Mac.
 
-Several workstations sharing one inference server is therefore a configuration matter.
+1. **On the model server**, let Ollama listen on its network address: it listens on
+   `127.0.0.1` only unless `OLLAMA_HOST` says otherwise. Where Ollama runs as the macOS
+   application, its documentation gives `launchctl setenv OLLAMA_HOST "0.0.0.0:11434"` and
+   a restart of the application; set `OLLAMA_NO_CLOUD=1` the same way. Ollama has no
+   authentication of its own: restrict the port with that machine's firewall to the
+   addresses of the workstations, and give the machine a fixed address.
+2. **On each workstation**, set `allow_lan_inference = true` in the configuration file and
+   start the workbench again; then enter the server's address in **Settings → Inference
+   server** as an IP address (`http://192.168.10.5:11434`). A name is refused (see the
+   endpoint policy above), and so is the address until the switch is set.
+3. **Check it** from the workstation: `scripts/smoke_ollama.py --base-url
+   http://192.168.10.5:11434 --allow-lan --chat-model … --embedding-model …`, then **Test
+   connection** in Settings. The table under **Which model for which work** then shows what
+   that server reports about its models.
+
+What changes when the model server is another machine:
+
+* **Text of the case crosses that network unencrypted**, and so does every picture given to
+  a model. Ollama speaks plain HTTP. An `https://` address is accepted, but only where the
+  server's certificate comes from an authority the workbench already trusts: there is **no
+  setting for a laboratory's own certificate authority**, so an encrypting proxy with such a
+  certificate in front of Ollama cannot be used (the workbench then says that it does not
+  trust the certificate). Use this arrangement only on a physically isolated network.
+* **It is the server's memory that counts** for which model fits and how fast it answers,
+  not the workstation's (`MODELS.md` §3).
+* **Several workstations share one queue.** Ollama's documentation: requests for a model are
+  processed in parallel only as far as `OLLAMA_NUM_PARALLEL` and the memory allow, the rest
+  wait, and beyond `OLLAMA_MAX_QUEUE` (512) the server answers that it is overloaded. A
+  request that waits longer than the workbench's request timeout is a failed run, recorded
+  as one. How the workbench behaves beside other workstations has not been tried.
+* **The model's identity is still recorded** with every run: its name and the digest that
+  server gave. A model replaced on the server shows as another digest.
+* Nothing else moves: the cases, the index, the log and the browser stay on the workstation.
+
+Several workstations sharing one model server is therefore a configuration matter.
 Several examiners sharing one *case* is the arrangement of the next section.
 
 ## Use by several examiners over a local network

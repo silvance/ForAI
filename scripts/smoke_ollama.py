@@ -37,7 +37,7 @@ from forai.entities import names as name_task  # noqa: E402
 from forai.inference.base import ChatOptions, InferenceError, Timeouts  # noqa: E402
 from forai.inference.ollama import OllamaProvider  # noqa: E402
 from forai.inference.openai_compat import OpenAICompatibleProvider  # noqa: E402
-from forai.inference.policy import check_endpoint  # noqa: E402
+from forai.inference.policy import EndpointRejected, check_endpoint  # noqa: E402
 from forai.pictures import describe as picture_task  # noqa: E402
 from forai.rag import citations, guard, prompts, structured  # noqa: E402
 
@@ -181,7 +181,21 @@ def main() -> int:
     parser.add_argument("--report", type=Path, default=Path("smoke_ollama_report.json"))
     args = parser.parse_args()
 
-    endpoint = check_endpoint(args.base_url, allow_lan=args.allow_lan, allow_public=False)
+    try:
+        endpoint = check_endpoint(args.base_url, allow_lan=args.allow_lan, allow_public=False)
+    except EndpointRejected as exc:
+        # What an installer meets who points this at the server of another machine: a
+        # sentence that says what to do, as the application gives one, not a traceback.
+        hint = ""
+        if not args.allow_lan:
+            try:        # the switch is named only where the switch is what is missing
+                check_endpoint(args.base_url, allow_lan=True, allow_public=False)
+                hint = (" For a server on an isolated laboratory network, run this again with "
+                        "--allow-lan; the workbench itself needs allow_lan_inference = true.")
+            except EndpointRejected:
+                pass
+        record("endpoint policy", "FAIL", f"{exc.message}{hint}")
+        return finish(args, 1)
     record("endpoint policy", "PASS", f"{endpoint.url} is a {endpoint.network} address")
     cls = OllamaProvider if args.provider == "ollama" else OpenAICompatibleProvider
     provider = cls(endpoint.url, Timeouts(connect=5, read=600))

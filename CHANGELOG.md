@@ -6,6 +6,26 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### The model server on another machine
+
+* **Run for the first time against a server at a network address:** a real Ollama server
+  bound to a network address of the development machine, the workbench pointed at it.
+  Refused without `allow_lan_inference`; with it the smoke test passed, and the application
+  listed the models, built embeddings, searched and answered a question. One machine: no
+  second machine, no macOS, no Apple Silicon (`docs/KNOWN_LIMITATIONS.md`).
+  `docs/DEPLOYMENT.md` has the arrangement as steps now, with what Ollama's documentation
+  says for a Mac, instead of "not supported yet".
+* **Fixed:** `scripts/smoke_ollama.py`, pointed at such an address without `--allow-lan`,
+  ended in a traceback. It is a failed check with a sentence now, which names the switch
+  where the switch is what is missing.
+* **Fixed:** an `https://` endpoint whose certificate the workbench does not trust was
+  reported as "cannot reach the inference endpoint (ConnectError)". It says now that the
+  certificate is the reason.
+* **Found and not changed:** the workbench cannot be given a laboratory's own certificate
+  authority, so the traffic to a model server on another machine cannot be encrypted with
+  one. The deployment guide said that an encrypting proxy could be put in front of Ollama;
+  it says now that this does not work, and why.
+
 ## [0.1.0] - 2026-12-26
 
 The first version that is published: the folder with `ForAI.exe` as an archive, as a
