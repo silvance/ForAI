@@ -29,7 +29,7 @@ something that belongs here and is missing, that is a defect in this document.
 | Behaviour with the models that will be used | one small real chat model (2 billion parameters, 4-bit) and one small real embedding model were run on a CPU, over the synthetic data, for the smoke test and a handful of questions (see "What was run against a real server" below); later three more small chat models (4 to 9 billion parameters) and three embedding models, once each, on a few made-up records (`MODELS.md` §5). That is a first look, not an evaluation: answer quality, citation behaviour and resistance to planted instructions differ from model to model, and nothing was measured systematically | run `scripts/smoke_ollama.py` and the checks in `docs/OFFLINE_INSTALL.md`, "Verify the installation with a model server", on the target workstation with the models you will use |
 | The named first model ("Qwen4-35B-A3B") | published in December 2026 (`qwen4:35b-a3b` in Ollama's registry, a file of 34.4 GiB) and not run: it does not fit the machine this was developed on. What its card says is in `MODELS.md` §4; nothing depends on its name. In particular the token estimate (below) has not been compared with its tokenizer | same as above, with that model selected; look at the "token estimate" line of the smoke test |
 | GPU inference, large models, memory pressure, speed | the test machine had no GPU; the largest model run was 1.4 GB | observe on the workstation |
-| Other Ollama versions, other servers | one Ollama version (0.40.25, Linux) was run. No other OpenAI-compatible server was tried; only Ollama's own `/v1` routes | repeat the smoke test after every server upgrade |
+| Other Ollama versions, other servers | one Ollama version (0.40.25, Linux) was run. No other OpenAI-compatible server was tried; only Ollama's own `/v1` routes. How a server holds a model to the structure asked of a reply - the order of its fields, a length asked for - was seen with that version and is not in its documentation | repeat the smoke test after every server upgrade |
 | Windows, the platform this is meant for | **run on a hosted Windows Server 2025 machine, never on a workstation.** On every push a GitHub Actions workflow runs, on that machine: the backend test suite (Python 3.12); the frontend type check, tests and build; and `.github/scripts/windows-install-check.ps1`, which follows the numbered steps of `docs/OFFLINE_INSTALL.md` with a bundle built twice (the two must be equal) into a folder with a space in its name: checks it with `check-bundle.bat` before anything is installed, installs it with `install-offline.bat` (through the Python launcher and with `-Python`) and looks at the record that writes, runs the installer again over the existing environment, starts the workbench with `start-forai.ps1` and with `start-forai.bat`, checks that a second copy on the same data directory, a port held by another program and a misspelled key of the configuration are each refused in one sentence and that a stopped copy leaves no lock behind, runs `validate-forai.bat` from the installed folder, runs `scripts/demo.py` to a case that passes verification, and updates into a new folder in which the case opens and verifies; the browser tests run there too, with Chromium without a window. The first runs found defects that Linux could not show (see `CHANGELOG.md`, "Fixed"); they are fixed. **Not run on Windows:** Windows 10 or 11; the target workstation; a GPU; Ollama, with any model; a browser with a window (the browser tests use Chromium without one, see "Real browsers" below); security software other than what the hosted image carries; a data directory on another volume, a removable drive or a network share; installation paths that are very long or contain non-ASCII characters; an installation on a machine with no network at all (the hosted machine has one; pip ran with the package index disabled) | on the workstation: install from the bundle, run `pwsh .github\scripts\windows-install-check.ps1 -Bundle <bundle folder>` from a copy of the repository, run `scripts\smoke_ollama.py` with the models you will use, and walk through the user guide in the browser you will use |
 | Offline installation | a Linux bundle and a Windows bundle were each built, verified, installed with the package index disabled and run (demo data, fake model) on the machine that built them. Neither machine was physically air-gapped, and no bundle was carried to another machine. See "The offline bundle and its installation" below | go through the steps of `docs/OFFLINE_INSTALL.md` on the target machine; watch for any outbound connection attempt |
 | A model server on another machine of a LAN (an Apple Silicon machine, for example) | run once on one machine only: a real Ollama server bound to a network address of the development machine, and the workbench pointed at it (refused without the switch; with it the smoke test, the model list, embeddings, a search and a question). Never run: a second machine, a network between them, macOS or Apple Silicon, a large model, several workstations at once. The connection is unencrypted, and a laboratory's own certificate authority cannot be given to the workbench | follow `DEPLOYMENT.md`, "The model server on another machine of an isolated forensic LAN", on the real machines and record what the smoke test says |
@@ -429,18 +429,40 @@ On 26 December 2026 three small chat models (`translategemma`, 4.3 billion param
 files: Ollama 0.40.25, four processor cores, one model in memory at a time. The tables are in
 `MODELS.md` §5. What it showed about the workbench, apart from the models:
 
-* **A reply can hold an entry without a translation, and did.** The structure a translation
-  reply is asked for makes the translation optional, so a model may give an entry that holds
-  only its guess of the source language. All three models did at some point: one of them,
-  with its reasoning switched off, wrote its reasoning into that field and stored nothing,
-  and another, reasoning, filled it with one repeated word until the reply was cut off. Such an
-  entry is dropped and counted ("empty"), so nothing wrong is stored, but the text stays
-  untranslated. Not changed yet: the structure is part of what a run records, and a change
-  has to be tried with real models first.
-* **A translation without a letter passes the checks.** One model returned three dots for a
-  Spanish sentence, and they were stored as its translation: a draft of a model, beside the
-  original, like any other. The checks know an empty translation, an unchanged one and one
-  that repeats the request, and not this.
+* **A reply could hold an entry without a translation, and did; the structure asked for no
+  longer lets it.** The structure of a translation reply made the translation optional, so a
+  model could give an entry that held only its guess of the source language. All three
+  models did at some point: one of them, with its reasoning switched off, wrote its
+  reasoning into that field and stored nothing, and another filled it with the same words
+  until the reply was cut off. Such an entry was dropped and counted ("empty"), so nothing
+  wrong was stored, but the text stayed untranslated. Changed the same day (version 3 of
+  the translation task): the translation is required and stands before the guess, and the
+  guess is asked for in at most 60 characters. Tried again with the same models on the same
+  messages (`MODELS.md` §5): none of 54 entries in six runs lacked a translation, where the
+  structure of before gave such entries again with each of the three on the same machine.
+  What that leaves:
+  * The server holds a model to the structure; the workbench only asks. Ollama 0.40.25 was
+    seen to write the fields in the structure's order and to end a text at the length
+    asked for, with two models. Its documentation promises neither, **no other version and
+    no OpenAI-compatible server was tried**, and a server that holds a model to nothing
+    can still return an entry without a translation: it is dropped as before.
+  * A required translation can be `""`, a row of dots or anything else. What is written
+    there is still the model's.
+  * **Two of the three models now mostly name no source language.** The guess is not
+    required and comes last: one model named a language for 1 of 18 texts and another for
+    3 of 18; the third named one for every text. Requiring it was tried, once with each
+    model: every entry then held a guess of at most 8 characters and the same texts were
+    stored - but one model's guess was "unknown" for eight of nine texts. It was not made
+    required: behind a server that does not hold a reply to the length asked for, a model
+    that fills that field without end would cost the whole reply again.
+* **A translation without a letter passed the checks, and is dropped now.** One model
+  returned three dots for a Spanish sentence, and they were stored as its translation. A
+  translation that holds no letter and no digit of any script is now dropped and counted
+  ("without a letter or a digit") where the text given holds one; a text that holds none
+  itself (`???`, a row of emoji) may have such a translation. Not caught by it: any
+  "translation" with one letter in it - `n/a`, `[untranslatable]`, a single word for a
+  paragraph. No real model returned such a translation when the trial was repeated, so the
+  new check has been met by the tests only.
 * **A translation into the same language passes too** when it is reworded: one model
   returned a Spanish sentence in Spanish with other words. Nothing in the workbench knows
   which language a text is in (`USER_GUIDE.md` §14).
@@ -1421,11 +1443,19 @@ unless configured.
   exports are made of - are where machine translation is weakest. Anything that matters
   needs a person who reads the language.
 * **Seen with small real models** ("With small models of the families that were looked
-  at", above): a reply may hold an entry without a translation, because the structure asked
-  for makes the translation optional - the entry is dropped and the text stays untranslated;
-  three dots were stored as the translation of a sentence; and a Spanish sentence came back
-  in Spanish, reworded, and was stored. The first is a defect of the structure and the
-  second of the checks; neither is changed yet.
+  at", above): a reply held entries without a translation, because the structure asked for
+  made the translation optional; three dots were stored as the translation of a sentence;
+  and a Spanish sentence came back in Spanish, reworded, and was stored. The first was a
+  defect of the structure and the second of the checks, and both are changed: the
+  structure requires the translation and asks for it first, and a translation without a
+  letter or a digit is dropped where the text has one. The third is not changed and cannot
+  be by a check that knows no language: a text returned as it was is marked as identical
+  to the original, a reworded one is not marked at all.
+* **The structure is asked of the server, not enforced by the workbench.** Whether a model
+  is held to it - every required field written, in the structure's order, a text no longer
+  than asked - is the server's doing. It was seen with one version of Ollama and two
+  models; the workbench reads a reply that keeps to none of it as it did before (an entry
+  without a translation is dropped, the guess at the language is cut to 60 characters).
 * **A translation that came with an import is not one of these.** The importer of
   LITMUS's structured export gives the English that LITMUS made as fields of the record
   (see "Ingestion"). It has no version, no run and no check here, it is not in the
@@ -1447,10 +1477,14 @@ unless configured.
   and the result of the job say how many records the choice leaves out and that the field was
   not counted, but not which of them hold such letters.
 * The language the model names for the original is its guess, stored and shown as one.
-  The small real model tried named none (see "What was run against a real server").
+  The small real model tried named none (see "What was run against a real server"), and
+  with the structure that asks for the translation first two of the three models tried
+  since named one for few texts: nothing requires it. At most 60 characters of it are
+  asked for and kept.
 * A model that hands back the text untranslated is noticed only as far as "identical to
   the original"; one that hands back its prompt (the header line, the markers or the
-  line marks around the text) is refused. A model that returns part of the text
+  line marks around the text) is refused, and so is one that hands back no letter and no
+  digit for a text that holds some. A model that returns part of the text
   untranslated inside an otherwise translated reply is not noticed at all.
 * The digit comparison is a hint in both directions: a number written in words on one
   side ("three" for "3"), a date reordered into another calendar or a translated unit

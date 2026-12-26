@@ -144,6 +144,33 @@ def translation_reply(messages: list[dict[str, Any]]) -> str:
     return json.dumps({"translations": out})
 
 
+# What three small real models did with the translation task (Ollama 0.40.25 on a
+# processor, 26 December 2026, made-up messages; docs/MODELS.md, section 5). None of the
+# three functions below is what the stand-in does unless a test asks for it.
+
+# gemma4 with its reasoning left on: one word for the language, written over and over until
+# the reply ended at the maximum output length ("Japanese_Japanese_Japanese_...").
+REPEATED_WORD = "Japanese_"
+
+
+def translation_reply_with_a_runaway_language(messages: list[dict[str, Any]]) -> str:
+    """The scripted translations, and for the language of each text one word repeated far
+    beyond any output limit. What comes of it depends on the server: where a reply is held
+    to the structure (``keeps_to_the_structure``), the word ends at the length the
+    structure allows; where it is not, the reply is cut off before it is complete."""
+    reply = json.loads(translation_reply(messages))
+    for entry in reply["translations"]:
+        entry["source_language"] = REPEATED_WORD * 4000
+    return json.dumps(reply)
+
+
+def translation_reply_of_three_dots(messages: list[dict[str, Any]]) -> str:
+    """qwen3.5:9b returned ``...`` as the translation of a Spanish sentence, and it was
+    stored: every text gets that here, whatever it holds."""
+    return json.dumps({"translations": [{"label": label, "translation": "...", "source_language": "unknown"}
+                                        for label, _, _ in _given(messages)]})
+
+
 def _given(messages: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
     """(label, header line, text) of the records in a request."""
     out = []
@@ -195,7 +222,10 @@ def contradictions_reply(messages: list[dict[str, Any]]) -> str:
 def only_required(reply: str, schema: dict[str, Any]) -> str:
     """The reply without every field that the requested structure does not require.
     Observed with Ollama 0.40.25 and qwen3:1.7b: given a structure in which the two
-    quotations of a pair were optional, the model wrote five pairs and no quotation."""
+    quotations of a pair were optional, the model wrote five pairs and no quotation.
+    Observed again on 26 December 2026 with translategemma, gemma4 and qwen3.5:9b, given a
+    structure in which the translation of a text was optional: entries with a label and no
+    translation, from each of the three at some point."""
     definitions = schema.get("$defs", {})
 
     def cut(value: Any, part: dict[str, Any]) -> Any:
@@ -210,6 +240,36 @@ def only_required(reply: str, schema: dict[str, Any]) -> str:
 
     try:
         return json.dumps(cut(json.loads(reply), schema))
+    except ValueError:
+        return reply
+
+
+def as_the_structure_has_it(reply: str, schema: dict[str, Any]) -> str:
+    """The reply as a server that holds a model to the requested structure lets it be
+    written: the fields of an object in the order of the structure, and a string no longer
+    than its ``maxLength``. Observed with Ollama 0.40.25 on 26 December 2026, with
+    translategemma and with gemma4 (its reasoning off): three fields asked for in two
+    orders came back in each of them, and a text that was to be three sentences long ended
+    after the 12 characters its structure allowed. (``minLength`` was held to as well - by
+    a word repeated until the reply was cut off, with one of the two. The documentation of
+    that server says nothing of any of this.)"""
+    definitions = schema.get("$defs", {})
+
+    def shaped(value: Any, part: dict[str, Any]) -> Any:
+        if "$ref" in part:
+            part = definitions.get(part["$ref"].rsplit("/", 1)[-1], {})
+        if isinstance(value, dict):
+            known = part.get("properties", {})
+            names = [key for key in known if key in value] + [key for key in value if key not in known]
+            return {key: shaped(value[key], known.get(key, {})) for key in names}
+        if isinstance(value, list):
+            return [shaped(inner, part.get("items", {})) for inner in value]
+        if isinstance(value, str) and isinstance(part.get("maxLength"), int):
+            return value[:part["maxLength"]]
+        return value
+
+    try:
+        return json.dumps(shaped(json.loads(reply), schema))
     except ValueError:
         return reply
 
@@ -281,6 +341,7 @@ class FakeInference:
         self.embed_max_chars: int | None = None  # embeddings: inputs above this many characters
         self.honours_truncate = True  # an older server ignores the setting and shortens
         self.writes_only_what_is_required = False  # see only_required
+        self.keeps_to_the_structure = False  # see as_the_structure_has_it
         self.chat_capabilities: list[str] | None = ["completion", "thinking"]  # None: not reported
         self.model_context_length = 8192  # what the models say they were built with
         # A reply longer than the request's "num_predict" ends there, with done_reason
@@ -430,6 +491,12 @@ class FakeInference:
                                               f"context size ({self.context_tokens} tokens), try "
                                               "increasing it"}, status_code=400)
             prompt_tokens = self.context_tokens // 2 + 3  # shortened, and nothing says so
+        # What the requested structure does to a reply comes before its length is looked at:
+        # the output limit counts what is written.
+        if self.writes_only_what_is_required and isinstance(body.get("format"), dict):
+            reply = only_required(reply, body["format"])
+        if self.keeps_to_the_structure and isinstance(body.get("format"), dict):
+            reply = as_the_structure_has_it(reply, body["format"])
         stats = {"done_reason": "stop", "total_duration": 1, "load_duration": 1,
                  "prompt_eval_count": self.prompt_eval_count or prompt_tokens,
                  "eval_count": len(reply.split()), "eval_duration": 1}
@@ -443,8 +510,6 @@ class FakeInference:
                 and not body.get("stream", True):
             return JSONResponse({"model": model, "done": True, **stats, "done_reason": "length",
                                  "message": {"role": "assistant", "content": reply[:limit * 4]}})
-        if self.writes_only_what_is_required and isinstance(body.get("format"), dict):
-            reply = only_required(reply, body["format"])
         if body.get("format") is not None and not body.get("stream", True):
             return JSONResponse({"model": model, "message": {"role": "assistant", "content": reply},
                                  "done": True, **stats})

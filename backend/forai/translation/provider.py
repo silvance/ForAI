@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from forai.audit import Actor
 from forai.rag import guard, structured, tasks
@@ -26,10 +26,23 @@ MAX_TEXT_CHARS = 4000     # characters of one text given to the model
 _MAX_LANGUAGE = 60
 
 
+# The structure asked of the model, which is not all the reader below asks of a reply.
+# A model that is held to a structure writes what the structure requires and may leave out
+# the rest: with the translation optional, three small real models each returned entries
+# without one (Ollama 0.40.25, December 2026; one wrote a paragraph of reasoning into the
+# field for the language instead, another one word over and over to the end of the reply).
+# So the translation is required, and it stands before the guess of the language, because
+# the server writes the fields in the order of the structure: what a model does with the
+# guess then comes behind a translation, not in its place. The guess is asked for at the
+# length that is kept of it. That server was seen to hold a reply to both - the order and
+# the length; its documentation says of neither. A server that holds a model to nothing
+# changes nothing here: the reader takes an entry without a translation, which is then
+# dropped as empty like one whose translation is "", and cuts the guess itself.
 class _Entry(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"required": ["label", "translation"]})
     label: str
     translation: str = ""
-    source_language: str = ""
+    source_language: str = Field(default="", json_schema_extra={"maxLength": _MAX_LANGUAGE})
 
 
 class Reply(BaseModel):
@@ -125,12 +138,21 @@ def echoes_prompt(record: structured.Record, source: str, text: str) -> bool:
             or any(part and plain.count(part) > source.count(part) for part in wrapping))
 
 
+def says_something(text: str) -> bool:
+    """Whether a text holds a letter or a digit, of any script. Three dots do not, nor do
+    question marks, a row of emoji or characters that are not seen."""
+    return any(ch.isalnum() for ch in text)
+
+
 def check(batch: list[structured.Record], segments: dict[str, Segment], reply: Reply) -> dict[str, Any]:
     """What of a reply is kept. A translation is kept only under a label that was issued
     for this request, once, and only if it is text of a plausible length that does not
-    repeat the prompt's own wrapping."""
+    repeat the prompt's own wrapping - and that holds a letter or a digit where the text
+    given did: a small real model returned three dots for a sentence. A text that holds
+    neither itself (a row of emoji, "???") has a translation like it, and that one is kept."""
     kept: dict[str, dict[str, Any]] = {}
-    dropped = {"unknown_label": 0, "repeated_label": 0, "empty": 0, "too_long": 0, "prompt_echo": 0}
+    dropped = {"unknown_label": 0, "repeated_label": 0, "empty": 0, "no_letter": 0, "too_long": 0,
+               "prompt_echo": 0}
     given = {record.label: record for record in batch}
     for entry in reply.translations:
         label = entry.label.strip().upper()
@@ -142,6 +164,8 @@ def check(batch: list[structured.Record], segments: dict[str, Segment], reply: R
             dropped["repeated_label"] += 1
         elif not text:
             dropped["empty"] += 1
+        elif not says_something(text) and says_something(record.text):
+            dropped["no_letter"] += 1
         elif len(text) > 4 * len(record.text) + 400:
             dropped["too_long"] += 1
         elif echoes_prompt(record, segments[label].source, text):

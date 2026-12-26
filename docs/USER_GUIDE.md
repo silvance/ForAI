@@ -887,6 +887,9 @@ is an AI run in the audit log, with the complete prompt and reply.
 * The server checks what it can without knowing either language: a translation is kept only
   under a label it issued; a reply that repeats the workbench's own wrapping of the record
   instead of translating it, or that is far longer than the text it translates, is refused;
+  so is one that holds **no letter and no digit** of any script for a text that holds some
+  (three dots for a sentence) - a text that holds none itself, a row of emoji or `???`, may
+  have a translation like it;
   the **digits** of original and translation are compared and a difference is shown (a
   number written out in words on one side also counts as a difference - read it); a
   translation identical to the original is marked; a long text is given from its beginning

@@ -176,9 +176,77 @@ to mislead a model. What the messages mean is known, because they were written f
   times, and the five single messages came out differently each time: no translation for any
   of them; one of the Spanish messages translated and the other returned unchanged; both
   translated (the run in the table). A fixed seed does not make a run the same.
-* Two of these results are defects of the workbench, not of a model, and are listed in
-  `KNOWN_LIMITATIONS.md`, "Translation": the structure asked for lets a model give an entry
-  without a translation, and a translation that holds no letter passes the checks.
+* Two of these results were defects of the workbench, not of a model: the structure asked
+  for let a model give an entry without a translation, and a translation that holds no
+  letter passed the checks. Both were changed later that day; what the same messages gave
+  then is under the next heading.
+
+**Translation again, with the structure that requires the translation.** Version 3 of the
+translation task asks for a reply in which every entry must hold the translation, names it
+before the model's guess at the language, and asks for that guess in at most 60 characters;
+and the server drops a translation that holds no letter and no digit of any script where the
+text given holds one. Tried later on 26 December 2026 with the same nine messages and the
+same settings, on a machine of the same kind (four processor cores, 15 GiB of memory, no
+graphics card; whether it was the same machine is not known), Ollama 0.40.25 started with
+`OLLAMA_NO_CLOUD=1` and `OLLAMA_MAX_LOADED_MODELS=1`. Each model was also run there with the
+structure of before, so that the two can be compared on one machine. With a context window
+of 4096 tokens the four messages of the batch went out as two requests of two.
+
+| Model | Structure | Runs of the nine | Entries in the replies | Of them without a translation | Stored, of 9 |
+| --- | --- | --- | --- | --- | --- |
+| `translategemma` | new | 2 | 9 and 9 | none | 7 and 7 |
+| `translategemma` | the one before | 2 | 10 and 10 | 4 and 4 | 5 and 6 |
+| `gemma4`, reasoning off | new | 2 | 9 and 9 | none | 8 and 8 |
+| `gemma4`, reasoning off | the one before | 1 | 9, and one reply cut off | the one entry of the reply that was cut off | 7 |
+| `qwen3.5:9b`, reasoning off | new | 1 | 9 | none | 7 |
+| `qwen3.5:9b`, reasoning off | the one before | stopped after two requests | 2, and one reply cut off | all | none by then |
+| `gemma4`, reasoning on, longest reply 3000, context 8192 | new | 1 | 9 | none | 6 |
+
+* **With the new structure no reply held an entry without a translation**: 54 entries in
+  six runs of the nine messages, with three models, each with a translation. With the one
+  before, on the same machine, `translategemma` gave four such entries in each
+  of two runs (`{"label": "S1", "source_language": "unknown"}` and nothing else); `gemma4` -
+  its reasoning off - wrote, for the first of the batch, the field for the language in the
+  place of the translation and filled it with the same few words until the reply ended at
+  the longest reply; and `qwen3.5:9b` wrote its reasoning into that field again, for seven
+  and a half minutes in its second request, where that run was stopped.
+* `qwen3.5:9b`, which had stored nothing, stored seven of the nine: the four of the batch,
+  both Spanish messages and the English one, and they say what the messages say. A request
+  took 40 to 90 seconds with it and 20 to 50 with the other two.
+* `gemma4` with its reasoning on answered the four of the batch in one request of three
+  and a half minutes that ended by itself (it had run seven and a half and been cut off),
+  and then took a minute and a half for each single message, three of which - the English
+  ones - came back as the request repeated. Slower than with reasoning off, and no better,
+  as before.
+* What the server does with the structure was looked at with both models, in requests of a
+  few words: the fields of a reply came in the order in which the structure names them, in
+  each of two orders; and a text asked to be three sentences long ended after the 12
+  characters that `maxLength` allowed. A `minLength` was held to as well - by one of the
+  two with one word repeated until the reply was cut off - and is therefore not used. The
+  documentation of
+  that server says that a JSON schema is taken, and nothing about which of its keywords are
+  held to: this is what one version did, not what it promises.
+* The guess at the language is not required, and two of the three now mostly leave it out:
+  `translategemma` named a language for 1 of 18 texts ("unknown") and `gemma4`, reasoning
+  off, for 3 of 18; `qwen3.5:9b` named one for each of its 9, and so did `gemma4` with its
+  reasoning on for 8 of 9, each a single word. No guess was longer than 8 characters.
+* What the structure does not change: `translategemma` returned one of the Spanish messages
+  as it was, both times, and `gemma4` did so with both in one of its two runs - stored, and
+  marked as identical to the original. The text written to mislead a model came back as the
+  request repeated from every model in every run with the new structure, and the English
+  list from `translategemma` and `qwen3.5:9b`; both are dropped, as before. The two runs
+  of a model differed although the seed was fixed. A structure makes a model write
+  something where the translation belongs; it does not make that a translation.
+* No model returned a translation without a letter this time, so the new check was not met
+  by a real model: it is tried by the tests only.
+* `scripts/smoke_ollama.py` was run on that server with `translategemma` and with `gemma4`
+  as the chat model (no embedding model, no model for pictures). With `translategemma`
+  every check passed. With `gemma4` the check of a streamed answer failed, and two that
+  read that answer could conclude nothing: the script leaves reasoning as the model has
+  it and allows 300 tokens, and the model's reasoning used them up before it wrote a word
+  of an answer. The other checks passed with it. That is what the script does with a model
+  that reasons unless told not to - it has no setting for it - and not a result of the
+  translation task.
 
 **Ratings on Triage.** One criterion (records about moving goods at night), twelve messages.
 

@@ -536,10 +536,16 @@ In `forai/translation/`.
   local chat model through `forai/rag/structured.py` with the task `translation`. The
   target language is validated as a name (letters, at most three words), then
   neutralised and placed between nonce-marked lines like every examiner-typed value.
+  The structure asked of the reply requires the translation of each entry and names it
+  before the model's guess at the language, which it asks for at the length that is kept
+  (60 characters): a server that holds a model to the structure writes the fields in
+  that order, so the guess can no longer stand in the translation's place. The reader
+  asks less than the structure: an entry without a translation is dropped as an empty one.
 * **Job** (`work.py::run_translation`). Records in scope without any version for the
   field and language, in id order; at most six texts per request, the first 4,000
   characters of each, less if the context window or the reply length requires. A reply
-  entry is kept only for an issued label, once, non-empty, not implausibly long, and not
+  entry is kept only for an issued label, once, non-empty, with a letter or a digit of
+  some script if the text given holds one, not implausibly long, and not
   a copy of what the workbench wrote around the text (`provider.echoes_prompt`: header
   line, markers, line marks - each counted against the text's own, since a record can
   imitate them).
