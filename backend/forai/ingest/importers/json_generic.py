@@ -41,6 +41,8 @@ _VIEW_LIMIT = 32 * 1024 * 1024          # characters of the field view of one re
 _SCAN_TOKENS = 200_000                  # how far the search for record arrays looks
 _HEAD = 256 * 1024                      # bytes looked at to see what kind of file this is
 _RAW_FIELD_CHARS = 100_000
+_KEYS_NAMED = 5                         # of the keys an object repeats, how many a warning names
+_KEY_SHOWN = 40                         # characters of each of them, the beginning
 _ENCODINGS = ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be")
 
 _TOKEN = re.compile(r'[ \t\r\n]*(?:([{}\[\],:])|("[^"\\]*(?:\\.[^"\\]*)*")|([^ \t\r\n{}\[\],:"]+))',
@@ -408,6 +410,10 @@ def loaded(text: str) -> tuple[Any, list[str], list[str]] | str:
     return value, list(duplicates), constants
 
 
+def _beginning(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + "\u2026"
+
+
 def parse_record(text: str, locator: str) -> RawRecord:
     """Parse the text of one record. Raises ``ValueError`` if it is not valid JSON."""
     read = loaded(text)
@@ -416,8 +422,12 @@ def parse_record(text: str, locator: str) -> RawRecord:
     value, duplicates, constants = read
     warnings = [] if isinstance(value, (dict, Pairs)) else ["record is not a JSON object"]
     if duplicates:
-        shown = ", ".join(repr(replace_surrogates(k)) for k in duplicates[:5])
-        warnings.append(f"an object repeats a key ({shown}): every value is kept in the stored "
+        # A key is as long as the file likes, and a warning is not: the beginning of a few of them.
+        # (The whole key is in the stored record.)
+        named = (_beginning(key, _KEY_SHOWN) for key in duplicates[:_KEYS_NAMED])
+        shown = ", ".join(repr(replace_surrogates(key)) for key in named)
+        more = " and more" if len(duplicates) > _KEYS_NAMED else ""
+        warnings.append(f"an object repeats a key ({shown}{more}): every value is kept in the stored "
                         "record; in the field list the later ones have a numeric suffix")
     if constants:
         warnings.append(f"non-standard value {', '.join(sorted(set(constants)))} "
@@ -460,7 +470,7 @@ def _unparsed(text: str, locator: str, why: str, name: str = "_raw_json") -> Raw
 
 class JsonImporter(Importer):
     name = "json_generic"
-    version = "5"
+    version = "6"
     label = "JSON / JSON Lines"
     extensions = (".json", ".jsonl", ".ndjson")
 
