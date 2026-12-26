@@ -238,7 +238,8 @@ scripts\validate-forai.bat --record D:\Records\2025-06-02-model --model --chat-m
 ```
 
 `--base-url` names another address than `http://127.0.0.1:11434`, `--provider openai_compatible`
-another kind of server, `--allow-lan` permits one on an isolated network. The run uses
+another kind of server, `--allow-lan` permits one on an isolated network, and `--ca-file` names,
+for an `https://` address, the PEM file that `inference_ca_file` names. The run uses
 `scripts/smoke_ollama.py` and one question over the known-answer case, and compares: the policy
 permits the address; the models are listed and run on that server; a prompt and a text that are too
 long are refused and not shortened; the same text embedded twice gives the same vector, of the length

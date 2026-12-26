@@ -74,6 +74,10 @@ test("a model is chosen from those the local server has", async ({ page, server,
   await expect(page.getByRole("contentinfo", { name: "Status bar" })).toContainText("Chat: fake-chat:latest");
   const stored = await workbench.get<{ inference: { chat_model: string } }>("/api/settings");
   expect(stored.inference.chat_model).toBe("fake-chat:latest");
+  // What the configuration decides about the way to that server, as the page says it.
+  const policy = page.getByRole("region", { name: "Workstation policy (read-only)" });
+  await expect(policy).toContainText("not encrypted, and it does not leave this machine");
+  await expect(policy).toContainText("Certificate file for the model server");
 });
 
 test("a case is created", async ({ page, workbench }) => {

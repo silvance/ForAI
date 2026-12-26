@@ -322,7 +322,7 @@ class Workbench:
     """The server of this installation as a process of its own, and a client for it."""
 
     def __init__(self, data_dir: Path, port: int, proxy: Listener, *, import_roots: list[Path] | None = None,
-                 allow_lan: bool = False):
+                 allow_lan: bool = False, ca_file: Path | None = None):
         self.data_dir, self.watch, self.log = data_dir, data_dir.parent / f"{data_dir.name}.connections", \
             data_dir.parent / f"{data_dir.name}.log"
         self.stands = data_dir.parent / f"{data_dir.name}.stands"
@@ -340,6 +340,7 @@ class Workbench:
         env.update({"FORAI_DATA_DIR": str(data_dir), "FORAI_PORT": str(port), "FORAI_HOST": "127.0.0.1",
                     "FORAI_IMPORT_ROOTS": os.pathsep.join(str(p) for p in import_roots or []),
                     "FORAI_ALLOW_LAN_INFERENCE": "true" if allow_lan else "false",
+                    "FORAI_INFERENCE_CA_FILE": str(ca_file) if ca_file else "",
                     "PYTHONPATH": str(ROOT / "backend"), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
                     "OTEL_SDK_DISABLED": "true"})
         with open(self.log, "wb") as out:
@@ -1453,7 +1454,8 @@ def with_model(args: argparse.Namespace, folder: Path, known: Known, proxy: List
     command = [sys.executable, *how, "--base-url", args.base_url,
                "--provider", args.provider, "--chat-model", args.chat_model,
                "--embedding-model", args.embedding_model, "--num-ctx", str(args.num_ctx),
-               "--report", str(report), *(["--allow-lan"] if args.allow_lan else [])]
+               "--report", str(report), *(["--allow-lan"] if args.allow_lan else []),
+               *(["--ca-file", str(args.ca_file)] if args.ca_file else [])]
     folder.mkdir(parents=True, exist_ok=True)
     with checks.attempt("server", "the model server, through scripts/smoke_ollama.py"):
         done = subprocess.run(  # noqa: S603 - a script of this folder
@@ -1493,7 +1495,7 @@ def with_model(args: argparse.Namespace, folder: Path, known: Known, proxy: List
                                {"listed": True, "remote": False},
                                {"listed": same is not None, "remote": bool(same and same["remote"])})
     server = Workbench(folder / "data", free_port(0), proxy, import_roots=[known.folder],
-                       allow_lan=args.allow_lan)
+                       allow_lan=args.allow_lan, ca_file=args.ca_file)
     try:
         server.ask("PUT", "/api/settings/examiner", json=EXAMINER)
         with checks.attempt("question", "a question over the known-answer case"):
@@ -1725,7 +1727,18 @@ def arguments(given: list[str] | None) -> argparse.Namespace:
     model.add_argument("--num-ctx", type=int, default=8192)
     model.add_argument("--allow-lan", action="store_true",
                        help="permit a model server on an isolated network, as allow_lan_inference does")
+    model.add_argument("--ca-file", type=Path, default=None, metavar="FILE",
+                       help="for an https:// address: the PEM file that inference_ca_file names")
     args = parser.parse_args(given)
+    if args.ca_file is not None:
+        # The checks of the model server run in the folder of the run: a name is made whole here.
+        try:
+            args.ca_file = args.ca_file.expanduser().resolve()
+            there = args.ca_file.is_file()
+        except (OSError, RuntimeError, ValueError):
+            there = False
+        if not there:
+            raise CannotRun("--ca-file names no file: it takes the PEM file that inference_ca_file names")
     if args.model and not (args.chat_model or args.embedding_model):
         raise CannotRun("--model needs the name of a model: --chat-model, --embedding-model or both")
     if args.new_record and args.record is None:

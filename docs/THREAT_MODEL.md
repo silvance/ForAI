@@ -451,6 +451,14 @@ Controls
   `localhost`, accepted only while it resolves to loopback. URLs carrying credentials, a
   query or a fragment are refused.
 * HTTP clients ignore proxy environment variables and do not follow redirects.
+* An endpoint at an `https://` address is asked nothing before its certificate is accepted:
+  against the file that `inference_ca_file` names in the configuration file and nothing
+  else, or, with no file named, against the public authorities that came with the
+  workbench. The certificate has to name the IP address used. The check cannot be switched
+  off, a certificate file named in the environment is not used, and the file is read once
+  at the start (its SHA-256 is on the Settings page). Not checked: whether a certificate
+  was withdrawn. An `http://` address on a network is not encrypted at all, and the
+  Settings page says so.
 * Models reported as served from a remote host (`remote_host`/`remote_model`, or a
   `cloud` / `-cloud` tag) are refused by every provider: when the settings are saved (if
   the endpoint is reachable), before each answer, before each request of a job that asks a
@@ -471,7 +479,10 @@ Controls
   dependency does inside is not looked at by them.
 
 Residual risk: the application cannot prove what an endpoint does with a request. On a
-LAN, the inference server must be on an isolated segment and access-controlled.
+LAN, the inference server must be on an isolated segment and access-controlled. A
+certificate says which server answers, not what it does; whoever can replace the file
+that `inference_ca_file` names and start the workbench again decides what it trusts, so
+the file belongs where examiners cannot write.
 
 ### T6 Audit tampering
 

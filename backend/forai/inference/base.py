@@ -106,19 +106,44 @@ def classify_error_text(text: str, status: int | None) -> str:
     return "http"
 
 
-def _certificate_refused(exc: BaseException) -> bool:
-    """Whether a connection ended because the server's certificate was not accepted. The
-    library wraps the reason, so the chain of causes is followed, a few steps at most. The
-    exception is known by its name: this module does not import ``ssl``, which is on the
-    list of modules that can open a connection (``tests/test_offline_guarantees.py``)."""
+# Why a certificate was not accepted, by the number the library gives for it. Its own
+# wording is not passed on: three sentences of this program's, each saying what to do.
+_NOT_VALID_NOW = (9, 10)        # not yet valid; has expired
+_ANOTHER_ADDRESS = (62, 64)     # made out for another name; for another IP address
+_WHY_REFUSED = {
+    "date": "it, or a certificate of the authority that issued it, is not valid at this machine's "
+            "date: run out or not yet in force, or the clock of this machine is wrong",
+    "address": "it does not name the address used here: it has to be made out for the address in "
+               "the base URL",
+    # Everything else the library can find: another authority, a server that does not send
+    # the certificates between its own and the authority's, a certificate for another use.
+    "authority": "the authority that inference_ca_file names in the configuration file - or, where "
+                 "none is named, a public one - does not vouch for it: it is not from that "
+                 "authority, the server did not send the certificates in between, or it was not "
+                 "made for a server",
+}
+
+
+def _certificate_refused(exc: BaseException) -> str | None:
+    """Why a connection ended at the server's certificate: "date", "address" or
+    "authority"; "unencrypted" where the server did not answer as an encrypted one at
+    all; None where it ended for another reason. The library wraps the reason,
+    so the chain of causes is followed, a few steps at most. The exception is known by
+    its name: this module does not import ``ssl``, which is on the list of modules that
+    can open a connection (``tests/test_offline_guarantees.py``)."""
     seen: BaseException | None = exc
     for _ in range(6):
         if seen is None:
-            return False
+            return None
         if any(cls.__name__ == "SSLCertVerificationError" for cls in type(seen).__mro__):
-            return True
+            code = getattr(seen, "verify_code", None)
+            if code in _NOT_VALID_NOW:
+                return "date"
+            return "address" if code in _ANOTHER_ADDRESS else "authority"
+        if any(cls.__name__ == "SSLError" for cls in type(seen).__mro__):
+            return "unencrypted"
         seen = seen.__cause__ or seen.__context__
-    return False
+    return None
 
 
 def map_transport_error(exc: Exception) -> InferenceError:
@@ -131,13 +156,21 @@ def map_transport_error(exc: Exception) -> InferenceError:
                                             "connection attempt; is the server running at this address?)")
     if isinstance(exc, httpx.TimeoutException):
         return InferenceError("timeout", "the inference endpoint did not respond in time")
-    if _certificate_refused(exc):
-        # An https:// endpoint behind a laboratory's own certificate authority ends here:
-        # the workbench trusts the authorities that came with it and takes no other
-        # (trust_env=False keeps a certificate file named in the environment out as well).
-        return InferenceError("connection", "cannot reach the inference endpoint: its certificate is not "
-                                            "one the workbench trusts (it has no setting for a "
-                                            "laboratory's own certificate authority)")
+    if (why := _certificate_refused(exc)) == "unencrypted":
+        # The address of the model server itself, for one, where the encrypting proxy's
+        # was meant: the two differ in the port.
+        return InferenceError("connection", "cannot reach the inference endpoint: what answers at this "
+                                            "address does not answer encrypted, and the address asks "
+                                            "for that. Is it the address and port of the encrypting "
+                                            "proxy?")
+    if why is not None:
+        # An https:// endpoint whose certificate is of another authority than the one the
+        # configuration names (or, with none named, of no public one), does not name the
+        # address used, or is out of its dates - which on a machine without a network is
+        # as often the machine's clock. trust_env=False keeps a certificate file named in
+        # the environment out: inference_ca_file is the one way to say what is trusted.
+        return InferenceError("connection", "cannot reach the inference endpoint: its certificate was not "
+                                            f"accepted ({_WHY_REFUSED[why]})")
     if isinstance(exc, httpx.TransportError):
         return InferenceError("connection", f"cannot reach the inference endpoint ({type(exc).__name__})")
     return InferenceError("protocol", f"unexpected inference error: {exc}")
@@ -154,10 +187,20 @@ class InferenceProvider(ABC):
     # a picture is never sent to a model that does not say so.
     takes_pictures = False
 
-    def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = ""):
+    def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = "", verify: Any = True):
         self.base_url = base_url.rstrip("/")
         self.timeouts = timeouts
         self.api_key = api_key
+        # What an https:// endpoint's certificate is checked against: True for the public
+        # authorities that came with the workbench, or the context that the configuration
+        # made of ``inference_ca_file`` (``forai.config.authority``). Never False.
+        # Known by what it says of itself, not by its type: this module does not import ssl.
+        checks = verify is True or (getattr(verify, "check_hostname", None) is True
+                                    and getattr(getattr(verify, "verify_mode", None), "name", "")
+                                    == "CERT_REQUIRED")
+        if not checks:
+            raise ValueError("an inference endpoint's certificate is always checked")
+        self.verify = verify
 
     # trust_env=False: never route case data through a proxy taken from the environment.
     def _client(self, read_timeout: float | None = None) -> httpx.Client:
@@ -166,11 +209,12 @@ class InferenceProvider(ABC):
             timeout = httpx.Timeout(connect=self.timeouts.connect, read=read_timeout, write=60.0,
                                     pool=self.timeouts.connect)
         return httpx.Client(base_url=self.base_url, timeout=timeout, trust_env=False,
-                            headers=self._headers(), follow_redirects=False)
+                            headers=self._headers(), follow_redirects=False, verify=self.verify)
 
     def _async_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=self.base_url, timeout=self.timeouts.httpx(),
-                                 trust_env=False, headers=self._headers(), follow_redirects=False)
+                                 trust_env=False, headers=self._headers(), follow_redirects=False,
+                                 verify=self.verify)
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}

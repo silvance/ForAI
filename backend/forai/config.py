@@ -6,7 +6,10 @@ here on purpose: they cannot be changed through the API or the UI.
 
 from __future__ import annotations
 
+import base64
 import difflib
+import functools
+import hashlib
 import ipaddress
 import os
 import re
@@ -56,6 +59,12 @@ class AppConfig:
     # that is not loopback. The workbench does not make them.
     tls_certificate: Path | None = None
     tls_key: Path | None = None
+    # A PEM file with the certificate of the laboratory's certificate authority (or the
+    # certificate of the inference server itself). Set: an https:// inference endpoint has
+    # to show a certificate that this file vouches for, and no other authority counts.
+    # Unset: the public authorities that came with the workbench, which have issued no
+    # certificate for a machine of an isolated network.
+    inference_ca_file: Path | None = None
     session_idle_minutes: int = 30       # a session unused for this long has ended
     session_hours: int = 12              # and any session after this long
 
@@ -126,6 +135,106 @@ def _unusable(certificate: Path, key: Path) -> str | None:
     return None
 
 
+# What a file of certificate authorities may weigh: a handful of certificates is a few
+# kilobytes, and the file is read whole at the start.
+MAX_AUTHORITY_BYTES = 1024 * 1024
+_BEGIN, _DASHES = b"-----BEGIN ", b"-----"
+_CERTIFICATE = (b"CERTIFICATE", b"X509 CERTIFICATE")
+
+
+@dataclass(frozen=True)
+class Trust:
+    """What an https:// inference endpoint is checked against: the file as it was read,
+    once, and the hash of exactly those bytes."""
+
+    file: Path
+    sha256: str
+    context: ssl.SSLContext
+
+
+def _certificates(data: bytes) -> list[bytes] | str:
+    """The certificates of a PEM file, each as its bytes, or why the file gives none.
+
+    Read here and not by the library: it would ask for a password on a console that
+    nobody may be looking at where a block says it is encrypted, stop at the first
+    letter outside ASCII in a note beside a certificate, and say of every failure that
+    there was no certificate. One pass over the file, whatever it holds."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or b"-\x00-\x00-\x00" in data or b"\x00-\x00-\x00-" in data:
+        return ("it is saved as UTF-16, as Windows PowerShell writes a file with > or Out-File; save "
+                "it as plain text")
+    found: list[bytes] = []
+    at = 0
+    while (begin := data.find(_BEGIN, at)) != -1:
+        named = data.find(_DASHES, begin + len(_BEGIN))
+        kind = data[begin + len(_BEGIN):named] if named != -1 else b""
+        if b"PRIVATE KEY" in kind:
+            return "it holds a private key, which belongs on no workstation: the file takes certificates only"
+        if kind not in _CERTIFICATE:
+            return "it holds something that is no certificate"
+        closing = b"-----END " + kind + _DASHES
+        end = data.find(closing, named)
+        if end == -1:
+            return "a certificate in it is damaged"
+        try:
+            # validate: a line that is no base64 - a header that calls the block encrypted,
+            # for one - is refused, not skipped.
+            found.append(base64.b64decode(b"".join(data[named + len(_DASHES):end].split()), validate=True))
+        except ValueError:
+            return "a certificate in it is damaged"
+        at = end + len(closing)
+    return found or "no certificate could be read from it"
+
+
+@functools.lru_cache(maxsize=8)
+def authority(file: Path) -> Trust:
+    """The certificates of ``file`` as the only ones an inference endpoint is checked
+    against. ``ConfigError`` with one sentence where the file cannot be used for that.
+
+    Read once for a path: the file is part of the configuration, and what the workbench
+    trusts must not change under a running server because a file was replaced."""
+    def refused(why: str) -> ConfigError:
+        return ConfigError(f"The file {said(file, 400)} named by inference_ca_file cannot be used to "
+                           f"check the inference server's certificate ({why}): it has to be a PEM "
+                           "file with the certificate of the laboratory's certificate authority, or "
+                           "with the server's own certificate.")
+    try:
+        if not file.is_file():
+            raise refused("there is no such file")
+        with file.open("rb") as handle:
+            data = handle.read(MAX_AUTHORITY_BYTES + 1)
+    except OSError as exc:              # a folder this account may not enter, a name too long
+        raise refused(said(exc.strerror or type(exc).__name__)) from exc
+    if len(data) > MAX_AUTHORITY_BYTES:
+        raise refused(f"it is larger than {MAX_AUTHORITY_BYTES // 1024} KiB")
+    certificates = _certificates(data)
+    if isinstance(certificates, str):
+        raise refused(certificates)
+    # The context is made by hand and not by ``ssl.create_default_context``: that one
+    # loads the machine's own store and every public authority when it is given nothing,
+    # and an empty file is nothing - it was trusted as "everybody" before this was tried.
+    # Made by hand it also checks alike under every Python: the name is compared, a
+    # certificate is required, and a certificate that stands in the file itself is enough
+    # (the server's own, where a laboratory has no authority of its own).
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    try:
+        for certificate in certificates:        # one by one: a damaged one is not passed over
+            context.load_verify_locations(cadata=certificate)
+    except (TypeError, ValueError, OSError) as exc:     # ssl.SSLError is an OSError
+        raise refused("a certificate in it is damaged") from exc
+    if not context.cert_store_stats().get("x509") or not context.check_hostname \
+            or context.verify_mode is not ssl.CERT_REQUIRED:
+        raise refused("no certificate could be read from it")
+    return Trust(file=file, sha256=hashlib.sha256(data).hexdigest(), context=context)
+
+
+def inference_trust(config: AppConfig) -> Trust | None:
+    """What the configuration says an https:// inference endpoint is checked against; None
+    where it names no file, and the public authorities are used."""
+    return authority(config.inference_ca_file) if config.inference_ca_file is not None else None
+
+
 def start_refusal(config: AppConfig) -> str | None:
     """Why the server must not start with this configuration: one sentence for the person
     starting it, or None. Checked by ``python -m forai`` and again by ``create_app``.
@@ -148,6 +257,11 @@ def start_refusal(config: AppConfig) -> str | None:
                 return f"The file {said(path, 400)} named for HTTPS does not exist."
         if (unusable := _unusable(config.tls_certificate, config.tls_key)) is not None:
             return unusable
+    if config.inference_ca_file is not None:
+        try:
+            authority(config.inference_ca_file)
+        except ConfigError as exc:
+            return str(exc)
     if is_loopback(config.host):
         return None
     if not config.accounts:
@@ -333,6 +447,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
         accounts=switch("accounts", pick("accounts", False)),
         tls_certificate=as_path("tls_certificate", pick("tls_certificate", "")),
         tls_key=as_path("tls_key", pick("tls_key", "")),
+        inference_ca_file=as_path("inference_ca_file", pick("inference_ca_file", "")),
         session_idle_minutes=whole("session_idle_minutes", pick("session_idle_minutes", 30), 1, 24 * 60),
         session_hours=whole("session_hours", pick("session_hours", 12), 1, 7 * 24),
     )

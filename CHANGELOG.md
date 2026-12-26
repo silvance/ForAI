@@ -21,10 +21,44 @@ versioning once a first release is tagged.
 * **Fixed:** an `https://` endpoint whose certificate the workbench does not trust was
   reported as "cannot reach the inference endpoint (ConnectError)". It says now that the
   certificate is the reason.
-* **Found and not changed:** the workbench cannot be given a laboratory's own certificate
-  authority, so the traffic to a model server on another machine cannot be encrypted with
-  one. The deployment guide said that an encrypting proxy could be put in front of Ollama;
-  it says now that this does not work, and why.
+* **Found then, and built now: `inference_ca_file`.** The workbench could not be given a
+  laboratory's own certificate authority, so the way to a model server on another machine
+  could not be encrypted. The configuration file now names a PEM file (the authority's
+  certificate, or the server's own), and an `https://` endpoint is checked against that
+  file and nothing else. `docs/DECISIONS.md` D-40; the steps, and the proxy configuration
+  that was run, are in `docs/DEPLOYMENT.md`.
+  * Run against a real Ollama server behind nginx with a certificate of a made-up
+    authority: refused without the file and with another authority's, each time with the
+    reason; with the file the smoke test passed, pictures included, and the application
+    listed the models, built embeddings, searched and answered a question.
+  * A refused certificate is said with its reason: not from the authority, not for this
+    address, or not valid at this machine's date (which, without a network, is as often
+    the machine's clock).
+  * The file is read once, at the start, which is refused when no certificate can be read
+    from it. An empty file is refused too: as first written, the setting trusted every
+    public authority when the file was empty, because the library reads "none given" as
+    "load the usual ones". There is no way to switch the check off.
+  * Reviewed by someone who did not write it, before it was committed. Found and changed:
+    a block that called itself encrypted made the start wait at a password prompt; a file
+    saved as UTF-16 or with a note in other letters than ASCII was refused as holding no
+    certificate; a certificate for another use, or one whose authority's certificate had
+    run out, was reported with a reason that pointed the wrong way; a client could be built
+    with a context that checks nothing; and the test that nothing is asked of an untrusted
+    server counted requests the fake server never recorded. The file is now read block by
+    block by the workbench itself, a file with a private key in it is refused, and an
+    `https://` address at which nothing answers encrypted is said to be that.
+  * **Settings → Workstation policy** says whether the way to the model server is
+    encrypted - an unencrypted address on a network is marked - and shows the file with the
+    SHA-256 of what was read.
+  * `scripts/smoke_ollama.py` and the validation run (`scripts/validate.py`,
+    `validate-forai.ps1 -CaFile`) take the file as `--ca-file`.
+  * **Seen with the proxy, and in the deployment guide now:** with nginx's own limit a
+    request of 2 MB was answered `413` by the proxy and never reached the model server (a
+    picture or a batch of passages is that large), and a proxy that could not store a
+    large request answered `500` where Ollama would have said that the prompt does not
+    fit.
+  * Not built: a certificate of the workbench's own shown to the server; the reading of
+    revocation lists.
 
 ## [0.1.0] - 2026-12-26
 

@@ -56,6 +56,7 @@ export interface Status {
     version: string;
     detail: string;
     network: string;
+    encrypted: boolean | null;
     running: { name: string; size?: number; size_vram?: number; expires_at?: string }[];
   };
   jobs: ActiveJob[];
@@ -69,6 +70,7 @@ export interface Status {
     path_import_enabled: boolean;
     import_roots: string[];
     bind_host: string;
+    inference_ca: { file: string; sha256: string } | null;
   };
   data_dir: string;
 }

@@ -404,6 +404,15 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   only to what the server does. A model is named in `docs/MODELS.md` alone, with the date it
   was looked at, where each statement about it comes from, and whether it was run with the
   workbench: "looked at" is not "tried", and neither is "best".
+* An inference endpoint's certificate is always checked, against the file that
+  `inference_ca_file` names and nothing else, or the public authorities where none is named
+  (`forai/config.py::authority`, D-40). Every client of a model server is built with that
+  (`inference/factory.py`; `InferenceProvider` refuses to be built without a check): do not
+  add a way to switch the check off, a second place that trusts, or a file read later than
+  the start. The context is made by hand there, from certificates this program took out of
+  the file itself - the library's usual way trusted every public authority for an empty
+  file, and given the file it asked for a password on the console. A refusal says which of three reasons it had and
+  passes on no text of the library's.
 * A release is published by the `exe` workflow from the archive that run built and used, of a
   commit whose `tests` passed, as a pre-release until a person has started the program on a
   workstation. Do not upload an archive built anywhere else, and do not replace a release.
@@ -594,7 +603,10 @@ model: a first look at real behaviour, not an evaluation. On Windows, everything
 runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, and
 a browser on Windows only as the headless Chromium of the browser tests there (no Edge,
 no screen). `ForAI.exe` was built and used there by a program: nobody has started it with
-a double click, and no virus scanner or SmartScreen has been asked about it. The
+a double click, and no virus scanner or SmartScreen has been asked about it. A model server
+on another machine was only ever a second address of the development machine, encrypted or
+not, and the encrypting proxy in front of it was nginx on Linux: no second machine, no
+macOS, no Apple Silicon. The
 importer of LITMUS's export has read made-up exports written by LITMUS's code with
 stand-ins for its translator and its OCR, never one of a real report. A case of a million short records was measured there, on that machine's two
 volumes, and never on a workstation's disk. The installation and the validation run

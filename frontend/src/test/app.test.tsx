@@ -18,11 +18,12 @@ const baseStatus = {
     version: "",
     detail: "connection refused",
     network: "loopback",
+    encrypted: false,
     running: [],
   },
   jobs: [],
   resources: { disk: { total: 1000, free: 500 }, memory: null },
-  policy: { allow_lan_inference: false, allow_public_inference: false, path_import_enabled: false, import_roots: [], bind_host: "127.0.0.1" },
+  policy: { allow_lan_inference: false, allow_public_inference: false, path_import_enabled: false, import_roots: [], bind_host: "127.0.0.1", inference_ca: null },
   data_dir: "/data",
 };
 

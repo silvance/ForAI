@@ -26,7 +26,8 @@ param(
     [string]$ChatModel = "",
     [string]$EmbeddingModel = "",
     [int]$NumCtx = 0,
-    [switch]$AllowLan
+    [switch]$AllowLan,
+    [string]$CaFile = ""
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -53,6 +54,7 @@ if ($ChatModel -ne "") { $arguments += @("--chat-model", $ChatModel) }
 if ($EmbeddingModel -ne "") { $arguments += @("--embedding-model", $EmbeddingModel) }
 if ($NumCtx -ne 0) { $arguments += @("--num-ctx", "$NumCtx") }
 if ($AllowLan) { $arguments += "--allow-lan" }
+if ($CaFile -ne "") { $arguments += @("--ca-file", $CaFile) }
 
 & $python @arguments
 exit $LASTEXITCODE

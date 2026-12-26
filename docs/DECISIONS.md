@@ -514,6 +514,41 @@ with the importer `litmus_export`.
 * What does not reach the workbench this way: a loose picture or a scanned PDF that
   LITMUS translated by another of its paths, for which it writes no structured export.
 
+### D-40 The certificate of an encrypted inference endpoint is checked against one file from the configuration
+A model server on another machine is reached over a network, and a laboratory that
+encrypts that way does it with a certificate of its own authority, which no public list
+holds. Until this decision the workbench trusted only the public authorities it came with,
+so an encrypted endpoint on a laboratory network could not be used at all.
+
+* **A file named in the configuration file** (`inference_ca_file`), not a setting of the
+  page: what the workbench trusts is of the same kind as which networks it may reach, and
+  those are not changeable from the browser either.
+* **With a file named, nothing else is trusted.** Adding the laboratory's authority to the
+  public ones would leave several hundred authorities able to vouch for a model server on
+  an isolated network, where none of them has any business.
+* **The server's own certificate may stand in the file** in place of an authority's, for a
+  laboratory that has none. The library accepts that only when told so, and differently
+  from one version of Python to the next unless told, so the context is built by hand.
+* **The file is read by this program, block by block**, and each certificate handed to the
+  library as its bytes. The library, given the file, asked for a password on the console
+  where a block called itself encrypted (the start waited there), stopped at the first
+  letter outside ASCII in a note beside a certificate, and said of every failure that
+  there was no certificate. A file with a private key in it is refused: the mistake it
+  would otherwise permit is the authority's key on every workstation.
+* **An empty file is refused at the start.** The library's usual way of making a context
+  reads "no certificates given" as "load every public authority": the first version of
+  this setting trusted everybody when the file was empty, and a test holds that now.
+* **Read once.** A file replaced under a running server would change what is trusted with
+  nothing said; the next start reads it, refuses it if it is unusable, and shows its hash.
+* **No switch that turns the check off**, and the clients refuse to be built without one.
+  A laboratory that cannot make a certificate uses the unencrypted arrangement on an
+  isolated network, which the page then says in so many words.
+* **Not built:** a certificate of the workbench's own shown to the server, and the reading
+  of revocation lists. Neither was asked for; both are said in `docs/DEPLOYMENT.md`.
+* Looked at before building (the owner's other applications, 26 December 2026): the one
+  with a model client of its own takes an address and a key and has no such setting, so
+  there was nothing to read or reuse.
+
 ## Part B – Questions needing an answer
 
 | # | Question | Working default |

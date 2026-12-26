@@ -50,10 +50,10 @@ def _error_from_response(response: httpx.Response) -> InferenceError:
 class OpenAICompatibleProvider(InferenceProvider):
     kind = "openai_compatible"
 
-    def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = ""):
+    def __init__(self, base_url: str, timeouts: Timeouts, api_key: str = "", verify: Any = True):
         # The address is often written with the "/v1" that every route here already has.
         base = base_url.rstrip("/")
-        super().__init__(base[:-3] if base.lower().endswith("/v1") else base, timeouts, api_key)
+        super().__init__(base[:-3] if base.lower().endswith("/v1") else base, timeouts, api_key, verify)
 
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None,
                  read_timeout: float | None = None) -> dict[str, Any]:

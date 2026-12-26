@@ -23,6 +23,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -252,6 +253,17 @@ class FakeInference:
             Route("/v1/chat/completions", self._v1_chat, methods=["POST"]),
             Route("/v1/embeddings", self._v1_embed, methods=["POST"]),
         ])
+        # Every request that reached the application, whatever it asked for: what a test
+        # counts that says a server was asked nothing. Not cleared by reset().
+        self.arrived: list[str] = []
+        routed = self.app
+
+        async def counted(scope: Any, receive: Any, send: Any) -> None:
+            if scope["type"] == "http":
+                self.arrived.append(scope["path"])
+            await routed(scope, receive, send)
+
+        self.app = counted
         self.url = ""
         self._server: uvicorn.Server | None = None
 
@@ -305,12 +317,16 @@ class FakeInference:
 
     # ---- lifecycle ----------------------------------------------------------------------
 
-    def start(self, port: int = 0) -> str:
+    def start(self, port: int = 0, tls: tuple[Path, Path] | None = None) -> str:
+        """``tls``: a certificate and its key (PEM files), for a server that answers over
+        HTTPS as an encrypting proxy in front of a model server would."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", port))
-        self.url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        config = uvicorn.Config(self.app, log_level="warning", access_log=False)
+        self.url = f"{'https' if tls else 'http'}://127.0.0.1:{sock.getsockname()[1]}"
+        config = uvicorn.Config(self.app, log_level="warning", access_log=False,
+                                ssl_certfile=str(tls[0]) if tls else None,
+                                ssl_keyfile=str(tls[1]) if tls else None)
         self._server = uvicorn.Server(config)
         threading.Thread(target=self._server.run, kwargs={"sockets": [sock]}, daemon=True).start()
         deadline = time.time() + 10

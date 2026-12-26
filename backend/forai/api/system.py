@@ -13,6 +13,7 @@ from forai.api.deps import AppState, actor_or_system, get_examiner, get_state, r
 from forai.audit import Actor
 from forai.auth import accounts
 from forai.cases import REGISTRY_SCOPE
+from forai.config import AppConfig, inference_trust
 from forai.db import tx
 from forai.errors import AppError, Conflict, Invalid
 from forai.inference.base import InferenceError
@@ -28,6 +29,13 @@ from forai.settings import (
 )
 
 router = APIRouter(prefix="/api")
+
+
+def _inference_ca(config: AppConfig) -> dict[str, str] | None:
+    """Which file an https:// inference endpoint is checked against, and the hash of what
+    was read from it at the start; None where the configuration names none."""
+    trust = inference_trust(config)
+    return {"file": str(trust.file), "sha256": trust.sha256} if trust else None
 
 
 def _public_inference(settings: InferenceSettings) -> dict[str, Any]:
@@ -50,17 +58,22 @@ def status(state: AppState = Depends(get_state),
                                  "chat_model": settings.chat_model,
                                  "embedding_model": settings.embedding_model,
                                  "vision_model": settings.vision_model, "ok": False,
-                                 "version": "", "detail": "", "running": [], "network": ""}
+                                 "version": "", "detail": "", "running": [], "network": "",
+                                 "encrypted": None}
     key = f"{settings.provider}|{settings.base_url}"
     cached = state.cached_health(key)
     if cached is None:
         try:
             provider, endpoint = build_provider(
                 settings.model_copy(update={"connect_timeout_s": 2.0}), state.config)
-            cached = {**provider.health(), "network": endpoint.network}
+            # Whether the way there is encrypted is the address's doing, and said by the
+            # server: None where the saved address is one the policy refuses.
+            cached = {**provider.health(), "network": endpoint.network,
+                      "encrypted": endpoint.url.lower().startswith("https://")}
             cached["running"] = provider.running() if cached["ok"] else []
         except AppError as exc:
-            cached = {"ok": False, "version": "", "detail": exc.message, "running": [], "network": ""}
+            cached = {"ok": False, "version": "", "detail": exc.message, "running": [], "network": "",
+                      "encrypted": None}
         state.health_cache = (time.monotonic(), key, cached)
     inference.update(cached)
     return {
@@ -75,7 +88,8 @@ def status(state: AppState = Depends(get_state),
                    "allow_public_inference": state.config.allow_public_inference,
                    "path_import_enabled": bool(state.config.import_roots),
                    "import_roots": [str(p) for p in state.config.import_roots],
-                   "bind_host": state.config.host},
+                   "bind_host": state.config.host,
+                   "inference_ca": _inference_ca(state.config)},
         "data_dir": str(state.config.data_dir),
     }
 

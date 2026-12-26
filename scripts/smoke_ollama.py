@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from pydantic import BaseModel  # noqa: E402
 
 from forai import __version__  # noqa: E402
+from forai.config import ConfigError, authority  # noqa: E402
 from forai.entities import names as name_task  # noqa: E402
 from forai.inference.base import ChatOptions, InferenceError, Timeouts  # noqa: E402
 from forai.inference.ollama import OllamaProvider  # noqa: E402
@@ -177,6 +178,9 @@ def main() -> int:
     parser.add_argument("--num-ctx", type=int, default=8192)
     parser.add_argument("--allow-lan", action="store_true",
                         help="permit a private-network endpoint (isolated forensic LAN)")
+    parser.add_argument("--ca-file", type=Path, default=None, metavar="FILE",
+                        help="for an https:// address: the PEM file that inference_ca_file names, "
+                             "the only thing the server's certificate is then checked against")
     parser.add_argument("--list", action="store_true", help="only list installed models")
     parser.add_argument("--report", type=Path, default=Path("smoke_ollama_report.json"))
     args = parser.parse_args()
@@ -197,8 +201,26 @@ def main() -> int:
         record("endpoint policy", "FAIL", f"{exc.message}{hint}")
         return finish(args, 1)
     record("endpoint policy", "PASS", f"{endpoint.url} is a {endpoint.network} address")
+    trusted: Any = True
+    if args.ca_file is not None:
+        try:
+            trust = authority(args.ca_file.expanduser().resolve())
+        except (ConfigError, OSError, RuntimeError, ValueError) as exc:
+            said = (str(exc).replace("inference_ca_file", "--ca-file") if isinstance(exc, ConfigError)
+                    else f"--ca-file names no file that can be read ({type(exc).__name__})")
+            record("certificate authority", "FAIL", said)
+            return finish(args, 1)
+        trusted = trust.context
+        if endpoint.url.lower().startswith("https://"):
+            record("certificate authority", "PASS",
+                   f"the server's certificate is checked against {trust.file.name} alone "
+                   f"(SHA-256 {trust.sha256})", sha256=trust.sha256)
+        else:
+            record("certificate authority", "WARN",
+                   "--ca-file is given, but the address begins with http://: nothing is encrypted "
+                   "and no certificate is looked at")
     cls = OllamaProvider if args.provider == "ollama" else OpenAICompatibleProvider
-    provider = cls(endpoint.url, Timeouts(connect=5, read=600))
+    provider = cls(endpoint.url, Timeouts(connect=5, read=600), verify=trusted)
 
     health = provider.health()
     if not health["ok"]:

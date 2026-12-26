@@ -91,6 +91,7 @@ two inference switches, the import folders and the data directory.
 | `session_hours` | `12` | with accounts: any session ends after this long (1 to 168) |
 | `allow_lan_inference` | `false` | permit an inference endpoint on a private network address |
 | `allow_public_inference` | `false` | permit an endpoint on a public address. Leave off |
+| `inference_ca_file` | *(none)* | for an inference endpoint at an `https://` address: a PEM file with the certificate of the laboratory's certificate authority, or the server's own. With it the server's certificate is checked against this file alone; without it against the public authorities that came with the workbench. Read once, before the start, which is refused when the file gives no certificate, holds a damaged one or holds a private key (at most 1024 KiB) |
 | `import_roots` | *(empty)* | folders from which large files may be imported by path |
 | `max_concurrent_jobs` | `2` | background jobs that run at the same time, of all cases and examiners together: imports, embeddings, and every task on the other pages that is shown with a progress bar or as a job. At least 1; further ones wait |
 | `import_cache_mb` | `256` | memory, in MiB (0 to 65536), that an import, and each of the two jobs that look for identifiers and build conversations, may use to keep pages of the case database at hand. Used as needed, not reserved. `0` leaves SQLite's own default of about 2 MB. `scripts/measure_import.py --compare-cache` shows what it changes on a given machine; on the machines it was tried on (Linux, and a hosted Windows Server at 120,000 records) it changed nothing measurable |
@@ -299,10 +300,16 @@ is a matter of two settings, and of what is said below about the network.
 > the workbench on the same machine was pointed at that address: refused without
 > `allow_lan_inference`, and with it the smoke test passed and the application listed the
 > server's models, built embeddings, searched by meaning and answered a question, each run
-> recorded with the model's digest. **Never run:** a second machine, a real network between
-> the two, macOS, Apple Silicon, a model of the size such a machine is bought for, and more
-> than one workstation asking at once. Step 1 is taken from Ollama's own documentation and
-> was not tried on a Mac.
+> recorded with the model's digest. The encrypted arrangement of step 4 was run the same
+> day and the same way: Ollama on loopback, nginx 1.24 in front of it at the network
+> address with a certificate of a made-up authority, the workbench with `inference_ca_file`.
+> Without the file, and with another authority's, the connection was refused with the
+> reason; with it the smoke test passed (pictures included), and the application listed the
+> models, built embeddings, searched and answered a question. **Never run:** a second
+> machine, a real network between the two, macOS, Apple Silicon, a proxy other than nginx
+> on Linux, a model of the size such a machine is bought for, and more than one workstation
+> asking at once. What is said of a Mac in step 1 is taken from Ollama's own documentation
+> and was not tried on one.
 
 1. **On the model server**, let Ollama listen on its network address: it listens on
    `127.0.0.1` only unless `OLLAMA_HOST` says otherwise. Where Ollama runs as the macOS
@@ -313,20 +320,98 @@ is a matter of two settings, and of what is said below about the network.
 2. **On each workstation**, set `allow_lan_inference = true` in the configuration file and
    start the workbench again; then enter the server's address in **Settings → Inference
    server** as an IP address (`http://192.168.10.5:11434`). A name is refused (see the
-   endpoint policy above), and so is the address until the switch is set.
+   endpoint policy above), and so is the address until the switch is set. Nothing is
+   encrypted this way: step 4 is the arrangement that encrypts.
 3. **Check it** from the workstation: `scripts/smoke_ollama.py --base-url
    http://192.168.10.5:11434 --allow-lan --chat-model … --embedding-model …`, then **Test
    connection** in Settings. The table under **Which model for which work** then shows what
    that server reports about its models.
 
+4. **To encrypt the way.** Ollama speaks plain HTTP and has no certificate of its own, so
+   something in front of it does the encrypting. Of step 1, the firewall rule, the fixed
+   address and `OLLAMA_NO_CLOUD=1` stay as they are; `OLLAMA_HOST` is not set:
+   * **On the model server**, leave Ollama on `127.0.0.1` (no `OLLAMA_HOST`, or take it back)
+     and run a reverse proxy that listens on the network address over HTTPS and passes every
+     request on to `http://127.0.0.1:11434`. Which proxy is the laboratory's choice; what it
+     has to do is under the configuration below. Then only the encrypted port is open to the
+     network.
+   * **Its certificate** is issued by the laboratory's certificate authority *for the
+     server's IP address* (a subject alternative name of the kind "IP address"): the
+     workbench takes an address and no name, and a certificate made out for a name alone is
+     refused as not naming the address. A laboratory without an authority can make a
+     certificate that the server signs itself and give that one to the workstations. Where
+     the authority issues through another one in between, the proxy sends that
+     certificate along with its own, or the file holds it too.
+   * **On each workstation**, copy the authority's certificate - the certificate, never its
+     key - to a folder that examiners cannot write to, and name it in the configuration
+     file: `inference_ca_file = "E:/ForAI/tls/laboratory-authority.pem"`, beside
+     `allow_lan_inference = true`. Start the workbench again and enter the address as
+     `https://192.168.10.5:11443`.
+   * **Check it**: `scripts/smoke_ollama.py --base-url https://192.168.10.5:11443
+     --allow-lan --ca-file E:\ForAI\tls\laboratory-authority.pem --chat-model …
+     --embedding-model …`. **Settings → Workstation policy** then shows the file with the
+     SHA-256 of what was read from it, and whether the way to the model server is encrypted.
+
+   What was run as the proxy, for nginx (the addresses and files are examples):
+
+   ```
+   server {
+     listen 192.168.10.5:11443 ssl;
+     ssl_certificate     /etc/forai/model-server.pem;
+     ssl_certificate_key /etc/forai/model-server.key;
+     ssl_protocols TLSv1.2 TLSv1.3;
+     client_max_body_size 64m;        # a picture or a batch of passages is larger than 1 MB
+     location / {
+       proxy_pass http://127.0.0.1:11434;
+       proxy_http_version 1.1;
+       proxy_buffering off;           # an answer is passed on as it is written
+       proxy_request_buffering off;
+       proxy_read_timeout 3600s;      # longer than the workbench's request timeout
+       proxy_send_timeout 3600s;
+     }
+   }
+   ```
+
+   Whatever the proxy is, it has to do these three things, and each was seen to matter:
+   * **take large requests.** With nginx's own limit a request of 2 MB was answered `413` by
+     the proxy and never reached the model server; a picture given to a model and a batch of
+     passages to embed are of that size.
+   * **pass the model server's answers on unchanged, errors too.** The workbench tells a
+     prompt that does not fit from other failures by what Ollama answers. Through a proxy
+     that could not store a large request, the smoke test's two checks of that came back as
+     the proxy's own `500` and were marked, and passed once the proxy passed requests
+     through.
+   * **wait as long as the workbench does** for an answer (its request timeout, 600 seconds
+     unless changed in Settings), and hand an answer on while it is being written.
+
+   What the setting does, and what it does not:
+   * With a file named, **nothing else is trusted**: not the public authorities, not the
+     machine's own store, and no certificate file named in the environment.
+   * A certificate is refused with one of three reasons: the authority does not vouch for
+     it (another authority, a certificate in between that the server did not
+     send, a certificate not made for a server), it does not name the address, or it - or
+     the authority's - is not valid at this machine's date. The last is as often the clock
+     of a machine that has no network as the certificate. An `https://` address at which
+     nothing answers encrypted - Ollama's own port, where the proxy's was meant - is said
+     to be that.
+   * The file holds certificates and nothing else. One with a private key in it is refused
+     (the authority's key belongs on no workstation), and so are a file saved as UTF-16, as
+     Windows PowerShell writes one with `>`, and a file in which one certificate is damaged,
+     each with its reason. Notes beside the certificates are read past.
+   * The file is **read once**, when the workbench starts. A file replaced later counts from
+     the next start, and the hash on the Settings page is of what was read.
+   * There is **no way to switch the check off**, and none is wanted.
+   * It does not ask whether a certificate was withdrawn (no revocation list is read), and
+     the workbench shows the server no certificate of its own: the server cannot tell one
+     workstation from another by it, so the firewall rule of step 1 is still needed.
+
 What changes when the model server is another machine:
 
-* **Text of the case crosses that network unencrypted**, and so does every picture given to
-  a model. Ollama speaks plain HTTP. An `https://` address is accepted, but only where the
-  server's certificate comes from an authority the workbench already trusts: there is **no
-  setting for a laboratory's own certificate authority**, so an encrypting proxy with such a
-  certificate in front of Ollama cannot be used (the workbench then says that it does not
-  trust the certificate). Use this arrangement only on a physically isolated network.
+* **Without step 4, text of the case crosses that network unencrypted**, and so does every
+  picture given to a model. The Settings page says so in **Workstation policy**. Use the
+  unencrypted arrangement only on a physically isolated network. With step 4 the way
+  between the workstation and the proxy is encrypted; on the model server itself, between
+  the proxy and Ollama, it is not.
 * **It is the server's memory that counts** for which model fits and how fast it answers,
   not the workstation's (`MODELS.md` §3).
 * **Several workstations share one queue.** Ollama's documentation: requests for a model are

@@ -391,7 +391,7 @@ def test_a_model_server_that_shortens_is_marked(validate: Any, fake: FakeInferen
     try:
         checks, _ = validate.with_model(Namespace(
             base_url=fake.url, provider="ollama", chat_model="fake-chat:latest", embedding_model="",
-            num_ctx=8192, allow_lan=False), tmp_path / "model", validate.Known(DATA), proxy)
+            num_ctx=8192, allow_lan=False, ca_file=None), tmp_path / "model", validate.Known(DATA), proxy)
     finally:
         proxy.close()
     assert [(c["check"], c["difference"]) for c in checks.of("did not agree")] == [
@@ -524,3 +524,48 @@ def test_the_worked_example_of_the_document(validate: Any, tmp_path: Path) -> No
         proxy.close()
     assert checks.of("did not agree") == []
     assert {"local.1.values", "local.1.times", "local.search.01"} <= {c["check"] for c in checks.of("agreed")}
+
+
+def test_an_encrypted_model_server_is_checked_against_the_file_named(validate: Any, tmp_path: Path) -> None:
+    """--ca-file reaches both the smoke test and the workbench of the run: with the
+    authority that issued the server's certificate everything agrees, with another one
+    the run says where it stopped."""
+    tls = Path(__file__).parent / "data" / "tls"
+    encrypted = FakeInference()
+    encrypted.context_tokens = 8192                 # a server that refuses what does not fit
+    encrypted.start(tls=(tls / "test_only_served.pem", tls / "test_only_served_key.pem"))
+
+    def run_with(file: Path, folder: str) -> Any:
+        proxy = validate.Listener()
+        try:
+            checks, _ = validate.with_model(Namespace(
+                base_url=encrypted.url, provider="ollama", chat_model="fake-chat:latest",
+                embedding_model="fake-embed:latest", num_ctx=8192, allow_lan=False, ca_file=file),
+                tmp_path / folder, validate.Known(DATA), proxy)
+        finally:
+            proxy.close()
+        return checks
+
+    try:
+        agreed = run_with(tls / "test_only_authority.pem", "right")
+        assert agreed.of("did not agree") == [], agreed.of("did not agree")
+        assert len(agreed.of("agreed")) > 5
+        asked = set(encrypted.arrived)
+        assert {"/api/chat", "/api/embed"} <= asked             # the smoke test and the workbench
+        before = len(encrypted.arrived)
+        refused = run_with(tls / "test_only_other_authority.pem", "wrong")
+        assert refused.of("did not agree") or refused.of("not looked at")
+        assert len(encrypted.arrived) == before                  # and nothing was asked of it
+    finally:
+        encrypted.stop()
+
+
+def test_a_certificate_file_that_is_not_there_ends_the_run_with_a_sentence(
+        validate: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(validate.CannotRun, match="--ca-file names no file"):
+        validate.arguments(["--ca-file", str(tmp_path / "absent.pem")])
+    # A name is made whole where it is given: the checks of the model server run elsewhere.
+    (tmp_path / "authority.pem").write_bytes(b"x")
+    monkeypatch.chdir(tmp_path)
+    named = validate.arguments(["--ca-file", "authority.pem"])
+    assert named.ca_file == (tmp_path / "authority.pem").resolve()

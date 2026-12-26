@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from forai.config import AppConfig
+from forai.config import AppConfig, inference_trust
 from forai.inference.base import ChatOptions, InferenceProvider, Timeouts
 from forai.inference.ollama import OllamaProvider
 from forai.inference.openai_compat import OpenAICompatibleProvider
@@ -17,9 +17,10 @@ def build_provider(settings: InferenceSettings, config: AppConfig) -> tuple[Infe
     """Create the configured provider after checking its endpoint against the policy."""
     endpoint = check_endpoint(settings.base_url, allow_lan=config.allow_lan_inference,
                               allow_public=config.allow_public_inference)
+    trust = inference_trust(config)
     provider = _PROVIDERS[settings.provider](
         endpoint.url, Timeouts(connect=settings.connect_timeout_s, read=settings.request_timeout_s),
-        api_key=settings.api_key)
+        api_key=settings.api_key, verify=trust.context if trust else True)
     return provider, endpoint
 
 

@@ -45,6 +45,13 @@ session_hours = 12
 allow_lan_inference = false
 allow_public_inference = false
 
+# For a model server that is reached at an https:// address: a PEM file with the certificate
+# of your laboratory's certificate authority (the certificate, never its key), or with the
+# server's own certificate. With it, the server's certificate has to come from this file and
+# from nowhere else. It is read once, at the start, which is refused when it holds no
+# certificate, a damaged one or a private key. docs/DEPLOYMENT.md, "The model server on another machine".
+# inference_ca_file = "E:/ForAI/tls/laboratory-authority.pem"
+
 # Folders from which evidence exports may be imported by path instead of being uploaded
 # through the browser (useful for very large files). Empty = path import disabled.
 # The workbench reads these files and never writes to these folders.

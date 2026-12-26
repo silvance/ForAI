@@ -5,6 +5,7 @@ import type { ExaminerProfile, InferenceSettings, ModelInfo } from "../api/types
 import { ErrorNote, Note } from "../components/common";
 import { Icon } from "../components/Icon";
 import { ModelGuide } from "../components/ModelGuide";
+import { WayToModelServer } from "../components/WayToModelServer";
 import { formatBytes } from "../lib/format";
 import type { ThemeChoice } from "../lib/theme";
 import { AccountsAdmin, announceWorkbenchLogChanged, OwnAccount } from "../components/Accounts";
@@ -645,9 +646,9 @@ export function SettingsPage() {
           </div>
         </section>
 
-        <section className="panel">
+        <section className="panel" aria-labelledby="policy-heading">
           <header>
-            <h2>Workstation policy (read-only)</h2>
+            <h2 id="policy-heading">Workstation policy (read-only)</h2>
           </header>
           <div className="body">
             {policy && app.status ? (
@@ -665,6 +666,11 @@ export function SettingsPage() {
                   <div className="v">{policy.allow_lan_inference ? "allowed" : "not allowed (loopback only)"}</div>
                   <div className="k">Inference on public addresses</div>
                   <div className="v">{policy.allow_public_inference ? "allowed" : "not allowed"}</div>
+                  <WayToModelServer
+                    encrypted={app.status.inference.encrypted}
+                    network={app.status.inference.network}
+                    authority={policy.inference_ca}
+                  />
                   <div className="k">Import by file path</div>
                   <div className="v">
                     {policy.path_import_enabled ? (

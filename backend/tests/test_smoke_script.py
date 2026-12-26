@@ -142,3 +142,44 @@ def test_smoke_script_learns_whether_a_model_sees_its_pictures(smoke, fake, tmp_
     code, checks = run(smoke, fake, tmp_path, monkeypatch, provider="openai_compatible",
                        vision="fake-vision:latest")
     assert checks["model for pictures"]["status"] == "SKIP" and len(fake.pictures) == before
+
+
+def test_an_encrypted_server_is_checked_against_the_file_named(smoke, tmp_path, monkeypatch) -> None:
+    """--ca-file is the script's inference_ca_file: with the authority that issued the
+    server's certificate the checks run, with another one or with none the script says
+    that the certificate was not accepted, and with no file of certificates it says so."""
+    from fake_inference import FakeInference
+
+    tls = Path(__file__).parent / "data" / "tls"
+    encrypted = FakeInference()
+    encrypted.start(tls=(tls / "test_only_served.pem", tls / "test_only_served_key.pem"))
+    empty = tmp_path / "empty.pem"
+    empty.write_bytes(b"")
+
+    def run_with(*more: str) -> tuple[int, list[dict[str, Any]]]:
+        before = len(smoke.RESULTS)             # the results of one process are one list
+        monkeypatch.setattr(sys, "argv", ["smoke_ollama.py", "--base-url", encrypted.url, "--list",
+                                          "--report", str(tmp_path / "report.json"), *more])
+        code = smoke.main()
+        return code, json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["results"][before:]
+
+    try:
+        code, results = run_with("--ca-file", str(tls / "test_only_authority.pem"))
+        by_name = {r["check"]: r for r in results}
+        assert code == 0 and by_name["connection"]["status"] == "PASS", results
+        assert by_name["certificate authority"]["status"] == "PASS"
+        assert by_name["certificate authority"]["sha256"] in by_name["certificate authority"]["detail"]
+
+        for more in (("--ca-file", str(tls / "test_only_other_authority.pem")), ()):
+            code, results = run_with(*more)
+            assert code == 1 and results[-1]["check"] == "connection" and results[-1]["status"] == "FAIL"
+            assert "certificate was not accepted" in results[-1]["detail"]
+
+        code, results = run_with("--ca-file", str(empty))
+        assert code == 1 and results[-1]["status"] == "FAIL"
+        assert results[-1]["check"] == "certificate authority"
+        assert "--ca-file" in results[-1]["detail"] and "inference_ca_file" not in results[-1]["detail"]
+        code, results = run_with("--ca-file", str(tmp_path / "absent.pem"))
+        assert code == 1 and "there is no such file" in results[-1]["detail"]
+    finally:
+        encrypted.stop()

@@ -94,8 +94,9 @@ languages and the material of a case and on the machine, and nothing in it measu
 and what was not, and how to try two models on made-up data yourself.
 
 *Workstation policy (read-only)* shows what the configuration file decides: the address the
-workbench listens on, accounts, which networks an inference server may be on, the folders
-for import by path, the data directory. *Appearance* sets the colours for this browser.
+workbench listens on, accounts, which networks an inference server may be on, whether the
+way to the model server is encrypted and against which file its certificate is checked, the
+folders for import by path, the data directory. *Appearance* sets the colours for this browser.
 
 ### Where several examiners use one workbench
 

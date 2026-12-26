@@ -16,10 +16,10 @@ const CASE = {
 const STATUS = {
   version: "0", examiner: { name: "T", examiner_id: "T", organization: "" }, examiner_set: true, jobs: [],
   inference: { provider: "ollama", base_url: "http://127.0.0.1:1", chat_model: "m", embedding_model: "", ok: true,
-    version: "", detail: "", network: "loopback", running: [] },
+    version: "", detail: "", network: "loopback", encrypted: false, running: [] },
   resources: { disk: { total: 1, free: 1 }, memory: null }, data_dir: "/d",
   policy: { allow_lan_inference: false, allow_public_inference: false, path_import_enabled: false, import_roots: [],
-    bind_host: "127.0.0.1" },
+    bind_host: "127.0.0.1", inference_ca: null },
 };
 
 function serve(answers: Record<string, unknown>): string[] {

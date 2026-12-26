@@ -1120,6 +1120,11 @@ details > summary {
   cursor: pointer;
   color: var(--text-2);
 }
+/* The one line of the read-only policy that asks to be looked at: nothing encrypts the way. */
+.way-open {
+  color: var(--danger);
+}
+
 .model-guide {
   margin: 10px 0 4px;
 }
