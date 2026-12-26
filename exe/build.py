@@ -48,8 +48,8 @@ LIST = "files.sha256"
 _OWN = ("pyimod", "pyi_rth", "_pyi_rth_utils", "pyiboot", "struct", "_struct")
 _LICENCE = re.compile(r"(?i)(licen[cs]e|copying|notice|authors)")
 # What the documents folder of the program holds: what an examiner or an administrator reads.
-DOCS = ("USER_GUIDE.md", "WINDOWS_EXE.md", "DEPLOYMENT.md", "KNOWN_LIMITATIONS.md", "VALIDATION.md",
-        "THREAT_MODEL.md")
+DOCS = ("USER_GUIDE.md", "WINDOWS_EXE.md", "DEPLOYMENT.md", "MODELS.md", "KNOWN_LIMITATIONS.md",
+        "VALIDATION.md", "THREAT_MODEL.md")
 
 
 SCRIPTS = ("validate.py", "smoke_ollama.py")

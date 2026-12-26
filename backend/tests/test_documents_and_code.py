@@ -100,6 +100,31 @@ def test_every_setting_of_the_page_is_in_the_user_guide_with_its_limits() -> Non
                     assert value in given, f"{label}: {value} is not in {limits!r}"
 
 
+def test_what_a_kind_of_work_asks_of_a_model_is_the_same_on_the_page_and_in_the_document() -> None:
+    """It stands twice, on the Settings page and in MODELS.md; its figures are the server's."""
+    from forai.documents.analysis import MAX_RECORDS
+    from forai.ingest.pipeline import CHUNK_CHARS
+
+    page = _read("frontend/src/components/ModelGuide.tsx")
+    on_page = [list(row) for row in re.findall(
+        r'work: "([^"]+)",\s+page: "([^"]+)",\s+asked: "([^"]+)",\s+needs:\s+"([^"]+)"', page)]
+    assert len(on_page) == page.count("    work: ") >= 8
+    assert _rows(_section(_read("docs/MODELS.md"), "## 2. What each kind of work asks of a model")) == on_page
+
+    pages = set(_navigation().values())
+    settings = _read("frontend/src/pages/SettingsPage.tsx")
+    for work, where, asked, _ in on_page:
+        assert where in pages, f"{work}: there is no page {where!r}"
+        assert f">{asked}</label>" in settings, f"{work}: Settings has no field {asked!r}"
+    needs = {where: text for _, where, _, text in on_page}
+    assert f"up to {CHUNK_CHARS:,} characters" in needs["Search"]
+    assert f"at most {MAX_RECORDS}" in needs["Documents"]
+    assert f"up to {CHUNK_CHARS:,} characters" in page.split("export function remarks")[1]
+    # A model that a document names is a model somebody looked at, never one the program starts with.
+    assert {InferenceSettings().chat_model, InferenceSettings().embedding_model,
+            InferenceSettings().vision_model} == {""}
+
+
 def _navigation() -> dict[str, str]:
     """Letter after g -> label, as the navigation of the page has them."""
     entries = re.findall(r'label: "([^"]+)", icon: "\w+", key: "g (\w)"', _read("frontend/src/App.tsx"))

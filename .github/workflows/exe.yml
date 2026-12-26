@@ -1,17 +1,25 @@
 # Builds the folder with ForAI.exe on Windows, the platform the workbench is meant for, and
-# uses it as a workstation without Python would. The archive is kept with the run.
+# uses it as a workstation without Python would. The archive is kept with the run. Started by
+# hand with "release", the run also publishes that archive, the one it has just used, as a
+# release named after the program's version.
 name: exe
 
 on:
   push:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish the archive of this run as a release (never replaces one)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# A later push ends a build that is under way; nothing ends a run that publishes.
 concurrency:
-  group: exe-${{ github.ref }}
-  cancel-in-progress: true
+  group: exe-${{ github.ref }}-${{ inputs.release && 'release' || 'build' }}
+  cancel-in-progress: ${{ !inputs.release }}
 
 jobs:
   windows:
@@ -54,3 +62,45 @@ jobs:
             C:\ForAI Exe\built\*.zip.sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: publish the archive
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write   # this job only: it makes the tag and the release
+      actions: read     # to ask how the other checks of this commit ended
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ForAI-windows-x64
+          path: archive
+      - name: Only a commit whose tests passed is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ended=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq '[.workflow_runs[] | select(.name == "tests")] | sort_by(.run_started_at) | last | .conclusion')
+          echo "The tests of $GITHUB_SHA ended: ${ended:-not found}"
+          test "$ended" = "success"
+      - name: Publish it under the program's version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd archive
+          test "$(ls ForAI-*-windows-x64.zip | wc -l)" = 1
+          zip=$(ls ForAI-*-windows-x64.zip)
+          version=${zip#ForAI-}
+          version=${version%-windows-x64.zip}
+          sha256sum --check --strict "$zip.sha256"
+          # Fails where a release of this version exists: a published archive is never replaced.
+          sed "s/ForAI-VERSION-/ForAI-$version-/g" ../.github/release-notes.md > ../notes.md
+          gh release create "v$version" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title "ForAI Workbench $version for Windows" \
+            --notes-file ../notes.md
+          echo "Published v$version from $GITHUB_SHA: $(cut -d' ' -f1 "$zip.sha256")"

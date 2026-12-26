@@ -78,6 +78,21 @@ save. With accounts only an administrator changes these; others see them.
 | Embedding prefix for passages | empty | 200 characters | text put before each passage, where the embedding model asks for one. After a change the embeddings are built again |
 | Embedding prefix for queries | empty | 200 characters | the same, before a search query |
 
+### Which model for which work
+
+Under the three model fields, **Which model for which work** opens a table of what each
+kind of work asks of a model - the same table as in `MODELS.md` - and, once the server has
+been asked, what it reports about each of its models: the parameters, the size of the file,
+how many tokens it takes at once, and what it is reported as able to do. Below the tables
+the page says where the chosen models and the settings do not agree: a context window
+larger than the chat model was built with, a chat model that reasons while reasoning is
+not switched off, an embedding model that takes 512 tokens or fewer at once.
+
+The workbench does not say which model is best, and it names none: that depends on the
+languages and the material of a case and on the machine, and nothing in it measures that.
+`MODELS.md` names models that were looked at, with the date, says what was tried with them
+and what was not, and how to try two models on made-up data yourself.
+
 *Workstation policy (read-only)* shows what the configuration file decides: the address the
 workbench listens on, accounts, which networks an inference server may be on, the folders
 for import by path, the data directory. *Appearance* sets the colours for this browser.

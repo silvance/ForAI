@@ -6,6 +6,58 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-26
+
+The first version that is published: the folder with `ForAI.exe` as an archive, as a
+pre-release. Nobody has started it on a workstation, and it is not validated for casework
+(`docs/KNOWN_LIMITATIONS.md`). What follows, down to the end of this file, is what it holds.
+
+### With the release: which model for which work
+
+#### Added: a guide to choosing models, on the page and as a document
+
+* **Settings → Which model for which work.** Under the three model fields: what each kind
+  of work asks of a model (eight lines, from questions to semantic search), and, once the
+  server has been asked, what it reports about each of its own models - parameters, size of
+  the file, tokens at once, what it is reported as able to do. Below, where the chosen
+  models and the settings do not agree: a context window larger than the chat model was
+  built with, a chat model that reasons while reasoning is not switched off, an embedding
+  model that takes 512 tokens or fewer.
+* **The page names no model and says that it cannot name the best one.** `docs/MODELS.md`
+  does the naming: the models that were looked at on 26 December 2026, each with where a
+  statement about it comes from and whether it was run with the workbench; what to look at
+  when choosing; how to try two models on made-up data. The table of the page and of the
+  document is one text, held together by a test, and its figures are the server's constants.
+  The document travels in the folder of the program and in the offline bundle.
+* **Looked up for the model the workbench was asked for:** the tag in Ollama's registry is
+  `qwen4:35b-a3b`, a file of 34.4 GiB (Q4_K_M); its card says that it takes pictures, has a
+  context of 1,048,576 tokens, reasons unless told not to, and marks turns in the shape the
+  workbench already breaks in records. It has **not** been run with the workbench: it does
+  not fit the machine this was developed on (`docs/DECISIONS.md`, Q-01).
+
+* **Tried, once each, on made-up records** (`docs/MODELS.md` §5): three small chat models
+  and three embedding models of the families looked at, through the application, with a real
+  Ollama server on a processor. An embedding model trained on English put the five messages
+  in other languages at places 5 to 21 of 32, the three made for several languages at 1 to
+  4. The smallest model made for translating kept to the reply's structure and translated
+  the six messages that were not English; as a rater it called eleven of twelve records high.
+  A small general model did ratings, names, summaries and a list of contradictions without a
+  reply being dropped, and returned one Spanish sentence in Spanish. A third wrote its
+  reasoning into the reply when reasoning was switched off, and stored nothing of use.
+* **Found by that, and not changed yet** (`docs/KNOWN_LIMITATIONS.md`, "Translation"): the
+  structure asked of a translation reply lets a model leave the translation out, and a
+  "translation" of three dots passes the checks.
+
+#### Added: a release, published by the run that checked it
+
+* `.github/workflows/exe.yml`, started by hand with "release", publishes the archive that
+  the run has just built and used, with its SHA-256, under the tag of the program's
+  version, as a pre-release. It does so only where the `tests` of the same commit passed,
+  with a permission to write that only this job has, and it fails where a release of that
+  version exists: a published archive is never replaced. The archive is not built or
+  carried anywhere else. `docs/WINDOWS_EXE.md` names the release as the third way to get
+  the archive; the text of the release says what was tried with it and what was not.
+
 ### After Phase 4: a program to start, and what LITMUS already read
 
 Two things an examiner asked for. Neither was started by a person on a workstation.

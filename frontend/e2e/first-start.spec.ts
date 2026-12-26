@@ -64,6 +64,12 @@ test("a model is chosen from those the local server has", async ({ page, server,
   // A model that runs on somebody else's machine is listed and cannot be chosen.
   await expect(chat.getByRole("option", { name: /^big-remote:cloud .* remote, not permitted$/ })).toBeDisabled();
   await chat.selectOption("fake-chat:latest");
+  // What each kind of work asks of a model, and what this server says of the models it has itself.
+  await settings.getByText("Which model for which work").click();
+  await expect(settings.getByRole("table", { name: "What each kind of work asks of a model" })).toContainText("Translations");
+  const reported = settings.getByRole("table", { name: "What the server reports about its models" });
+  await expect(reported).toContainText("fake-chat:latest");
+  await expect(reported).not.toContainText("big-remote:cloud");
   await settings.getByRole("button", { name: "Save inference settings" }).click();
   await expect(page.getByRole("contentinfo", { name: "Status bar" })).toContainText("Chat: fake-chat:latest");
   const stored = await workbench.get<{ inference: { chat_model: string } }>("/api/settings");

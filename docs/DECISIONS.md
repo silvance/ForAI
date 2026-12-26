@@ -518,7 +518,7 @@ with the importer `litmus_export`.
 
 | # | Question | Working default |
 |---|----------|-----------------|
-| Q-01 | What is the exact Ollama tag and quantisation of the initial model ("Qwen4-35B-A3B")? A model of that size will not fit in the RTX 3060's 12 GB; Ollama will split it between GPU and CPU, so expect slow generation and choose the context window accordingly. | No model is hard-coded; the examiner picks from the models Ollama reports. |
+| Q-01 | What is the exact Ollama tag and quantisation of the initial model ("Qwen4-35B-A3B")? A model of that size will not fit in the RTX 3060's 12 GB; Ollama will split it between GPU and CPU, so expect slow generation and choose the context window accordingly. | No model is hard-coded; the examiner picks from the models Ollama reports. **Looked up on 26 December 2026:** the tag in Ollama's registry is `qwen4:35b-a3b` (also `qwen4`), Q4_K_M, a file of 34.4 GiB; `MODELS.md` §4. It has not been run with the workbench. |
 | Q-02 | Which embedding model will be staged offline? Multilingual case content argues for a multilingual model. Some models need query/document prefixes. | None preselected; prefixes are configurable and recorded with the index. |
 | Q-03 | Is exact vector search (D-03) acceptable, or is FAISS a firm requirement? | Exact search. |
 | Q-04 | For the LAN phase: which authentication method (local accounts, Windows/AD, client certificates)? Will several examiners work on the same case at once? | **Answered:** local accounts; several examiners may work on one case as long as that is documented. See D-34. |

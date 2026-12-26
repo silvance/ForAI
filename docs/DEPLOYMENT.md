@@ -260,6 +260,8 @@ you install):
 * **Choosing models.** Where the server says what a model can do, the workbench refuses
   a chat model that cannot chat, an embedding model that cannot embed, and "thinking" for
   a model without it (observed: the server answers such requests with HTTP 400 or 501).
+  What each kind of work asks of a model, and the models that were looked at, are in
+  `MODELS.md`.
 * Stopping an answer on AI Analysis closes the HTTP stream to the endpoint. A request of a
   batch task (names, ratings, translations, summaries, pictures) is not broken off: the job
   ends after it, and its reply is recorded. With the toy model a

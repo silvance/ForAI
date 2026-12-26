@@ -37,6 +37,10 @@ built"). Two ways to have one:
 * **Take the archive kept with a run of the project's `exe` check** (GitHub, Actions, the run of
   the commit you want, "ForAI-windows-x64"). It was built by the same script on a hosted machine
   from that commit.
+* **Take the archive of a release** (GitHub, Releases). It is the archive of such a run, published
+  by the run itself after it had used the program, and only where the tests of the same commit
+  had passed; the release names the commit by its tag. A release is never replaced: a later
+  version gets its own.
 
 Either way you have `ForAI-VERSION-windows-x64.zip` and, beside it, a file ending in `.sha256` with
 the SHA-256 of the archive. Write that value down on the machine that built or downloaded it.

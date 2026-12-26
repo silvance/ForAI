@@ -140,7 +140,9 @@ scripts/                    launch, offline bundle (build_offline_bundle.py; che
                             hours and runs when asked for (workflows/measure-at-size.yml);
                             the build of ForAI.exe and its use by a program on Windows on
                             every push (workflows/exe.yml, scripts/exe-check.py; the same
-                            check runs on a Linux build by hand)
+                            check runs on a Linux build by hand); started by hand with
+                            "release", that run publishes the archive it has just used
+                            (release-notes.md), never in place of an earlier one
 docs/                       design and user documentation
 ```
 
@@ -388,6 +390,15 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   `translations`, which holds what a run recorded in this case or the examiner wrote. The
   importer opens the one file and nothing it names. LITMUS is not public: its format is
   described here by its schema and by made-up files, and nothing of its code is copied.
+* The program names no model: not as a default, not on a page, not in a message. What each
+  kind of work asks of a model stands on the Settings page (`components/ModelGuide.tsx`) and
+  in `docs/MODELS.md`, word for word (`tests/test_documents_and_code.py`); change both, and
+  only to what the server does. A model is named in `docs/MODELS.md` alone, with the date it
+  was looked at, where each statement about it comes from, and whether it was run with the
+  workbench: "looked at" is not "tried", and neither is "best".
+* A release is published by the `exe` workflow from the archive that run built and used, of a
+  commit whose `tests` passed, as a pre-release until a person has started the program on a
+  workstation. Do not upload an archive built anywhere else, and do not replace a release.
 * What runs as `ForAI.exe` is `exe/entry.py` and the workbench, with no module of a build
   or test tool: `exe/build.py` refuses a folder that holds a module of anything but Python,
   the packages of the runtime lock and the workbench. A new option

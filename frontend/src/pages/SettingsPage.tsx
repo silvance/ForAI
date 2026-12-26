@@ -4,6 +4,7 @@ import { get, post, put } from "../api/client";
 import type { ExaminerProfile, InferenceSettings, ModelInfo } from "../api/types";
 import { ErrorNote, Note } from "../components/common";
 import { Icon } from "../components/Icon";
+import { ModelGuide } from "../components/ModelGuide";
 import { formatBytes } from "../lib/format";
 import type { ThemeChoice } from "../lib/theme";
 import { AccountsAdmin, announceWorkbenchLogChanged, OwnAccount } from "../components/Accounts";
@@ -386,6 +387,8 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
           </span>
         </div>
       </div>
+
+      <ModelGuide form={form} models={models} />
 
       <h3>Generation</h3>
       <div className="form-grid">

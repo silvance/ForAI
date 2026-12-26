@@ -1120,6 +1120,27 @@ details > summary {
   cursor: pointer;
   color: var(--text-2);
 }
+.model-guide {
+  margin: 10px 0 4px;
+}
+.model-guide > summary {
+  font-weight: 600;
+}
+.model-guide p,
+.model-guide ul {
+  max-width: 78ch;
+  margin: 8px 0;
+}
+.model-guide ul {
+  padding-left: 18px;
+}
+.model-guide .table-scroll {
+  margin: 8px 0;
+}
+.model-guide-note {
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+}
 .thinking {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
