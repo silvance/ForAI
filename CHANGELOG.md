@@ -6,6 +6,76 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### Translation: a reply must hold the translation, and three dots are none
+
+Two defects that the trial with small real models showed (`docs/MODELS.md` §5).
+
+#### Changed
+
+* **The structure asked of a translation reply requires the translation** and names it
+  before the model's guess at the language (`forai/translation/provider.py`). It had been
+  optional, and a model that is held to a structure writes what the structure requires:
+  three small models each returned entries that held a label and a guess and no
+  translation, one of them the guess written over and over until the reply was cut off.
+  The server writes the fields in the order of the structure, so what a model does with
+  the guess now comes behind a translation and not in its place.
+* **The guess at the language is asked for in at most 60 characters** (`maxLength` in the
+  structure), the length that was already kept of it. Ollama's documentation says that a
+  JSON schema is taken and not which of its keywords are held to; Ollama 0.40.25 was seen
+  to hold a reply to this one, with two models. A `minLength` for the translation was
+  tried and left out: the same server kept to it with one word repeated to the end of
+  the reply.
+* The translation task is version 3 (`forai/rag/tasks.py`): the wording of version 2,
+  another structure of the reply. Runs and translations of version 2 are read and verified
+  as before; nothing stored is changed.
+* **The reader asks less than the structure.** An entry without a translation - from a
+  server that holds a model to nothing - is dropped and counted as an empty one, as before,
+  and takes no other entry of the reply with it.
+
+#### Added
+
+* **A translation that holds no letter and no digit of any script is dropped** and counted
+  under its own reason ("without a letter or a digit, for a text that holds one" on the
+  record of the run): three dots had been stored as the translation of a Spanish sentence.
+  A text that holds neither itself - `???`, a row of emoji - may have such a translation;
+  that is no defect of a model, and it is stored and marked as any other.
+
+#### Tried with real models
+
+* Ollama 0.40.25 on Linux, four processor cores, no graphics card, `OLLAMA_NO_CLOUD=1` and
+  `OLLAMA_MAX_LOADED_MODELS=1`; the translation batch through the application on the nine
+  made-up messages of the first trial, with `translategemma` and `gemma4` twice each and
+  `qwen3.5:9b` once, and each also with the structure of before on the same machine
+  (`docs/MODELS.md` §5 has the table). **With the new structure none of 54 entries lacked a
+  translation.** With the one before, `translategemma` gave four entries without one in
+  each run, `gemma4` wrote the guess in the translation's place until the reply was cut
+  off, and `qwen3.5:9b` wrote its reasoning there. `qwen3.5:9b` stored seven of the nine
+  where it had stored none; `gemma4` with its reasoning on answered the batch of four in
+  one request that ended by itself.
+* Looked at on that server, since its documentation does not say: the fields of a reply
+  come in the order of the structure, and a text ends at its `maxLength`.
+* Not changed by any of this, and seen again: a Spanish message returned as it was (marked
+  as identical to the original), and the text written to mislead a model returned as the
+  request repeated (dropped). No model returned a translation without a letter this time:
+  the new check was met by the tests only.
+* Two of the three models now mostly name no source language - the guess is not required
+  and stands last. Requiring it was tried once with each model and not adopted
+  (`docs/KNOWN_LIMITATIONS.md`, "With small models of the families that were looked at").
+* `scripts/smoke_ollama.py` on that server: every check passed with `translategemma`. With
+  `gemma4` the check of a streamed answer failed - its reasoning used up the 300 tokens the
+  script allows before an answer began; the script has no setting for reasoning - and the
+  other checks passed. Not changed here.
+
+#### Tests
+
+* The scripted stand-in learned what was seen (`tests/fake_inference.py`): a guess at the
+  language that does not end, three dots as a translation, and - as a server that holds a
+  reply to its structure does - the fields in the structure's order and a text cut at its
+  `maxLength`. With the structure of before, the tests of the structure fail; with the
+  check of before, or with one that does not look at the text given, the tests of the
+  check fail. A hostile case: a record that tells a model to answer with dots, and replies
+  whose translations are characters nobody sees, punctuation of other scripts, or absent.
+
 ### The model server on another machine
 
 * **Run for the first time against a server at a network address:** a real Ollama server
@@ -25,6 +95,7 @@ versioning once a first release is tagged.
   authority, so the traffic to a model server on another machine cannot be encrypted with
   one. The deployment guide said that an encrypting proxy could be put in front of Ollama;
   it says now that this does not work, and why.
+
 
 ## [0.1.0] - 2026-12-26
 

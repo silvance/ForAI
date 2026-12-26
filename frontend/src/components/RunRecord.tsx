@@ -22,6 +22,7 @@ const DROPPED_LABEL: Record<string, string> = {
   unknown_priority: "with a priority that is not one of the three",
   over_limit: "beyond the number kept",
   empty: "empty",
+  no_letter: "without a letter or a digit, for a text that holds one",
   too_long: "longer than is kept",
   prompt_echo: "that repeated the workbench's own header or line marks instead of translating",
 };
