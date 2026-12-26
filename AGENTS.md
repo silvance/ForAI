@@ -380,6 +380,14 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   try it with (a longer text came back as invented words in a real model's descriptions). A description is an
   `ai_runs` row of kind `image_description` and nothing else: it is not put into the
   search index, and it is never given to a model.
+* Before a new capability is built, find out whether another application of the owner's
+  forensic software already provides it: look at the owner's other repositories, not at
+  this one alone, and say in the change description what was looked at. Where one does,
+  the workbench reads that application's documented, versioned export - as
+  `litmus_export` reads LITMUS's - and the capability is not built a second time without
+  the owner's explicit word. That holds for extending a capability another application
+  has as well. What is read is a format with a version: the importer names the versions
+  it reads and says so of any other.
 * The workbench has no OCR engine and reads no report of a forensic tool itself: LITMUS,
   the laboratory's other program, translates reports and reads text out of pictures, and
   the workbench imports its structured export (`litmus_export`, `docs/DECISIONS.md` D-39).
