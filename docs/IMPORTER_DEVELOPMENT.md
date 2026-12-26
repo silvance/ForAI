@@ -24,7 +24,7 @@ pictures (`DECISIONS.md` D-39); what that importer was tried with is said in
 | `docx_paragraphs` | 3 | a word-processor document (`.docx`, `.docm`): its paragraphs and table rows | `docx_paragraphs.py` (archive handling in `_ooxml.py`) |
 | `pdf_pages` | 3+pypdf-*n* | a PDF document: the text of each page | `pdf_pages.py`, and `_pdf_child.py` run as a separate process |
 | `image_files` | 4 | a picture file (PNG, JPEG, GIF, BMP, WebP, TIFF), or a ZIP archive of them: what each file says about itself | `image_files.py` (the formats in `_image.py`) |
-| `litmus_export` | 1 | a structured export of LITMUS (`Report.en.json`, schema 1.0.0): sources, conversations, messages and loose passages with the machine translation beside the original, attachments with the text read from pictures | `litmus_export.py` (the tokenizer of `json_generic.py`) |
+| `litmus_export` | 2 | a structured export of LITMUS (`Report.en.json`, schema 1.0.0): sources, conversations, messages and loose passages with the machine translation beside the original, attachments with the text read from pictures | `litmus_export.py` (the tokenizer of `json_generic.py`) |
 
 A version that ends in the version of a library (`+sqlite-3.45.1`, `+python-3.12.10`,
 `+pypdf-7.4.2`) belongs to an importer whose reading is done by that library and has
@@ -346,6 +346,42 @@ review added:
 * **Is a limit one that a test meets?** A mutation run (each limit set to a billion, each
   check removed, one at a time) found 13 changes of 30 that no test noticed. Do that run
   before calling an importer tested.
+
+The twelfth importer, `litmus_export`, was written with this list open, had fifty tests
+and had gone through 10,800 generated inputs with nothing broken. An independent review
+then found eleven things in it, and two of them in the JSON importer whose tokenizer it
+uses. They are kinds this list did not name:
+
+* **Is a place in the file ever named by a text made of its names?** A path made of keys
+  with a separator takes a key that holds the separator for two keys, and an empty key
+  for none: values of the export under `"reviewed.by"` and `""` were in no record. Ask
+  with the keys themselves (`_Scanner.scan(..., wanted=...)` gives them).
+* **Is a name counted like a value?** A limit on what is kept counted the values and not
+  their names, nor that there were many: twelve thousand names of 4,000 characters gave
+  a record of 48 MB. Count names, and count a short value as a number of characters at
+  least.
+* **Is something written out for values that give nothing?** The field view wrote the
+  path of every value, also of empty lists and nulls, and the search for lists of
+  records wrote the path of every key: one long name above many of them was copied
+  once for each. A name is put together where it is used. And what is held is added to
+  in steps that grow with it: a record of many short values was copied once for every
+  64 KiB of it.
+* **Does a list that the reader repeats into a warning have an end?** A warning named a
+  repeated key in full, three million characters of it.
+* **Is anything stored that a library worded?** The reason a parser gives for refusing a
+  text differs between versions of Python; a warning that repeats it makes the same
+  file give two outputs.
+* **Is everything that is not checked said?** An identifier that could not be made again
+  (no source, no place) passed without a word where one that differed was reported; a
+  record of one file in a conversation of another showed the one's name beside the
+  other's SHA-256.
+* **Is "more than" said at the limit, or beyond it?** With exactly as many as are kept,
+  nothing was left out, and the record said that something was.
+* **What does a reading that ends in an error leave unsaid?** What the file says about
+  itself was kept for a record at the end, which was never given.
+
+The mutation run was done again for it, each use of a limit changed by one: of 29
+changes, the four that no test noticed give the same output.
 
 ## The interface
 

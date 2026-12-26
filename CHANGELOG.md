@@ -75,8 +75,8 @@ added**, and the wrapper that had been begun was taken out again.
   answer, exports whose values do not agree with each other (a wrong identifier, a wrong
   count of messages, another schema) with the warnings that must follow, and hostile
   ones. The long run - 1,200 inputs of each family with each of three seeds, each read
-  in a second process too - ended with nothing broken, after it and the shorter runs
-  before it had found three defects: a count of messages was not compared when the
+  in a second process too, and done again after the review below - ended with nothing
+  broken, after it and the shorter runs before it had found three defects: a count of messages was not compared when the
   list of messages was empty; an attachment whose conversation was not kept for the join
   did not say that the name is missing; a record that repeats the beginning of another
   record's value did not say that it was cut.
@@ -96,6 +96,35 @@ added**, and the wrapper that had been begun was taken out again.
 * Adding a format changed the "damaged" inputs of the others (a damaged file can be
   spliced with a file of any format): the digests of the first inputs of three importers
   are new, and the damaged family was run again for every importer.
+* **An independent review of the importer found eleven things**, after its own tests and
+  the generated inputs had found nothing more; all are corrected, each with its smallest
+  input as a test (`docs/IMPORTER_DEVELOPMENT.md` names the kinds). Values of the export
+  under a name with a dot in it, or an empty name, were in no record: the tokenizer was
+  asked about a path made of the names, and is now asked with the names themselves. What
+  an export says about itself was limited by its values and not by their names or
+  number: both count now. A file that could not be read to its end lost what it says
+  about itself: the `export` record is given then too, and says that the file was not
+  read to its end. Problems in those values (bytes that are no UTF-8, a repeated key, a
+  value that is no JSON) were not said. A conversation whose identifier cannot be
+  computed again (no source, no place) passed without a word, and so did a record of
+  one file in a conversation of another. "More than 50,000" was said at exactly 50,000.
+  A warning repeated a key of any length, and one repeated the parser's own words, which
+  differ between versions of Python. `direction` is a field now, and the machine
+  translations of single passages are, where the message as a whole has none. Twenty-two
+  changes of a limit by one had not been noticed by any test: tests at the real values
+  for each, and the run done again (29 changes; the four not noticed give the same
+  output). The importer's version is 2.
+* **Two of the findings were the JSON importer's own**, and older than this work: with
+  one very long name above many keys, the search for lists of records wrote out the
+  path of every key, and the field view the path of every value that gives no field
+  (132 seconds for 5 MB; 10 now); and a record of many short values was copied once for
+  every 64 KiB of it (a record of 64 MB took 8 seconds). A path is now kept as its parts
+  and written out where it is used, and the tokenizer reads in steps that grow with
+  what it holds. What the JSON importer gives is unchanged (its tests of exactness and
+  the digests of its generated inputs are), so its version is.
+* A test of the search on Windows failed once for a reason of its own: the clock for
+  durations moves in steps of about 16 ms there, and the test waited 60 ms to exceed a
+  limit of 50. It waits four times the limit now; what it asserts is unchanged.
 * **Not shown:** an export of a real report, one made with a real translator or a real
   text recognition, or another version of LITMUS. Loose pictures and scanned PDFs, for
   which LITMUS writes no structured export, do not reach the workbench this way.

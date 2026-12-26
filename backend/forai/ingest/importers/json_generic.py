@@ -89,7 +89,10 @@ class _Scanner:
         self._binary.close()
 
     def _fill(self, size: int) -> None:
-        block = self._binary.read(size)
+        # As much again as is held, up to a limit: what is held is copied when more is added to
+        # it, and a record of many small values was copied once for every 64 KiB of it.
+        held = len(self._buf) - (self._pos if self._keep is None else min(self._pos, self._keep))
+        block = self._binary.read(max(size, min(held, 1 << 24)))
         self.bytes_read += len(block)
         if self._progress:
             self._progress(self.bytes_read)
@@ -140,14 +143,18 @@ class _Scanner:
 
     def scan(self, record_path: str | None, found: list[str] | None = None,
              max_tokens: int | None = None,
-             wanted: Callable[[str | None, str], bool] | None = None) -> Iterator[tuple[str, str]]:
+             wanted: Callable[[tuple[Any, ...], str], bool] | None = None) -> Iterator[tuple[str, str]]:
         """``wanted``: for an importer of one format made of JSON, which takes values at more
-        than one path - it is asked about the path of every value no deeper than
-        ``record_path`` is, and what begins there (``{``, ``[``, ``s``, ``x``), in place of the
-        comparison with that path."""
+        than one place - it is asked about every value no deeper than ``record_path`` is, in
+        place of the comparison with that path: with the key or the index at which each open
+        object and list stands, outermost first (the keys as the file writes them: a path
+        made of them with a separator would take a key that holds the separator for two),
+        and with what begins there (``{``, ``[``, ``s``, ``x``)."""
         max_depth = 12 if record_path is None else record_path.count(".") + 1
-        # One entry per open container: [kind, expect, child_prefix, key_or_index]
+        # One entry per open container: [kind, expect, child_prefix, key_or_index]. A prefix is
+        # kept as its parts (``_below``) and written out only where it is compared or given.
         stack: list[list[Any]] = []
+        looked_at: set[_Path] = set()       # the lists whose elements were seen to be objects
         top_expect = "value"
         depth = 0           # nesting inside the record being cut out
         pointer = ""
@@ -211,16 +218,22 @@ class _Scanner:
                 entry[3] = key
                 entry[1] = "colon"
                 if len(stack) <= max_depth:
-                    parent = stack[-2][2] if len(stack) > 1 else ""
-                    entry[2] = None if parent is None else (f"{parent}.{key}" if parent else key)
+                    parent = stack[-2][2] if len(stack) > 1 else _TOP
+                    entry[2] = None if parent is None else _below(parent, key)
             elif expect in ("value", "first"):
-                prefix = entry[2] if entry else ""
-                is_record = wanted(prefix, kind) if wanted is not None else (
-                    record_path is not None and prefix == record_path)
+                prefix: _Path | None = entry[2] if entry else _TOP
+                if wanted is not None:
+                    is_record = len(stack) <= max_depth and wanted(tuple(open_[3] for open_ in stack), kind)
+                else:
+                    is_record = (record_path is not None and prefix is not None
+                                 and prefix[0] == len(record_path) and _written(prefix) == record_path)
                 if kind in "{[":
                     if found is not None and kind == "{" and entry is not None \
-                            and entry[0] == "[" and prefix is not None and prefix not in found:
-                        found.append(prefix)
+                            and entry[0] == "[" and prefix is not None and prefix not in looked_at:
+                        looked_at.add(prefix)
+                        path = _written(prefix)
+                        if path not in found:
+                            found.append(path)
                         if len(found) >= 20:
                             return
                     if is_record:
@@ -228,9 +241,9 @@ class _Scanner:
                         self._keep = start
                         depth = 1
                     else:
-                        child: str | None = None
+                        child: _Path | None = None
                         if kind == "[" and prefix is not None and len(stack) < max_depth:
-                            child = f"{prefix}.item" if prefix else "item"
+                            child = _below(prefix, "item")
                         if len(stack) >= _MAX_OPEN:
                             raise _SyntaxError(f"more than {_MAX_OPEN:,} arrays and objects are open at once")
                         stack.append([kind, "first", child, 0 if kind == "[" else None])
@@ -247,6 +260,27 @@ class _Scanner:
                                    if expect == "end" else "a ',' or ':' is missing")
         if depth or stack or top_expect != "end":
             raise _SyntaxError("the document ends before it is complete")
+
+
+# The path of a value as the record path names it - the names above it with dots between -
+# kept as (its length, the path above, the last name): written out for every key, one long
+# name above many keys was copied once for each of them.
+_Path = tuple[int, Any, str]
+_TOP: _Path = (0, None, "")
+
+
+def _below(above: _Path, name: str) -> _Path:
+    if above[0] == 0:           # nothing stands before the first name, and none before a name
+        return (len(name), None, name)      # that follows an empty one: as the paths always were
+    return (above[0] + 1 + len(name), above, name)
+
+
+def _written(path: _Path | None) -> str:
+    names = []
+    while path is not None:
+        names.append(path[2])
+        path = path[1]
+    return ".".join(reversed(names))
 
 
 def _pointer(stack: list[list[Any]]) -> str:
@@ -317,33 +351,37 @@ def view_of(record: Any) -> tuple[dict[str, str], bool]:
             raise _Full
         out[unique] = text
 
-    def walk(value: Any, prefix: str, depth: int) -> None:
+    # The name of a value is put together when the value is given, not before: one long name
+    # above many values that give nothing (empty lists, nulls) was written out for each of
+    # them, and a record of five megabytes took twenty seconds.
+    def walk(value: Any, above: tuple[str, ...], length: int, depth: int) -> None:
         if isinstance(value, (dict, Pairs)) and value and depth < _FLATTEN_DEPTH:
             for key, item in (value if isinstance(value, Pairs) else value.items()):
                 segment = str(key) if key != "" else "(empty key)"
-                if len(prefix) + len(segment) > _VIEW_LIMIT:
+                if length + len(segment) > _VIEW_LIMIT:
                     raise _Full
-                walk(item, f"{prefix}.{segment}" if prefix else segment, depth + 1)
+                walk(item, (*above, segment), length + len(segment) + (1 if above else 0), depth + 1)
         elif isinstance(value, list) and not isinstance(value, Pairs) and value and all(
                 not isinstance(v, (dict, list)) for v in value):
-            put(prefix, ", ".join(t for t in (_text(v) for v in value) if t is not None))
+            put(".".join(above), ", ".join(t for t in (_text(v) for v in value) if t is not None))
         else:
             text = _text(value)
             if text is not None and not (isinstance(value, (dict, list)) and not value):
-                put(prefix, text)
+                put(".".join(above), text)
 
     try:
-        walk(record, "", 0)
+        walk(record, (), 0, 0)
     except _Full:
         return out, True
     return out, False
 
 
-def parse_record(text: str, locator: str) -> RawRecord:
-    """Parse the text of one record. Raises ``ValueError`` if it is not valid JSON."""
+def loaded(text: str) -> tuple[Any, list[str], list[str]] | str:
+    """The value that the text of one record holds, the keys an object in it repeats (in the
+    order they are met) and the constants in it that are no JSON; or, as text, why the record
+    is kept unparsed. Raises ``ValueError`` if the text is not valid JSON."""
     if text.count("[") + text.count("{") > _MAX_NESTING and _nesting(text) > _MAX_NESTING:
-        return _unparsed(text, locator, f"nested more than {_MAX_NESTING} levels deep; "
-                         "kept as unparsed text")
+        return f"nested more than {_MAX_NESTING} levels deep; kept as unparsed text"
     duplicates: dict[str, None] = {}        # in the order they are met
     constants: list[str] = []
 
@@ -366,10 +404,19 @@ def parse_record(text: str, locator: str) -> RawRecord:
         value = json.loads(text, object_pairs_hook=pairs, parse_int=RawNumber,
                            parse_float=RawNumber, parse_constant=constant)
     except RecursionError:
-        return _unparsed(text, locator, "nested too deeply to be read; kept as unparsed text")
+        return "nested too deeply to be read; kept as unparsed text"
+    return value, list(duplicates), constants
+
+
+def parse_record(text: str, locator: str) -> RawRecord:
+    """Parse the text of one record. Raises ``ValueError`` if it is not valid JSON."""
+    read = loaded(text)
+    if isinstance(read, str):
+        return _unparsed(text, locator, read)
+    value, duplicates, constants = read
     warnings = [] if isinstance(value, (dict, Pairs)) else ["record is not a JSON object"]
     if duplicates:
-        shown = ", ".join(repr(replace_surrogates(k)) for k in list(duplicates)[:5])
+        shown = ", ".join(repr(replace_surrogates(k)) for k in duplicates[:5])
         warnings.append(f"an object repeats a key ({shown}): every value is kept in the stored "
                         "record; in the field list the later ones have a numeric suffix")
     if constants:

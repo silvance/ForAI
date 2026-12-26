@@ -465,7 +465,23 @@ def test_an_export_that_ends_early_gives_what_it_held_and_then_says_so(tmp_path:
         for item in LITMUS.iter_records(cut, {}):
             got.append(item)
     assert "JSON parse error near character" in str(caught.value)
-    assert [r.locator for r in got] == ["source:1", "conversation:1", "record:1", "record:2"]
+    assert [r.locator for r in got] == ["source:1", "conversation:1", "record:1", "record:2", "export"]
+    # What the export says about itself before that place is given too (a review found it in no
+    # record), and nothing is concluded from a file that was not read to its end.
+    itself = got[-1]
+    assert itself.fields["notice"] == NOTICE and itself.fields["html_sha256"] == sha("the copy")
+    assert itself.warnings[0].startswith("the file was not read to its end (the import says why)")
+    assert not any("has no" in w or "message(s)" in w for w in itself.warnings)
+    assert itself.warnings[-1].startswith(
+        "read from the export: sources 1, conversations 1, messages and passages 2."
+    )
+    # Cut before a list begins: that the list is missing is not known, and not said.
+    got = []
+    with pytest.raises(ImportError_):
+        for item in LITMUS.iter_records(put(tmp_path, whole[: whole.index('"conversations"')]), {}):
+            got.append(item)
+    assert [r.locator for r in got] == ["source:1", "export"]
+    assert not any("has no" in w for w in got[-1].warnings) and len(got[-1].warnings) == 2
 
 
 def test_options_are_refused(tmp_path: Path) -> None:
@@ -618,7 +634,8 @@ def test_one_of_the_lists_twice_ends_the_reading(tmp_path: Path) -> None:
     with pytest.raises(ImportError_, match="the export has 'messages' twice"):
         for item in LITMUS.iter_records(put(tmp_path, twice), {}):
             got.append(item)
-    assert [r.locator for r in got] == ["source:1", "conversation:1", "record:1"]
+    assert [r.locator for r in got] == ["source:1", "conversation:1", "record:1", "export"]
+    assert got[-1].warnings[0].startswith("the file was not read to its end")
 
 
 def test_a_list_that_is_missing_or_is_no_list_is_said_in_the_exports_record(tmp_path: Path) -> None:
@@ -944,9 +961,54 @@ def test_as_many_sources_and_conversations_as_are_known_to_the_records_and_one_m
     assert "source_sha256" not in messages[1].fields
     assert messages[1].warnings[0].startswith("names a source the export does not list before it")
     assert itself.warnings[0] == (
-        "more than 50,000 sources and conversations: the names of the later ones "
+        "more than 50,000 sources and conversations: the names of the 1 later ones "
         "are not repeated in the records that refer to them"
     )
+    # Exactly as many as are known is not more (a review found it said so).
+    lines[limit + 1 : limit + 4] = [
+        '], "conversations": [], "messages": [',
+        json.dumps(record(last_known, 1)),
+    ]
+    lines[limit] = lines[limit].rstrip(",")
+    for item in LITMUS.iter_records(put(tmp_path, "\n".join(lines)), {}):
+        itself = item
+    assert itself.locator == "export" and not any("more than" in w for w in itself.warnings)
+    assert itself.warnings[-1].startswith("read from the export: sources 50,000, ")
+
+
+def test_as_many_conversations_as_are_known_and_one_more(tmp_path: Path) -> None:
+    limit = litmus_export.MAX_KNOWN
+    src = source()
+    lines = [
+        '{"schema_version": "1.0.0", "exporter": "LITMUS", "id_scheme": "litmus-id/1", "sources": ['
+        + json.dumps(src)
+        + '], "conversations": ['
+    ]
+    first = conversation(src, 1, "T1", 0)
+    template = json.dumps(first)
+
+    def box(place: int) -> dict[str, Any]:
+        return conversation(src, place, f"T{place}", 0)
+
+    for place in range(1, limit + 1):  # with the source: one more than are known
+        made = box(place)
+        entry = template.replace(first["conversation_id"], made["conversation_id"]).replace(
+            '"T1"', f'"T{place}"'
+        )
+        lines.append(entry + ("," if place < limit else ""))
+    lines.append('], "messages": [')
+    lines.append(
+        json.dumps(record(src, 1, inside=box(limit - 1)))
+        + ","
+        + json.dumps(record(src, 2, inside=box(limit)))
+    )
+    lines.append("]}")
+    messages = [
+        r for r in LITMUS.iter_records(put(tmp_path, "\n".join(lines)), {}) if r.fields["type"] == "message"
+    ]
+    assert messages[0].fields["conversation"] == f"T{limit - 1}" and messages[0].warnings == []
+    assert "conversation" not in messages[1].fields
+    assert messages[1].warnings[0].startswith("names a conversation the export does not list before it")
 
 
 def test_what_waits_for_its_place_is_limited_and_the_rest_comes_in_the_order_of_the_file(
@@ -991,20 +1053,35 @@ def test_what_an_export_says_about_itself_is_kept_as_far_as_a_limit(tmp_path: Pa
         exported_at_utc=...,
         warnings=...,
     )
-    used = sum(
-        len(json.dumps(value))
+    used = len("remark") + sum(
+        max(litmus_export.OWN_VALUE_AT_LEAST, len(key) + len(json.dumps(value)))
         for key, value in base.items()
         if key not in ("sources", "conversations", "messages")
     )
     fits = read(put(tmp_path, dict(base, remark="r" * (limit - used - 2))))[-1]
     assert len(dict(fits.original)["remark"]) == limit - used - 2
     assert not any("about itself" in w for w in fits.warnings)
-    over = read(put(tmp_path, dict(base, remark="r" * (limit - used - 1), after="still kept")))[-1]
-    assert "remark" not in dict(over.original) and dict(over.original)["after"] == "still kept"
+    over = read(put(tmp_path, dict(base, remark="r" * (limit - used - 1), after="x")))[-1]
+    assert "remark" not in dict(over.original) and dict(over.original)["after"] == "x"
     assert over.warnings[0] == (
-        "'remark' is longer than this importer keeps of what an export says about "
-        "itself (4,194,304 characters in all): it is not in the export's record"
+        "'remark' is more than this importer keeps of what an export says about itself "
+        "(4,194,304 characters in all, names and values): it is not in the export's record"
     )
+    # A name counts as a value does (a review found that names did not, and the record grew with the file).
+    room = limit - (used - len("remark"))  # for a name and its value "0"
+    named = read(put(tmp_path, {**base, "n" * (room - 1): 0}))[-1]
+    assert len(dict(named.original)) == len(dict(fits.original)) and named.warnings == fits.warnings
+    named = read(put(tmp_path, {**base, "n" * room: 0}))[-1]
+    assert len(dict(named.original)) == len(dict(fits.original)) - 1
+    assert "is more than this importer" in named.warnings[0]
+    # And every value as a number of characters at least, however short it is.
+    least = litmus_export.OWN_VALUE_AT_LEAST
+    assert least == 64
+    room //= least
+    many = read(put(tmp_path, {**base, **{f"k{n}": 0 for n in range(room + 2)}}))[-1]
+    kept = [key for key in dict(many.original) if key.startswith("k")]
+    assert kept == [f"k{n}" for n in range(room)]
+    assert sum("is more than this importer" in w for w in many.warnings) == 2
 
 
 def test_problems_of_the_whole_export_are_named_as_far_as_a_limit_and_counted_beyond(tmp_path: Path) -> None:
@@ -1155,4 +1232,221 @@ def test_an_export_imported_through_the_server(env: Any) -> None:
     stored = json.loads(WRITTEN_BY_LITMUS.read_text(encoding="utf-8"))
     one = env.ok(env.client.get(f"/api/cases/{case}/artifacts/{by['record:4']['id']}"))
     assert one["original"] == stored["messages"][3]
-    assert one["dataset"]["importer"] == "litmus_export" and one["dataset"]["importer_version"] == "1"
+    assert one["dataset"]["importer"] == "litmus_export" and one["dataset"]["importer_version"] == "2"
+
+
+# --- what an independent review found, each with its smallest input --------------------------------------
+
+_BEGINS = '{"schema_version":"1.0.0","exporter":"LITMUS","id_scheme":"litmus-id/1"'
+_ENDS = ',"sources":[],"conversations":[],"messages":[]}'
+
+
+def test_a_value_of_the_export_is_kept_whatever_its_name_is(tmp_path: Path) -> None:
+    # A name with a dot in it, an empty name, a name like the path of an element: each was lost
+    # or given under a name the file does not have.
+    text = (
+        _BEGINS
+        + ',"reviewed.by":"X","":["D",5],"a.b":[{"x":"Z"}],"sources.item":"S","messages/0":"M","item":"I"'
+        + _ENDS
+    )
+    itself = read(put(tmp_path, text))
+    assert [r.locator for r in itself] == ["export"]
+    stored = as_json(itself[0].original)
+    assert stored == {
+        "schema_version": "1.0.0",
+        "exporter": "LITMUS",
+        "id_scheme": "litmus-id/1",
+        "reviewed.by": "X",
+        "": ["D", 5],
+        "a.b": [{"x": "Z"}],
+        "sources.item": "S",
+        "messages/0": "M",
+        "item": "I",
+    }
+    assert json.loads(itself[0].fields["other_values"]) == {
+        key: value for key, value in stored.items() if key not in ("schema_version", "exporter", "id_scheme")
+    }
+    assert len(itself[0].warnings) == 1  # what was read, and nothing else
+
+
+def test_what_is_unusual_about_a_value_of_the_export_is_said(tmp_path: Path) -> None:
+    path = tmp_path / "Report.en.json"
+    path.write_bytes(
+        _BEGINS.encode()
+        + b',"notice":"caf\xe9","x":{"v":NaN,"a":1,"a":2},"\\ud800":1,"\\ud801":2,"half":"\\ud83d","deep":'
+        + b"[" * 300
+        + b"]" * 300
+        + _ENDS.encode()
+    )
+    itself = read(path)[-1]
+    assert itself.fields["notice"] == "caf\ufffd"
+    assert itself.warnings[:-1] == [
+        "'notice' contains U+FFFD: bytes that could not be decoded were replaced, or the source already "
+        "contained this character",
+        "'x' an object repeats a key ('a'): every value is kept in the stored record",
+        "'x' non-standard value NaN (not valid JSON); stored as text",
+        "'half' contains an unpaired UTF-16 surrogate escape (for example half of an emoji): kept as "
+        "written in the stored record, shown as U+FFFD",
+        "'deep' is kept as text: nested more than 200 levels deep",
+    ]
+    # Two names that are each half a character are two names, and stay as the file writes them.
+    assert '"\\ud800":1,"\\ud801":2' in dumps_preserving(itself.original)
+    assert dict(itself.original)["deep"] == {"_raw_json": "[" * 300 + "]" * 300}
+
+
+def test_what_is_said_about_an_element_does_not_grow_with_a_name_in_it(tmp_path: Path) -> None:
+    src = source()
+    long = "K" * 100_000
+    text = json.dumps(record(src, 1))[:-1] + f', "more": {{"{long}": 1, "{long}": 2}}}}'
+    got = read(
+        put(tmp_path, json.dumps(export([src]))[:-1].replace('"messages": []', f'"messages": [{text}]') + "}")
+    )
+    message = next(r for r in got if r.fields["type"] == "message")
+    assert message.warnings[0] == (
+        "an object repeats a key ('" + "K" * 40 + "\u2026'): every value is kept in the stored record"
+    )
+    assert max(len(w) for w in message.warnings) < 200
+    # Five of the names are given, and that there are more.
+    for count, more in ((5, ""), (6, " and more")):
+        twice = ", ".join(f'"k{n}": 1, "k{n}": 2' for n in range(count))
+        text = json.dumps(record(src, 1))[:-1] + f', "more": {{{twice}}}}}'
+        whole = json.dumps(export([src]))[:-1].replace('"messages": []', f'"messages": [{text}]') + "}"
+        message = next(r for r in read(put(tmp_path, whole)) if r.fields["type"] == "message")
+        assert message.warnings[0] == (
+            "an object repeats a key ('k0', 'k1', 'k2', 'k3', 'k4'" + more + "): every value is kept in the "
+            "stored record"
+        )
+
+
+def test_an_element_that_is_no_json_is_said_in_the_same_words_by_every_python(tmp_path: Path) -> None:
+    # The parser's own reason is worded by its version: it is not part of what is stored.
+    text = _BEGINS + ',"sources":[{"a":1,}],"conversations":[],"messages":[]}'
+    first = read(put(tmp_path, text))[0]
+    assert first.fields == {"type": "not read", "_raw_json": '{"a":1,}'}
+    assert first.warnings == [
+        "not read as schema 1.0.0 describes this kind of element: not valid JSON; kept as unparsed text"
+    ]
+
+
+def test_a_conversation_whose_identifier_cannot_be_made_again_says_so(tmp_path: Path) -> None:
+    src = source()
+    no_place = conversation(src, 1, sequence=None, conversation_id="0" * 32)
+    no_source = conversation(src, 2, source_id=None, sequence=None, conversation_id="1" * 32)
+    proper = conversation(src, 3)
+    got = read(put(tmp_path, export([src], [no_place, no_source, proper], [])))
+    by = {r.locator: r for r in got}
+    assert by["conversation:1"].warnings == [
+        "conversation_id is not looked at: the export gives no place in its source for this conversation"
+    ]
+    assert by["conversation:2"].warnings == [
+        "conversation_id is not looked at: the export gives no source for this conversation"
+    ]
+    assert by["conversation:3"].warnings == []
+
+
+def test_a_record_between_two_sources_says_so(tmp_path: Path) -> None:
+    one, two = source(1), source(2)
+    of_two = conversation(two, 1, "Of the second file", 1)
+    elsewhere = record(one, 1, inside=of_two)
+    elsewhere["source_locator"]["source_file"] = "C:/elsewhere/Other.html"
+    proper = record(two, 1, inside=of_two)
+    got = read(put(tmp_path, export([one, two], [of_two], [elsewhere, proper])))
+    by = {r.locator: r for r in got}
+    assert by["record:1"].fields["source_file"] == "C:/elsewhere/Other.html"
+    assert by["record:1"].fields["source_sha256"] == one["sha256"]
+    assert by["record:1"].warnings == [
+        "names another file (source_file) than the path of the source it names: the SHA-256 given here "
+        "is that source's",
+        "is in a conversation that names another source than this record does",
+    ]
+    assert by["record:2"].warnings == []
+
+
+def test_direction_and_the_passages_of_a_record_that_is_not_marked_as_a_whole(tmp_path: Path) -> None:
+    src = source()
+    marked = record(src, 1, "你好", english="<zh: 你好>", direction="outgoing")
+    # Not marked as a whole, with one passage a machine translated and one it did not.
+    partly = record(src, 2, "你好\nOK", direction="incoming")
+    partly["passages"] = [passage_of("你好", "<zh: 你好>"), passage_of("OK", None)]
+    # A passage that carries a text in the place of a translation without the mark is no translation.
+    unmarked = record(src, 3, "Привет")
+    unmarked["passages"] = [dict(passage_of("Привет", None), translated_text="Привет")]
+    got = read(put(tmp_path, export([src], [], [marked, partly, unmarked])))
+    one, two, three = (r for r in got if r.fields["type"] == "message")
+    assert one.fields["direction"] == "outgoing" and two.fields["direction"] == "incoming"
+    assert "direction" not in three.fields
+    assert (
+        one.fields["machine_translated_text"] == "<zh: 你好>"
+        and "machine_translated_passages" not in one.fields
+    )
+    assert (
+        two.fields["machine_translated_passages"] == "<zh: 你好>"
+        and "machine_translated_text" not in two.fields
+    )
+    assert "machine_translated_passages" not in three.fields and "machine_translated_text" not in three.fields
+    assert "direction" in litmus_export.FIELDS
+    assert any(
+        "machine_translated_passages where the message as a whole has none" in note
+        for note in LITMUS.preview(put(tmp_path, export([src], [], [marked])), {}).notes
+    )
+
+
+def test_each_list_given_as_a_field_at_its_limit_and_one_more(tmp_path: Path) -> None:
+    # A review changed each use of the limit by one in a copy, and no test saw it for these.
+    limit = litmus_export.MAX_ITEMS
+    src = source()
+    cut = "longer than this importer gives as a field ({}): only the beginning is given and searchable there"
+    for count, said in ((limit, False), (limit + 1, True)):
+        box = conversation(src, 1, fields=[[f"n{n}", "v"] for n in range(count)])
+        message = record(src, 1, attachments=[attachment(f"{n}.pic") for n in range(count)])
+        data = export(
+            [src],
+            [box],
+            [message],
+            settings={f"s{n}": True for n in range(count)},
+            software=[{"name": f"p{n}", "version": "1"} for n in range(count)],
+        )
+        got = {r.locator: r for r in read(put(tmp_path, data))}
+        shown = min(count, limit)
+        assert got["conversation:1"].fields["box"].split("\n") == [f"n{n}: v" for n in range(shown)]
+        assert (cut.format("box") in " ".join(got["conversation:1"].warnings)) is said
+        assert got["record:1"].fields["attachment_names"].split("; ") == [f"{n}.pic" for n in range(shown)]
+        assert (cut.format("attachment_names") in " ".join(got["record:1"].warnings)) is said
+        assert got["export"].fields["settings"].split("\n") == [f"s{n}: true" for n in range(shown)]
+        assert got["export"].fields["software"].split("\n") == [f"p{n} 1" for n in range(shown)]
+        assert (cut.format("settings, software") in " ".join(got["export"].warnings)) is said
+
+
+def test_a_name_repeated_into_other_records_at_its_limit_and_one_more(tmp_path: Path) -> None:
+    limit = litmus_export.MAX_REPEATED
+    repeats = "repeats only the first 300 characters of what another record holds whole ({})"
+    for length, said in ((limit, False), (limit + 1, True)):
+        src = source(file_name="f" * length)
+        # Two participants, joined by two characters.
+        box = conversation(src, 1, "T", 1, participants=["a" * (length - 3), "b"])
+        got = {r.locator: r for r in read(put(tmp_path, export([src], [box], [record(src, 1, inside=box)])))}
+        assert got["conversation:1"].fields["source_file"] == "f" * limit + ("\u2026" if said else "")
+        assert (repeats.format("source_file") in got["conversation:1"].warnings) is said
+        assert got["record:1"].fields["participants"] == ("a" * (length - 3) + "; b")[:limit] + (
+            "\u2026" if said else ""
+        )
+        assert (repeats.format("participants") in got["record:1"].warnings) is said
+
+
+def test_how_far_into_a_file_it_is_looked_for_what_it_is(tmp_path: Path) -> None:
+    head = litmus_export._HEAD
+    assert head == 256 * 1024
+    # Recognised by what stands in the beginning of the file, to its last byte and not behind it.
+    says = b'"exporter": "LITMUS", "schema_version": "'
+    for room, recognised in ((head - 1 - len(says), True), (head - len(says), False)):
+        begins = b"{" + b" " * room + says + b'1.0.0", "id_scheme": "litmus-id/1", "messages": []}'
+        assert len(begins) > head
+        assert (LITMUS.sniff(tmp_path / "x.json", begins) is not None) is recognised
+    # Read as an export if the object begins there, and refused as none if it does not.
+    for room, taken in ((head - 1, True), (head, False)):
+        path = tmp_path / "Report.en.json"
+        path.write_bytes(b" " * room + (_BEGINS + _ENDS).encode())
+        if taken:
+            assert [r.locator for r in read(path)] == ["export"]
+        else:
+            assert "it is not a JSON object written in UTF-8" in refused(path)

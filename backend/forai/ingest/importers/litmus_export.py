@@ -38,9 +38,9 @@ from pathlib import Path
 from typing import Any
 
 from forai.ingest.base import Importer, ImportError_, Preview, ProgressFn, RawRecord, SniffResult
-from forai.ingest.importers.json_generic import _Scanner, _SyntaxError, _unparsed, parse_record
+from forai.ingest.importers.json_generic import _Scanner, _SyntaxError, _unparsed, loaded
 from forai.ingest.registry import register
-from forai.util import Pairs, RawNumber, dumps_preserving, replace_surrogates
+from forai.util import Pairs, RawNumber, dumps_preserving, has_surrogate, replace_surrogates
 
 SCHEMA = "1.0.0"
 EXPORTER = "LITMUS"
@@ -54,7 +54,9 @@ MAX_ATTACHMENTS = 5_000             # attachments of one record given as records
 MAX_REPEATED = 300                  # characters of a value repeated into the records that refer to it
 MAX_KNOWN = 50_000                  # sources and conversations kept for the records that refer to them
 MAX_WAITING = 32 * 1024 * 1024      # characters of sources and conversations held back for their place
-MAX_ABOUT_ITSELF = 4 * 1024 * 1024  # characters of what the export says about itself, kept for its record
+MAX_ABOUT_ITSELF = 4 * 1024 * 1024  # characters of what the export says about itself, kept for its record:
+                                    # names and values, and no value counted as less than ...
+OWN_VALUE_AT_LEAST = 64
 MAX_NOTES = 20                      # of each kind of problem of the whole export, how many are named
 _HEAD = 256 * 1024                  # bytes looked at to see whether this is such an export
 
@@ -65,7 +67,7 @@ _ELSEWHERE = "the JSON importer reads any JSON file"
 # Every name this importer gives a field, in the order of the field list. The names are
 # its own: nothing in the file names a field.
 FIELDS = (
-    "type", "conversation", "sender", "recipients", "participants",
+    "type", "conversation", "sender", "recipients", "direction", "participants",
     "timestamp_utc", "timestamp_original", "zone",
     "text", "machine_translated_text", "detected_language", "translation_status", "translation_model",
     "attachment_names", "export_warnings",
@@ -210,6 +212,54 @@ _RECORD: dict[str, Check] = {
     "warnings": _texts}
 
 
+# --- the JSON of one element ---------------------------------------------------------------------------
+
+def _surrogate_in(value: Any) -> bool:
+    """Whether a name or a text anywhere in a value holds half of a surrogate pair."""
+    work = [value]
+    while work:
+        item = work.pop()
+        if isinstance(item, str):
+            if not isinstance(item, RawNumber) and has_surrogate(item):
+                return True
+        elif isinstance(item, Pairs):
+            for key, child in item:
+                work.append(key)
+                work.append(child)
+        elif isinstance(item, dict):
+            work.extend(item)
+            work.extend(item.values())
+        elif isinstance(item, list):
+            work.extend(item)
+    return False
+
+
+def _parsed(text: str) -> tuple[Any, list[str]] | str:
+    """The value of an element or of a value of the export, and what is unusual about its JSON;
+    or, as text, why it is not read. Raises ``ValueError`` for what is not JSON. (The JSON
+    importer's reading without its list of fields, which this importer does not use: making
+    it wrote the path of every value, and one long name above many values took minutes.)"""
+    read = loaded(text)
+    if isinstance(read, str):
+        return read
+    value, duplicates, constants = read
+    said = []
+    if duplicates:
+        shown = ", ".join(repr(_beginning(replace_surrogates(key), 40)) for key in duplicates[:5])
+        said.append(f"an object repeats a key ({shown}{' and more' if len(duplicates) > 5 else ''}): "
+                    "every value is kept in the stored record")
+    if constants:
+        said.append(f"non-standard value {', '.join(sorted(set(constants)))} (not valid JSON); "
+                    "stored as text")
+    if "\\u" in text and _surrogate_in(value):
+        said.append("contains an unpaired UTF-16 surrogate escape (for example half of an emoji): kept as "
+                    "written in the stored record, shown as U+FFFD")
+    if "\ufffd" in text:
+        said.append("contains U+FFFD: bytes that could not be decoded were replaced, or the source already "
+                    "contained this character")
+    return value, said      # (each of a length that does not depend on the file)
+
+
 # --- one record's fields -------------------------------------------------------------------------------
 
 class _View:
@@ -263,6 +313,7 @@ class _Source:
     sha256: str
     occurrence: str
     name: str
+    path: bytes             # a digest of the path the export gives it: what a record of it names
     waiting: RawRecord | None = None
 
 
@@ -281,9 +332,13 @@ def _beginning(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "\u2026"
 
 
-def _key(pointer: str) -> str:
-    """The key of a value directly in the export, from the pointer the scanner gives."""
-    return pointer.removeprefix("json:/").replace("~1", "/").replace("~0", "~")
+def _digest(text: str) -> bytes:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+
+
+def _name(key: str) -> str:
+    """A key of the export as it is shown in a note."""
+    return repr(_beginning(replace_surrogates(key), 60))
 
 
 class _Reading:
@@ -301,6 +356,8 @@ class _Reading:
         self.present: set[str] = set()              # lists the file has, an empty one too
         self.notes: list[str] = []                  # what is wrong with the export as a whole
         self.left_out = 0                           # notes beyond what is named one by one
+        self.not_known = 0                          # sources and conversations beyond those kept
+        self.at: tuple[str | None, Any] = (None, "")    # where the value stands that is cut out now
         self.checked = False
 
     # -- the beginning -------------------------------------------------------------------------------
@@ -331,23 +388,30 @@ class _Reading:
         else:
             self.left_out += 1
 
-    def keep(self, key: str, text: str, pointer: str) -> None:
+    def keep(self, key: str, text: str) -> None:
         """A value the export holds directly: kept for its own record."""
-        if key in self.named:
-            self.note(f"the export has {_beginning(replace_surrogates(key), 60)!r} twice: the first is given "
-                      "under its name, the later one with the other values")
-        if len(text) > self.about_room:
-            self.note(f"{_beginning(replace_surrogates(key), 60)!r} is longer than this importer keeps of "
-                      f"what an export says about itself ({MAX_ABOUT_ITSELF:,} characters in all): it is "
-                      "not in the export's record")
+        size = max(OWN_VALUE_AT_LEAST, len(key) + len(text))
+        if size > self.about_room:
+            self.note(f"{_name(key)} is more than this importer keeps of what an export says about itself "
+                      f"({MAX_ABOUT_ITSELF:,} characters in all, names and values): it is not in the "
+                      "export's record")
             return
-        self.about_room -= len(text)
+        if key in self.named:
+            self.note(f"the export has {_name(key)} twice: the first is given under its name, the later one "
+                      "with the other values")
+        self.about_room -= size
         self.named.add(key)
         try:
-            value = parse_record(text, pointer).original
+            read = _parsed(text)
         except ValueError:
-            value = {"_raw_json": text}
-        self.about.append((key, value))
+            read = "not valid JSON"
+        if isinstance(read, str):
+            self.note(f"{_name(key)} is kept as text: {read.removesuffix('; kept as unparsed text')}")
+            self.about.append((key, {"_raw_json": text}))
+            return
+        for each in read[1]:
+            self.note(f"{_name(key)} {each}")
+        self.about.append((key, read[0]))
 
     # -- the three lists -----------------------------------------------------------------------------
 
@@ -360,20 +424,20 @@ class _Reading:
             yield _not_read(text, locator, f"longer than {MAX_ELEMENT:,} characters")
             return
         try:
-            parsed = parse_record(text, locator)
-        except ValueError as exc:
-            yield _not_read(text, locator, f"not valid JSON ({exc})")
+            read = _parsed(text)
+        except ValueError:
+            # (Not with the reason the parser gives: that is worded by the version of Python.)
+            yield _not_read(text, locator, "not valid JSON")
             return
-        value = parsed.original
+        if isinstance(read, str):
+            yield _not_read(text, locator, read)        # nested too deeply to be read
+            return
+        value, notes = read
         spec = {"sources": _SOURCE, "conversations": _CONVERSATION, "messages": _RECORD}[array]
-        if type(value) is dict and "_raw_json" in value and len(value) == 1 and parsed.warnings:
-            yield _not_read(text, locator, parsed.warnings[0])       # nested too deeply to be read
-            return
         reason = _wrong(value, spec)
         if reason is not None:
             yield _not_read(text, locator, reason)
             return
-        notes = [warning for warning in parsed.warnings if warning != "record is not a JSON object"]
         unknown = [key for key in value if key not in spec]
         if unknown:
             shown = ", ".join(repr(_beginning(replace_surrogates(key), 40)) for key in unknown[:5])
@@ -386,19 +450,23 @@ class _Reading:
         else:
             yield from self._record(value, locator, notes)
 
-    def wanted(self, prefix: str | None, kind: str) -> bool:
+    def wanted(self, keys: tuple[Any, ...], kind: str) -> bool:
         """Which values are cut out of the file: every element of the three lists, and every other
-        value the export holds directly (one of the three that is no list is such a value)."""
-        if not prefix:              # deeper than the lists' elements, or the export itself
+        value the export holds directly (one of the three that is no list is such a value). Asked
+        with the keys as the file writes them, whatever characters they hold."""
+        if not keys:                # the export itself
             return False
-        if "." in prefix:
-            return prefix.endswith(".item") and prefix[:-5] in _ARRAYS
-        if prefix in _ARRAYS and kind == "[":
-            if prefix in self.present:
-                raise ImportError_(f"the export has {prefix!r} twice: nothing behind the first is read "
-                                   f"({_ELSEWHERE})")
-            self.present.add(prefix)
-            return False
+        if len(keys) == 1:
+            key = keys[0]
+            if key in _ARRAYS and kind == "[":
+                if key in self.present:
+                    raise ImportError_(f"the export has {key!r} twice: nothing behind the first is read "
+                                       f"({_ELSEWHERE})")
+                self.present.add(key)
+                return False
+            self.at = (None, key)
+            return True
+        self.at = (keys[0], keys[1])    # only the three lists are gone into: an element of one
         return True
 
     def _holds(self, record: RawRecord, size: int) -> bool:
@@ -431,11 +499,14 @@ class _Reading:
             record.warnings.append("the export names a source with this identifier before: what refers to "
                                    "it is given the first one's name and SHA-256")
         elif len(self.sources) + len(self.conversations) < MAX_KNOWN:
-            known = _Source(value["sha256"], str(value["occurrence"]), value["file_name"][:MAX_REPEATED + 1])
+            known = _Source(value["sha256"], str(value["occurrence"]), value["file_name"][:MAX_REPEATED + 1],
+                            _digest(value["relative_path"]))
             self.sources[ident] = known
             if self._holds(record, size):
                 known.waiting = record
                 return
+        else:
+            self.not_known += 1
         yield record
 
     def _conversation(self, value: dict[str, Any], locator: str, notes: list[str],
@@ -465,6 +536,9 @@ class _Reading:
         elif value["source_id"] is not None and source is None:
             notes.append("names a source the export does not list before it: its identifier is not "
                          "looked at, and the source's name is not repeated here")
+        else:
+            lacks = "no source" if source is None else "no place in its source"
+            notes.append(f"conversation_id is not looked at: the export gives {lacks} for this conversation")
         record = RawRecord(locator, view.fields, value, notes + view.warnings())
         ident = value["conversation_id"]
         if ident in self.conversations:
@@ -480,6 +554,8 @@ class _Reading:
             if self._holds(record, size):
                 known.waiting = record
                 return
+        else:
+            self.not_known += 1
         if source is not None and source.waiting is not None:
             yield self._released(source)
         yield record
@@ -515,6 +591,7 @@ class _Reading:
                          "name and participants are not repeated here")
         view.put("sender", value["sender"])
         view.lines("recipients", value["recipients"], "; ")
+        view.put("direction", value["direction"])
         view.put("timestamp_utc", value["timestamp_utc"])
         view.put("timestamp_original", value["timestamp_original"])
         view.put("zone", value["timezone"])
@@ -524,6 +601,9 @@ class _Reading:
             # nothing, it repeats the original in this place.
             view.put("machine_translated_text", value["translated_text"])
             view.put("translation_model", value["translation_model"])
+        if "machine_translated_text" not in view.fields:
+            # A record that is not marked so as a whole can hold passages that are.
+            view.lines("machine_translated_passages", _marked(value["passages"]))
         view.put("detected_language", value["detected_language"])
         view.put("translation_status", value["translation_status"])
         attachments = value["attachments"]
@@ -550,6 +630,11 @@ class _Reading:
             if made != value["record_id"]:
                 notes.append("record_id is not what its file's SHA-256, its occurrence and the record's "
                              f"place give under {ID_SCHEME} (that is {made})")
+            if _digest(value["source_locator"]["source_file"]) != source.path:
+                notes.append("names another file (source_file) than the path of the source it names: the "
+                             "SHA-256 given here is that source's")
+        if conversation is not None and conversation.source_id != value["source_id"]:
+            notes.append("is in a conversation that names another source than this record does")
         expected = value["record_id"] if kind == "message" else None
         if value["message_id"] != expected:
             notes.append("message_id is not the record's identifier" if kind == "message"
@@ -583,10 +668,7 @@ class _Reading:
             view.put("ocr_status", ocr["status"])
             view.put("ocr_problem", ocr["problem"])
             view.put("text_read_from_picture", ocr["text"])
-            view.lines("machine_translated_passages",
-                       [passage["translated_text"] for passage in ocr["passages"]
-                        if passage["machine_translation"] is True
-                        and passage["translated_text"] is not None])
+            view.lines("machine_translated_passages", _marked(ocr["passages"]))
         view.put("source_reference", attachment["source_reference"])
         view.put("path_from_html", attachment["path_from_html"])
         view.put("size_bytes", attachment["size_bytes"])
@@ -612,20 +694,26 @@ class _Reading:
             if conversation.waiting is not None:
                 yield self._released(conversation)
 
-    def end(self) -> Iterator[RawRecord]:
+    def end(self, whole: bool = True) -> Iterator[RawRecord]:
+        """What is left to give: what waited, and the export's own record. ``whole``: whether the
+        file was read to its end - what is missing, and how many messages a conversation has,
+        is known only then."""
         self.check()
         yield from self.still_waiting()
-        for array in _ARRAYS:
+        if not whole:
+            self.note("the file was not read to its end (the import says why): this is what the export "
+                      "says about itself before that place, and nothing is said here of what is missing")
+        for array in _ARRAYS if whole else ():
             if array not in self.present and array not in self.named:
                 self.note(f"the export has no {array}")
-        if "messages" in self.present:          # (an empty list too: then no message names any)
+        if whole and "messages" in self.present:    # (an empty list too: then no message names any)
             for ident, conversation in self.conversations.items():
                 if conversation.counted and conversation.met != conversation.said:
                     self.note(f"conversation {ident} says {conversation.said:,} message(s); the export "
                               f"holds {conversation.met:,} that name it")
-        if len(self.sources) + len(self.conversations) >= MAX_KNOWN:
-            self.note(f"more than {MAX_KNOWN:,} sources and conversations: the names of the later ones are "
-                      "not repeated in the records that refer to them")
+        if self.not_known:
+            self.note(f"more than {MAX_KNOWN:,} sources and conversations: the names of the "
+                      f"{self.not_known:,} later ones are not repeated in the records that refer to them")
         yield self._itself()
 
     def _itself(self) -> RawRecord:
@@ -660,6 +748,12 @@ class _Reading:
         return RawRecord("export", view.fields, Pairs(self.about), notes + view.warnings())
 
 
+def _marked(passages: list[dict[str, Any]]) -> list[str]:
+    """The translations of the passages that the export marks as a machine's."""
+    return [passage["translated_text"] for passage in passages
+            if passage["machine_translation"] is True and passage["translated_text"] is not None]
+
+
 def _not_read(text: str, locator: str, why: str) -> RawRecord:
     """An element that is not what the schema describes: kept as text, with the reason."""
     record = _unparsed(text, locator, f"not read as schema {SCHEMA} describes this kind of element: {why}; "
@@ -677,21 +771,21 @@ def _read(path: Path, progress: ProgressFn | None) -> Iterator[RawRecord]:
     reading = _Reading()
     scanner = _Scanner(path, "utf-8", progress)
     try:
-        for pointer, text in scanner.scan("export.item", wanted=reading.wanted):
-            key = _key(pointer)
-            array, _, index = key.partition("/")
-            if array in _ARRAYS and index.isascii() and index.isdigit() and pointer.count("/") == 2:
-                yield from reading.element(array, int(index) + 1, text)
+        for _pointer, text in scanner.scan("export.item", wanted=reading.wanted):
+            array, at = reading.at
+            if array is None:
+                reading.keep(at, text)
             else:
-                reading.keep(key, text, pointer)
+                yield from reading.element(array, at + 1, text)
         yield from reading.end()
     except _SyntaxError as exc:
-        reading.check()     # what is not such an export at all is said first
-        yield from reading.still_waiting()      # what was read is given before the file is refused
+        # What is not such an export at all is said first; then what was read is given, with
+        # what the export says about itself up to there, before the file is refused.
+        yield from reading.end(whole=False)
         raise ImportError_(f"JSON parse error near character {scanner.offset():,}: {exc}") from exc
     except ImportError_:
         if reading.checked:
-            yield from reading.still_waiting()
+            yield from reading.end(whole=False)
         raise
     finally:
         scanner.close()
@@ -699,7 +793,7 @@ def _read(path: Path, progress: ProgressFn | None) -> Iterator[RawRecord]:
 
 class LitmusExportImporter(Importer):
     name = "litmus_export"
-    version = "1"
+    version = "2"       # 1 lost values of the export under some names, and said less (CHANGELOG)
     label = "LITMUS structured export (JSON, schema 1.0.0)"
     extensions = (".json",)
 
@@ -730,7 +824,10 @@ class LitmusExportImporter(Importer):
         notes = ["What this export calls a translation is an unreviewed machine translation made by LITMUS. "
                  "It is given in machine_translated_text, beside the original in text; what LITMUS read from "
                  "a picture is in text_read_from_picture, in a record of its own.",
-                 "Only this file is read: the translated copy and the pictures it names are not opened."]
+                 "Only this file is read: the translated copy and the pictures it names are not opened.",
+                 "The passages of a message are not records of their own: their machine translations are in "
+                 "machine_translated_passages where the message as a whole has none, and their languages and "
+                 "translation models are in the stored record only."]
         return Preview(fields=list(FIELDS), records=records, options=opts, notes=notes)
 
     def iter_records(self, path: Path, options: dict[str, Any],

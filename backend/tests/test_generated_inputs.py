@@ -368,6 +368,35 @@ GROWING: dict[str, tuple[str, str, Callable[[int], bytes], int]] = {
         ),
         1000,
     ),
+    # Three that an independent review of the export's importer found; two are the JSON importer's own.
+    "values that give no field under one long name": (
+        "json_generic",
+        "a.json",
+        lambda n: b'[{"' + b"K" * (50 * n) + b'": {' + b",".join(b'"%d": []' % i for i in range(n)) + b"}}]",
+        20000,
+    ),
+    "short texts of one record": (
+        "json_generic",
+        "a.json",
+        lambda n: b'[{"a": [' + b",".join([b'"' + b"s" * 998 + b'"'] * n) + b"]}]",
+        8000,
+    ),
+    "values that give no field under one long name in a message of an export": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of(
+            [_SRC],
+            [],
+            [plain_message(_SRC, 1, **{"K" * (50 * n): {str(i): [] for i in range(n)}})],
+        ),
+        20000,
+    ),
+    "short values an export gives about itself": (
+        "litmus_export",
+        "a.json",
+        lambda n: export_of([_SRC], [], [], **{f"k{i}": 0 for i in range(n)}),
+        30_000,     # (four times as many are more than are kept)
+    ),
     "values an export gives about itself": (
         "litmus_export",
         "a.json",

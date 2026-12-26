@@ -352,7 +352,9 @@ def test_a_scan_stopped_while_an_expression_is_prepared_says_so(env, synthetic_d
             self.pattern = compiled(*given)
 
         def search(self, text: str, **more: Any) -> Any:
-            time.sleep(0.06)                     # preparing, which the time limit does not see
+            # Preparing, which the time limit does not see. Four times the limit: on Windows the
+            # clock moves in steps of about 16 ms, and a wait of 60 ms was once read as under 50.
+            time.sleep(0.2)
             return self.pattern.search(text, **more)
 
     monkeypatch.setattr(search.regex, "compile", Slow)

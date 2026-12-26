@@ -319,7 +319,13 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   so also: a record is limited as a whole, not value by value; a value the file writes
   once and the importer repeats into many records is cut; a name from a file never
   takes one of the importer's own field names; and each limit has a test at its real
-  value (change the constant in a copy and see a test fail).
+  value (change the constant in a copy and see a test fail). A fourth review, of an
+  importer written with all of that in view, found more: a place in a file is asked
+  about by its keys, never by a path made of them with a separator; a name counts
+  against a limit like a value; nothing is written out for a value that gives nothing;
+  a warning has a length that does not depend on the file and holds no text that a
+  library worded; what could not be checked is said like what was checked and differs.
+  Have an importer reviewed by someone who did not write it before it is called done.
   Where a library does the reading and its versions differ (`sqlite3`, `html.parser`,
   `pypdf`), the importer's `version` names the library's.
 * A new importer gets its three families of generated inputs (`tests/generated_inputs/`:
@@ -542,7 +548,9 @@ is not finished because it works on Linux.
   there (`forai.db.connect` does; open a database through it); and sorted `Path`s are in
   another order there than sorted names, because a Windows path is compared without
   regard to upper and lower case (`ForAI.exe` stood behind `docs` in the list of the
-  program's folder): what must be the same on both is sorted as text; and the hosted machine's
+  program's folder): what must be the same on both is sorted as text; and the clock for
+  durations moves in steps of about 16 ms there under Python 3.12 (a wait of 60 ms was
+  read as under 50), so a test leaves several steps between a time and its limit; and the hosted machine's
   system volume, where the temporary folder is, flushes ten or more times slower than
   its other volume: a job that writes batch after batch to places all over an index
   took 7 to 22 times as long there with SQLite's small log (open the case with

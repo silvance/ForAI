@@ -882,6 +882,19 @@ unless configured.
   The stored record holds what the export holds, whatever the fields are cut to. The
   importer alone read an export of 100,000 messages (155 MiB) at roughly 4,000 records
   a second on the development machine, holding 12 MiB; not measured on Windows.
+  **One element of the largest size takes far more memory than its length** while it is
+  read: a message of 30 MB made of fifteen million numbers took 1.8 GB (measured by a
+  review on Linux), because every value becomes an object; the JSON importer, whose
+  records may be eight times as long, is no different. What the export says about itself
+  is kept as far as 4 MiB of names and values (a value counted as 64 characters at
+  least) and the rest is named in the `export` record, not stored. Of what the schema
+  names, these are in the stored record only and in no field: the passages of a message
+  one by one (their machine translations are a field where the message as a whole has
+  none), the language and the translation model of a passage, the anchors of passages.
+  A conversation for which the export gives no source or no place in it has an
+  identifier that cannot be computed again; the record says so. If the file cannot be
+  read to its end, what was read is imported, with an `export` record that says so, and
+  the import ends as failed.
 * **The PDF reader runs as a separate process** which the import ends if it gives
   nothing for 180 seconds - for the document's description, or for one page. A very
   slow machine or an enormous single page can reach that limit on a harmless file.

@@ -184,7 +184,7 @@ def _record(
         "found_by": rng.choice(("source-info-block", "sender-line")) if message else None,
         "sender": _maybe(rng, 2) if message else None,
         "recipients": [_said(rng, 2) for _ in range(rng.choice((0, 0, 1, 3)))] if message else [],
-        "direction": None,
+        "direction": rng.choice((None, None, "incoming", "outgoing")) if message else None,
         "timestamp_original": _maybe(rng, 1) if message else None,
         "timestamp_utc": "2021-03-14T09:15:07Z" if stamp else None,
         "timezone": rng.choice(("UTC+0", "UTC+3", None)) if message else None,
@@ -200,7 +200,14 @@ def _record(
         "machine_translation": machine,
         "translation_model": "Argos Translate (made up)" if machine else None,
         "html_anchor": f"litmus-msg-{own}" if message else rng.choice((None, "litmus-p4")),
-        "passages": [_passage(rng, _said(rng, 2), state == "translated")] if state != "none" else [],
+        # (A record that is not marked as translated as a whole can hold a passage that is.)
+        "passages": [
+            _passage(
+                rng, _said(rng, 2), state == "translated" or (state != "incomplete" and rng.random() < 0.3)
+            )
+        ]
+        if state != "none"
+        else [],
         "attachments": [_attachment(rng, number) for number in range(rng.choice((0, 0, 0, 1, 2)))],
         "warnings": [_said(rng, 2) for _ in range(rng.choice((0, 0, 1, 2)))],
     }
@@ -274,6 +281,7 @@ def _of_record(
         out.put("participants", "; ".join(inside["participants"]), repeated=True)
     out.put("sender", value["sender"])
     out.lines("recipients", value["recipients"], "; ")
+    out.put("direction", value["direction"])
     out.put("timestamp_utc", value["timestamp_utc"])
     out.put("timestamp_original", value["timestamp_original"])
     out.put("zone", value["timezone"])
@@ -281,6 +289,11 @@ def _of_record(
     if value["machine_translation"]:
         out.put("machine_translated_text", value["translated_text"])
         out.put("translation_model", value["translation_model"])
+    if not (value["machine_translation"] and value["translated_text"]):
+        out.lines(
+            "machine_translated_passages",
+            [p["translated_text"] for p in value["passages"] if p["machine_translation"]],
+        )
     out.put("detected_language", value["detected_language"])
     out.put("translation_status", value["translation_status"])
     out.lines("attachment_names", [each["file_name"] for each in value["attachments"]], "; ")
@@ -588,6 +601,7 @@ def hostile(rng: Random) -> Made:
             "a long title over many messages",
             "a long sender over many attachments",
             "values of the export itself",
+            "names of the export's own values",
             "one key of the export many times",
             "elements that are no objects",
             "nested in an element",
@@ -658,6 +672,17 @@ def hostile(rng: Random) -> Made:
             "messages": [],
         }
         first = 2
+    elif kind == "names of the export's own values":
+        names = ["", "a.b", "sources.item", "messages/0", "/0", "item", "\ud800", "\ud801", "~1", "K" * n]
+        rng.shuffle(names)
+        body = {
+            **head,
+            **{name: rng.choice(("v", ["D", Number("5")], {"": {"x": []}}, [], None)) for name in names},
+            "sources": [src],
+            "conversations": [],
+            "messages": [message(1)],
+        }
+        first = 3
     elif kind == "one key of the export many times":
         body = (
             '{"schema_version":"1.0.0","exporter":"LITMUS","id_scheme":"litmus-id/1",'
