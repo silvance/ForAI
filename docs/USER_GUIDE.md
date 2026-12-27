@@ -1,6 +1,6 @@
 # User guide
 
-For examiners using ForAI Workbench 0.1.0. Read `KNOWN_LIMITATIONS.md` first: this software
+For examiners using ForAI Workbench 0.2.0. Read `KNOWN_LIMITATIONS.md` first: this software
 has **not** been validated for casework, and everything a language model writes is a lead to
 check, never a finding.
 

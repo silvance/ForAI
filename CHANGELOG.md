@@ -6,6 +6,15 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+The second version that is published, again as the folder with `ForAI.exe` and as a
+pre-release. **It is made for one Windows workstation**: the workbench, the browser and the
+model server on the same machine, which is how it starts as it is unpacked. What it holds
+for a model server on another machine is below and is switched off; that arrangement was
+run on one development machine, never across two, and suiting the workbench to use over a
+local network is the work of a later version.
+
 ### The model server on another machine
 
 * **Run for the first time against a server at a network address:** a real Ollama server

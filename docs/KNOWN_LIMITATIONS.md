@@ -1,6 +1,6 @@
 # Known limitations
 
-Version 0.1.0 (Phases 1 to 4). This list is meant to be complete and unflattering. If you find
+Version 0.2.0 (Phases 1 to 4). This list is meant to be complete and unflattering. If you find
 something that belongs here and is missing, that is a defect in this document.
 
 ## Status of the software as a whole
@@ -11,6 +11,13 @@ something that belongs here and is missing, that is a defect in this document.
   forensic soundness or evidentiary reliability. There is a procedure with which a
   laboratory compares its installation with known answers (`VALIDATION.md`); what it does
   not cover is listed under "The validation procedure" below.
+* **This version is made for one Windows workstation that stands alone**: the workbench,
+  the browser and the model server on the same machine. A model server on another machine,
+  and several examiners at one workbench, are in it, switched off, and tried only as the
+  rows below say. Nothing was measured or arranged for use over a local network (how long
+  a request takes across one, what several workstations asking one model server do to each
+  other, how a workstation learns that the server is busy); that is left for a later
+  version.
 * **No compatibility with any forensic product is claimed.** The importers read file
   formats ("Ingestion" below lists them), not the layout of any tool. They were developed
   against files this project generates, and a handful written by two office and picture

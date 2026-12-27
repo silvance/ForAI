@@ -5,6 +5,10 @@ A second way to put the workbench on a Windows workstation, beside the offline b
 is installed, no Python has to be on the machine, and nothing is asked of a network. An examiner
 starts it with a double click.
 
+As it is unpacked it is the workbench for this one machine: it answers this machine only
+and asks a model server on this machine only. Anything else is a setting that is switched
+off (`docs/DEPLOYMENT.md`).
+
 It is the same workbench. What differs is how it gets there and what can be looked at afterwards
 (see "This folder or the offline bundle" below). The model server (Ollama) and the models are
 not part of it, as they are not part of the bundle: `docs/DEPLOYMENT.md`.
@@ -50,7 +54,7 @@ the SHA-256 of the archive. Write that value down on the machine that built or d
 On the workstation:
 
 ```
-powershell -Command "(Get-FileHash -Algorithm SHA256 ForAI-0.1.0-windows-x64.zip).Hash"
+powershell -Command "(Get-FileHash -Algorithm SHA256 ForAI-0.2.0-windows-x64.zip).Hash"
 ```
 
 The value must be the one you wrote down (Windows shows it in capital letters). If it is not, the
