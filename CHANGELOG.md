@@ -69,7 +69,7 @@ local network is the work of a later version.
   * Not built: a certificate of the workbench's own shown to the server; the reading of
     revocation lists.
 
-### A test that depended on the machine's speed
+### Two failed checks on the hosted Windows machine before this version was published
 
 * The test that the process which reads a PDF ends with its import looked for the first sign
   of that process at a moment it took for late enough. On the hosted Windows machine, with
@@ -77,6 +77,12 @@ local network is the work of a later version.
   the test failed; nothing of the program had changed. The test waits for the sign now, and
   for a second one just before the import is left, and says no as before when the process
   lives on (tried by taking its ending out).
+* In the next run there, the browser of the browser tests could not send one request to the
+  workbench: `net::ERR_NO_BUFFER_SPACE`, in the last of the 48 tests, which the guard of
+  those tests reports like any other error on a page. The same job, started again on the
+  same commit, passed. The cause was not found. It is not the number of connections: the
+  whole suite opens 362 on the machine, counted on Linux, and Windows has some 16,000 to
+  give. No test was changed for it, and none is repeated by itself (`retries: 0`).
 
 ## [0.1.0] - 2026-12-26
 

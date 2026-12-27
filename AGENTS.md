@@ -584,7 +584,12 @@ is not finished because it works on Linux.
   took 7 to 22 times as long there with SQLite's small log (open the case with
   `bulk=True` for such a job, as an import does), and a time measured there is that
   volume's, so measure on both (`measure-at-size.yml`, input `folder`) before
-  concluding anything about Windows.
+  concluding anything about Windows; and a sign that another process lives is waited for,
+  never looked for once (the file a process marks was there and empty when a test looked
+  right after the first page); and the browser there once could not send a request
+  (`net::ERR_NO_BUFFER_SPACE`, the last browser test) where the same commit passed when
+  the job was started again: the whole suite opens some 360 local connections, so that
+  is the machine's. Say so where it is seen, and change no test for it.
 * Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
   text file; no file kept open across a rename, delete or case export (Windows refuses
   those while a handle or a memory map is open); read-only files need `force_rmtree`;
