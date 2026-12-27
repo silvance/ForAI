@@ -69,6 +69,15 @@ local network is the work of a later version.
   * Not built: a certificate of the workbench's own shown to the server; the reading of
     revocation lists.
 
+### A test that depended on the machine's speed
+
+* The test that the process which reads a PDF ends with its import looked for the first sign
+  of that process at a moment it took for late enough. On the hosted Windows machine, with
+  the commit that set this version, the sign's file was there and empty at that moment, and
+  the test failed; nothing of the program had changed. The test waits for the sign now, and
+  for a second one just before the import is left, and says no as before when the process
+  lives on (tried by taking its ending out).
+
 ## [0.1.0] - 2026-12-26
 
 The first version that is published: the folder with `ForAI.exe` as an archive, as a

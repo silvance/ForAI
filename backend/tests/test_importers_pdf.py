@@ -762,10 +762,22 @@ def test_the_reader_ends_when_its_input_ends_also_behind_a_launcher(pages_of, tm
     monkeypatch.setattr(pdf_pages, "_CHILD", launcher)
     records = PDF.iter_records(path, {})
     assert [next(records).fields.get("text") for _ in range(2)] == [None, "quick"]
+
+    def more_than(marks: int) -> int:
+        """Waits for a mark behind those seen, and gives how many there are."""
+        until = time.monotonic() + 20.0
+        while (now := alive.stat().st_size if alive.exists() else 0) <= marks and time.monotonic() < until:
+            time.sleep(0.05)
+        return now
+
+    # The reading process is seen to be alive while the import is under way, and once more
+    # just before the import is left. It is waited for, not assumed: on the hosted Windows
+    # machine the file was once there and empty when the first page had been read.
+    first = more_than(0)
+    assert first > 0 and more_than(first) > first
     records.close()                 # as the pipeline does when an import is cancelled
     assert len(readings) == 1 and readings[0].process.poll() is not None
 
-    assert alive.stat().st_size > 0
     time.sleep(1.0)
     before = alive.stat().st_size
     time.sleep(1.0)
