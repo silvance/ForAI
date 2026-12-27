@@ -69,7 +69,10 @@ local network is the work of a later version.
   * Not built: a certificate of the workbench's own shown to the server; the reading of
     revocation lists.
 
-### Two failed checks on the hosted Windows machine before this version was published
+### Three failed checks on the hosted machines before this version was published
+
+Three runs of the checks one after another, one failed check in each, each another one. The
+program was the same in all three.
 
 * The test that the process which reads a PDF ends with its import looked for the first sign
   of that process at a moment it took for late enough. On the hosted Windows machine, with
@@ -83,6 +86,16 @@ local network is the work of a later version.
   same commit, passed. The cause was not found. It is not the number of connections: the
   whole suite opens 362 on the machine, counted on Linux, and Windows has some 16,000 to
   give. No test was changed for it, and none is repeated by itself (`retries: 0`).
+* In the run after that, on the hosted Linux machine, the test that one more tracked change
+  in a paragraph of a Word document costs the same however many came before found 20,000
+  changes 8.9 times as slow as 5,000, where it allows 8. The importer was not slower. Under
+  that machine's Python 3.12, with the suite that runs before the test, the interpreter
+  went through all of memory two or three times in every reading of 20,000 and not once in
+  the fastest reading of 5,000: 0.40 against 0.06 seconds here, and 0.21 against 0.05
+  without that. The test measures a reading without it now, with the limit it had, and
+  fails as before when the authors of the changes are compared with each other again
+  (tried under Python 3.12 and 3.13). The other tests that compare times were not looked at
+  for the same.
 
 ## [0.1.0] - 2026-12-26
 

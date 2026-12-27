@@ -4,6 +4,7 @@ document says about itself, and an archive that is treated as hostile."""
 from __future__ import annotations
 
 import bz2
+import gc
 import hashlib
 import json
 import lzma
@@ -974,10 +975,21 @@ def test_one_more_change_costs_the_same_however_many_came_before(document) -> No
         body = "<w:p>" + "".join(f'<w:ins w:author="a{i}"><w:r><w:t>x</w:t></w:r></w:ins>'
                                  for i in range(n)) + "</w:p>"
         path = document(body, name=f"authors{n}.docx")
-        started = time.perf_counter()
-        (record,) = text_of(path)
+        # The interpreter does not tidy memory while a reading is measured. A full pass
+        # of that came twice or three times in every reading of 20,000 and in none of
+        # the fastest of 5,000 (Python 3.12, with the suite before this test): 0.40
+        # against 0.06 seconds for work that is 0.21 against 0.05 without it. What it
+        # costs depends on what the whole run holds, not on what the importer does.
+        gc.collect()
+        gc.disable()
+        try:
+            started = time.perf_counter()
+            (record,) = text_of(path)
+            took = time.perf_counter() - started
+        finally:
+            gc.enable()
         assert len(record.fields["changes_by"].splitlines()) == n
-        return time.perf_counter() - started
+        return took
 
     seconds(100)
     # The least of three for each size: one reading is what the machine did meanwhile as

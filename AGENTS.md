@@ -313,7 +313,9 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   `part_options`.
 * An importer measures while it reads (a value, a record and the number of its values,
   each against a limit, as the data arrives), stays linear in its input (a test reads n
-  and 4n of the worst case), lets nothing but `ImportError_` out, yields what it read
+  and 4n of the worst case, and where it compares times it switches the interpreter's
+  tidying of memory off for the reading: a full pass came in every large reading and in
+  no small one), lets nothing but `ImportError_` out, yields what it read
   before it raises, and gives no name from a file (character set, collation) to a
   lookup that depends on the machine. `docs/IMPORTER_DEVELOPMENT.md` lists what a
   review found in six importers that had tests; read it before writing a seventh.

@@ -34,9 +34,10 @@ work of a later version. `docs/DEPLOYMENT.md` has the steps as far as they were 
 This archive was built on a hosted Windows Server machine from the commit of this release, and a
 program used it there before it was published: the comparison of the files with their list, a
 start, the refusal of a second copy, accounts, and the validation run by the program itself. The
-tests of the same commit passed on Windows and Linux. In the two runs before it, one check each
-failed on the hosted Windows machine - a test that depended on the machine's speed, which was
-changed, and a network error of the browser there, which did not come again: `CHANGELOG.md`.
+tests of the same commit passed on Windows and Linux. In the three runs before it, one check
+each failed on the hosted machines - two tests that depended on the machine and not on the
+program, which were changed, and a network error of the browser on Windows, which did not come
+again: `CHANGELOG.md`.
 
 No person has started it with a double click on a screen. It has not been run on Windows 10 or
 11, on a workstation, or beside a laboratory's virus scanner, and not with a model of the size
