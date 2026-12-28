@@ -4,7 +4,10 @@
 # runs when asked for, and when this file is changed. No time fails it; a request that fails
 # does. The figures are in the job's output and in the file it keeps. Asked for by hand it
 # can be given a smaller case, a part of the embedding, another value of import_wal_mb and a
-# folder on another volume of the machine, to see what each of them changes there.
+# folder on another volume of the machine, to see what each of them changes there - and an
+# earlier commit, which is then measured on the same machine before this one and once more
+# after it: two machines of this kind differ by a third for the same code, so only that
+# says what a change of the code changed (.github/scripts/compare-figures.py).
 name: measure at size
 
 on:
@@ -21,6 +24,9 @@ on:
         default: ""
       folder:
         description: a folder on the volume to measure (empty - the temporary folder of the system)
+        default: ""
+      before:
+        description: a commit to measure on the same machine before this one and again after it (empty - none)
         default: ""
   push:
     paths:
@@ -63,16 +69,36 @@ jobs:
           EMBED: ${{ inputs.embed }}
           WAL_MB: ${{ inputs.wal_mb }}
           FOLDER: ${{ inputs.folder }}
+          BEFORE: ${{ inputs.before }}
+          KEPT: ${{ runner.temp }}
         run: |
           $more = @()
           if ($env:EMBED) { $more += "--embed", $env:EMBED }
           if ($env:WAL_MB) { $more += "--wal-mb", $env:WAL_MB }
           if ($env:FOLDER) { $more += "--data-dir", $env:FOLDER }
-          python ../scripts/measure_case.py --records $env:RECORDS --repeats 3 --where --json "${{ runner.temp }}\figures.json" @more
+          if ($env:BEFORE) {
+            git fetch --quiet --depth 1 origin $env:BEFORE
+            if ($LASTEXITCODE -ne 0) { throw "the commit to compare with could not be fetched" }
+            git worktree add --quiet "$env:KEPT\before" FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { throw "the commit to compare with could not be checked out" }
+            "`n=== the earlier commit ==="
+            python "$env:KEPT\before\scripts\measure_case.py" --records $env:RECORDS --repeats 3 --where --json "$env:KEPT\figures-before.json" @more
+            if ($LASTEXITCODE -ne 0) { throw "the measurement of the earlier commit failed" }
+            "`n=== this commit ==="
+          }
+          python ../scripts/measure_case.py --records $env:RECORDS --repeats 3 --where --json "$env:KEPT\figures.json" @more
+          if ($LASTEXITCODE -ne 0) { throw "the measurement failed" }
+          if ($env:BEFORE) {
+            "`n=== the earlier commit once more ==="
+            python "$env:KEPT\before\scripts\measure_case.py" --records $env:RECORDS --repeats 3 --where --json "$env:KEPT\figures-again.json" @more
+            if ($LASTEXITCODE -ne 0) { throw "the second measurement of the earlier commit failed" }
+            "`n=== side by side ==="
+            python ../.github/scripts/compare-figures.py "before=$env:KEPT\figures-before.json" "after=$env:KEPT\figures.json" "again=$env:KEPT\figures-again.json"
+          }
       - name: Keep the figures
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: figures-windows
-          path: ${{ runner.temp }}/figures.json
+          path: ${{ runner.temp }}/figures*.json
           if-no-files-found: warn
