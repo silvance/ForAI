@@ -127,6 +127,38 @@ def test_json_duplicate_keys_keep_every_value(tmp_path: Path) -> None:
         assert any("repeats a key ('a', 'b')" in w for w in records[0].warnings)
 
 
+def test_json_a_warning_about_repeated_keys_does_not_grow_with_a_key(tmp_path: Path) -> None:
+    """Named whole: a key of a million characters, written twice, gave a warning of a million."""
+    begins = "an object repeats a key ("
+    ends = ("): every value is kept in the stored record; in the field list the later ones have a "
+            "numeric suffix")
+    long = "K" * 1_000_000
+    text = f'{{"{long}":1,"{long}":2}}'
+    for (record,) in (js(tmp_path, f"[{text}]"), js(tmp_path, text + "\n", "x.jsonl")):
+        assert record.warnings == [begins + "'" + "K" * 40 + "\u2026'" + ends]
+        assert len(record.warnings[0]) == 167
+        # Nothing but the warning is cut: the key is whole in the stored record and before its values.
+        assert stored(record) == text and record.fields == {long: "1", long + "_2": "2"}
+    # The limits themselves: a key of 40 characters is given whole, and five keys are named.
+    for size, shown in ((40, "k" * 40), (41, "k" * 40 + "\u2026")):
+        (record,) = js(tmp_path, f'{{"{"k" * size}":1,"{"k" * size}":2}}')
+        assert record.warnings == [begins + repr(shown) + ends]
+    for count, more in ((5, ""), (6, " and more")):
+        (record,) = js(tmp_path, "{" + ",".join(f'"k{n}":1,"k{n}":2' for n in range(count)) + "}")
+        assert record.warnings == [begins + "'k0', 'k1', 'k2', 'k3', 'k4'" + more + ends]
+    # Half of a two-part character in a key is shown as U+FFFD, and counts as the one character it is.
+    half = "\\ud800" * 41
+    (record,) = js(tmp_path, f'{{"{half}":1,"{half}":2}}')
+    assert record.warnings[0] == begins + "'" + "\ufffd" * 40 + "\u2026'" + ends
+    # The longest it can be: six keys of characters that are written out with ten characters each.
+    unseen = [chr(0xE0001 + n) * 500 for n in range(6)]
+    (record,) = js(tmp_path, "{" + ",".join(f'"{key}":1,"{key}":2' for key in unseen) + "}")
+    assert record.warnings[0].startswith(begins + "'" + "\\U000e0001" * 40 + "\u2026', '\\U000e0002")
+    assert record.warnings[0].endswith("\u2026' and more" + ends)
+    fixed = len(begins) + 4 * len(", ") + len(" and more") + len(ends)
+    assert len(record.warnings[0]) == fixed + 5 * (2 + 40 * 10 + 1) == 2156
+
+
 def test_json_flattened_names_never_collide(tmp_path: Path) -> None:
     (record,) = js(tmp_path, '{"a.b":"dotted","a":{"b":"nested"},"":"emptykey","value":"v","a.b_2":"x"}')
     assert sorted(record.fields.values()) == ["dotted", "emptykey", "nested", "v", "x"]

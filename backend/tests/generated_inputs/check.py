@@ -89,6 +89,12 @@ def _json(record: RawRecord, m: Any) -> dict[str, tuple[int, int]]:
         ),
         "nesting": (_depth(record.original), m._MAX_NESTING),
         "characters of a record": (len(dumps_preserving(record.original)), 6 * m._MAX_RECORD_CHARS + 100),
+        # (The longest warning names keys that an object repeats: the beginning of each, between
+        # quotation marks, and a character that cannot be seen is written out with ten.)
+        "characters of a warning": (
+            max(map(len, record.warnings), default=0),
+            300 + m._KEYS_NAMED * (10 * (m._KEY_SHOWN + 1) + 4),
+        ),
     }
 
 

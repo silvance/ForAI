@@ -971,6 +971,26 @@ def test_json_what_stands_outside_the_records_is_limited_too(
         assert (len(records), "a single record is larger" in error) == (1 - refused, refused)
 
 
+def test_json_a_warning_that_grows_with_a_key_is_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not found by generated inputs, which had no long key twice and did not measure a warning: a
+    review found that the warning about repeated keys named each of them whole. (Its smallest input
+    is in ``test_importer_exactness.py``.) Here: that they notice it now."""
+    folder = tmp_path.resolve() / "in"
+    folder.mkdir()
+    item = next(
+        item
+        for item in (make("json_generic", "hostile", SEED, number) for number in range(200))
+        if item.made.what == "long keys twice" and len(item.made.data) > 100_000
+    )
+    examine(item, folder)
+    monkeypatch.setattr(json_generic, "_beginning", lambda text, limit: text)  # as it was
+    with pytest.raises(Broken) as noticed:
+        examine(item, folder)
+    assert noticed.value.what == "limits" and "characters of a warning" in str(noticed.value)
+
+
 def test_text_a_line_of_control_characters_is_a_record(tmp_path: Path) -> None:
     """Dropped without a word: Python counts U+001C to U+001F as white space, Unicode does not."""
     records, _ = given(tmp_path, "text_lines", "a.txt", "a\n\x1c\n \u3000\xa0\t\nb\n".encode())

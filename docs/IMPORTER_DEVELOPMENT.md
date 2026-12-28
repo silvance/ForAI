@@ -14,7 +14,7 @@ pictures (`DECISIONS.md` D-39); what that importer was tried with is said in
 | Name | Version | Reads | Module (`forai/ingest/importers/`) |
 | --- | --- | --- | --- |
 | `csv_generic` | 5 | delimited text (comma, semicolon, tab, pipe) | `csv_generic.py` |
-| `json_generic` | 5 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
+| `json_generic` | 6 | a JSON document (a top-level array, an array nested in an object, or a single value), or JSON Lines | `json_generic.py` |
 | `text_lines` | 3 | plain text: one record per line, or per paragraph | `text_lines.py` |
 | `sqlite_table` | 3+sqlite-*n* | one table of an SQLite database file | `sqlite_table.py` |
 | `xlsx_sheet` | 4 | one sheet of an Office Open XML workbook (`.xlsx`, `.xlsm`) | `xlsx_sheet.py` |
@@ -48,6 +48,8 @@ What the built-in importers do, as a reference for a new one:
   is parsed. A file named `.jsonl` or `.ndjson` is always read as JSON Lines, in the
   encoding the file has; only a line feed ends a line. The view of a record's fields is
   limited (a name stands before every value below it), the stored record is not cut.
+  The warning about keys that an object repeats names five of them at most, each by its
+  first 40 characters.
   Locators
   are RFC 6901 JSON Pointers (`json:/messages/11`; `json:(whole document)` when the
   document itself is the one record) or `line:N` for JSON Lines. A JSON Lines line that
@@ -367,7 +369,10 @@ uses. They are kinds this list did not name:
   in steps that grow with it: a record of many short values was copied once for every
   64 KiB of it.
 * **Does a list that the reader repeats into a warning have an end?** A warning named a
-  repeated key in full, three million characters of it.
+  repeated key in full, three million characters of it. It was corrected in the importer
+  under review and not in the JSON importer, whose sentence it was and which went on
+  naming a key of a million characters whole (version 5): where a defect is in words or
+  code taken from another importer, look there too.
 * **Is anything stored that a library worded?** The reason a parser gives for refusing a
   text differs between versions of Python; a warning that repeats it makes the same
   file give two outputs.

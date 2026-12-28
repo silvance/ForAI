@@ -231,6 +231,7 @@ def hostile(rng: Random) -> Made:
             "blank lines",
             "taken names",
             "lists",
+            "long keys twice",
         )
     )
     if kind == "same key":
@@ -306,6 +307,9 @@ def hostile(rng: Random) -> Made:
         file_name = "a.jsonl"
     elif kind == "taken names":  # the number a repeated name would get is a name of its own
         body = "{" + ",".join(f'"a_{i}":1' for i in range(2, n + 2)) + "," + ",".join(['"a":1'] * n) + "}\n"
+    elif kind == "long keys twice":  # each of them is named in a warning, which must not grow with them
+        keys = [chr(0x4B + i) * (n * 10) for i in range(rng.choice((1, 5, 6)))]
+        body = "{" + ",".join(f'"{key}":1,"{key}":2' for key in keys) + "}\n"
     else:
         body = '{"a": [' + ",".join(['{"b":[1]}'] * n) + "]}\n"
     return Made(kind, file_name, body.encode("utf-8"), options)
