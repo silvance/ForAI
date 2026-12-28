@@ -68,9 +68,11 @@ from starlette.testclient import TestClient  # noqa: E402
 from forai import kept  # noqa: E402
 from forai.audit import Actor  # noqa: E402
 from forai.config import load_config  # noqa: E402
+from forai.inference.factory import build_provider  # noqa: E402
 from forai.inference.ollama import OllamaProvider  # noqa: E402
 from forai.main import create_app  # noqa: E402
 from forai.search.vector_store import FlatVectorStore  # noqa: E402
+from forai.settings import InferenceSettings  # noqa: E402
 from forai.util import force_rmtree  # noqa: E402
 
 SEED = "forai-measure-case-1"
@@ -1026,6 +1028,27 @@ class ScriptedModel:
             self.process.wait()
 
 
+def exchange_ms(config: Any, url: str, dimensions: int) -> dict[str, tuple[float, float]]:
+    """How long the workbench and the scripted model take for one request, apart from any
+    job: (median, slowest) in milliseconds of 20. The client is made as the workbench
+    makes it for every request; the answer with vectors is the size of one batch of the
+    embedding job."""
+    provider, _ = build_provider(InferenceSettings(base_url=url), config)
+
+    def of(what: Callable[[], Any]) -> tuple[float, float]:
+        taken = []
+        for _ in range(20):
+            started = time.perf_counter()
+            what()
+            taken.append((time.perf_counter() - started) * 1000)
+        return statistics.median(taken), max(taken)
+
+    batch = ["A passage of a record, as long as the generated ones are on average. " * 3] * 32
+    return {"client": of(lambda: provider._client().close()),      # noqa: SLF001
+            "small": of(provider.list_models),
+            "vectors": of(lambda: provider.embed("fake-embed:latest", batch))}
+
+
 def measure(records: int, work: Path, *, dimensions: int = 768, embed: int | None = None,
             indexes: list[str] | None = None, repeats: int = 5, where: bool = False,
             wal_mb: int | None = None) -> dict[str, Any]:
@@ -1043,7 +1066,6 @@ def measure(records: int, work: Path, *, dimensions: int = 768, embed: int | Non
     sources = write_sources(folder, records)
     print(f"  files:   {len(sources)} export files, {size_of(folder) / 2**20:,.0f} MiB, written in"
           f" {time.perf_counter() - started:.0f} s")
-    print(f"\n  {'(what)':<66} {'(median)':>9} {'(slowest)':>9}  (times)")
 
     config = load_config(env={"FORAI_DATA_DIR": str(work / "data"), "FORAI_IMPORT_ROOTS": str(folder),
                               **({} if wal_mb is None else {"FORAI_IMPORT_WAL_MB": str(wal_mb)})})
@@ -1052,6 +1074,12 @@ def measure(records: int, work: Path, *, dimensions: int = 768, embed: int | Non
         print(f"  setting: import_wal_mb = {config.import_wal_mb}")
     with contextlib.ExitStack() as stack:
         url = stack.enter_context(ScriptedModel(dimensions))
+        machine["exchange_ms"] = exchange = exchange_ms(config, url, dimensions)
+        print("  model:   a request to the scripted model answered in {:.1f} ms (median of 20; slowest {:.1f}"
+              " ms), one for 32 vectors of {} numbers in {:.1f} ms (slowest {:.1f} ms);\n"
+              "           of each, {:.2f} ms (slowest {:.2f} ms) are the workbench preparing to send"
+              .format(*exchange["small"], dimensions, *exchange["vectors"], *exchange["client"]))
+        print(f"\n  {'(what)':<66} {'(median)':>9} {'(slowest)':>9}  (times)")
         client = stack.enter_context(new_client(config))
         case = Case(client, figures, where=stack.enter_context(Commits()) if where else None)
         case.send("PUT", "/api/settings/examiner", {"name": "Measurement", "examiner_id": "MEASURE"})
