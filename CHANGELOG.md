@@ -67,14 +67,14 @@ not shown to be faster there (143, 127 and 122 s), and neither is the count of l
   the gain is the same 0.2 s a request and a smaller part of the whole*: a real model takes
   longer over an answer than the scripted one.
 * **An import is a quarter faster** (on the faster volume; where the volume is slow, less
-  of an import's time was the workbench's to save). Three things, each done for every
+  of an import's time was the workbench's to save). Two things, each done for every
   record:
   * the look for instruction-like text asked seven patterns of every record. A pattern is
     now asked only where the text holds the words it needs (30 to 5 microseconds a record;
-    these and the following times a record are the development machine's, Linux). Python's `re` reads four letters outside ASCII as `i`,
-    `s` and `k` when it ignores case - found by trying every code point - and the look-up
-    reads them the same way: a record that writes "ıgnore" or "ſystem prompt" is marked as
-    before.
+    these and the following times a record are the development machine's, Linux).
+    Python's `re` reads four letters outside ASCII as `i`, `s` and `k` when it ignores
+    case - found by trying every code point - and the look-up reads them the same way: a
+    record that writes "ıgnore" or "ſystem prompt" is marked as before.
   * the stored original of a record (`original_json`) is written by the interpreter's own
     JSON writer where a record holds text values only, which is nearly every record (17 to
     3 microseconds). Byte for byte what was written before: a test writes generated
