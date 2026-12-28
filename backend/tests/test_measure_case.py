@@ -66,8 +66,10 @@ def test_where_a_job_that_writes_spent_its_time(script: Any, tmp_path: Path,
                                                 capsys: pytest.CaptureFixture[str]) -> None:
     """--where: each job that writes says what it spent writing and committing, the setting
     asked for is the one measured with, and the application is left as it was."""
+    from forai import cases
     from forai.comms import derive
     from forai.db import tx
+    from forai.db.core import checkpoint
     for name in ("work", "plain"):
         (tmp_path / name).mkdir()
     done = script.measure(300, tmp_path / "work", dimensions=8, repeats=1, where=True, wal_mb=8)
@@ -79,6 +81,10 @@ def test_where_a_job_that_writes_spent_its_time(script: Any, tmp_path: Path,
         has = jobs[what]
         assert has["commits"] >= 1 and has["writing_s"] > 0 and has["committing_s"] > 0, what
         assert 0 < has["slowest_commit_s"] <= has["committing_s"]
+    # A job that lets the log grow moves it into the database before it ends, and that is timed;
+    # the embedding job writes to another file and moves nothing.
+    assert jobs["import chat_1.csv"]["moving_log_s"] > 0 and jobs["the embedding job"]["moving_log_s"] == 0
+    assert cases.checkpoint is checkpoint
     printed = capsys.readouterr().out
     assert printed.count("of that: ") == len(jobs) and "setting: import_wal_mb = 8" in printed
     # Without it nothing is timed from the inside and nothing is said of it.
@@ -127,3 +133,38 @@ def test_memory_is_a_number_or_said_to_be_unknown(script: Any) -> None:
         assert held is not None and held > 10 * 2**20
     else:
         assert held is None or held > 0
+
+
+def test_figures_of_several_measurements_are_put_side_by_side(tmp_path: Path) -> None:
+    """.github/scripts/compare-figures.py, which the measurement on Windows ends with."""
+    import subprocess
+
+    def written(name: str, seconds: dict[str, float], exchange: bool = False) -> str:
+        results = [{"section": "1. Import" if what.startswith("import") else "2. The record list",
+                    "what": what, "median_s": took} for what, took in seconds.items()]
+        machine = {"exchange_ms": {"client": [0.03, 1.0], "small": [1.4, 2.0], "vectors": [8.4, 9.0]}}
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps({"results": results, "machine": machine if exchange else {}}),
+                        encoding="utf-8")
+        return f"{name}={path}"
+
+    helper = SCRIPT.parents[1] / ".github" / "scripts" / "compare-figures.py"
+    before = {"import, all datasets": 48.0, "a page": 0.02, "another page": 0.04, "only before": 3.0}
+    after = {"import, all datasets": 36.0, "a page": 0.03, "another page": 0.04}
+    done = subprocess.run([sys.executable, str(helper), written("before", before),  # noqa: S603
+                           written("after", after, exchange=True), written("again", before)],
+                          capture_output=True, text=True, encoding="utf-8", check=False)
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert lines[0].split() == ["(seconds)", "before", "after", "again", "after", "/", "before"]
+    whole = next(line for line in lines if "import, all" in line)
+    assert whole.split()[-4:] == ["48.00", "36.00", "48.00", "0.75"]
+    # What took under half a second everywhere is one line a section: the median of the parts.
+    fast = next(line for line in lines if "faster request" in line)
+    assert fast.split()[0] == "2" and "1.25" in fast and "(2. The record list)" in fast
+    assert not any("only before" in line for line in lines)        # not measured by every one
+    assert any(line.strip().startswith("after: a request to the scripted model 1.4 ms") for line in lines)
+    # Nothing to compare with is a use that is refused, with what the helper is for.
+    alone = subprocess.run([sys.executable, str(helper), written("before", before)],  # noqa: S603
+                           capture_output=True, text=True, encoding="utf-8", check=False)
+    assert alone.returncode == 2 and "side by side" in alone.stdout

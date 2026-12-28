@@ -4,10 +4,10 @@
     python .github/scripts/compare-figures.py before=a.json after=b.json [again=c.json]
 
 Each file is what ``scripts/measure_case.py --json`` wrote. Whatever took half a second
-or more in one of them is listed with its seconds in each, and with the last but one
+or more in one of them is listed with its seconds in each, and with the second
 column's time as a part of the first's; everything faster is summed up in one line a
 section. The files are only worth comparing where one machine wrote them one after the
-other: the same code took a third longer on another hosted machine of the same kind. A
+other: the same code took up to 30% longer on another hosted machine of the same kind. A
 measurement of the first code once more, behind the others, shows how much that machine
 changed meanwhile.
 """

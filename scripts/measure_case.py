@@ -431,7 +431,9 @@ def _shown(seconds: float) -> str:
 
 class Commits:
     """While attached, the transactions of the jobs that write are timed: what a job spent
-    writing inside them, and what it spent committing them. One job runs at a time here."""
+    writing inside them, and what it spent committing them - and what it spent moving the
+    write-ahead log into the database when it was done, which a job that let the log grow
+    does before it ends. One job runs at a time here."""
 
     WRITERS = ("forai.ingest.pipeline", "forai.entities.service", "forai.comms.derive",
                "forai.translation.work", "forai.search.embedding")
@@ -439,10 +441,12 @@ class Commits:
     def __init__(self) -> None:
         self.commits: list[float] = []
         self.writing = 0.0
+        self.moving = 0.0
         self._plain: dict[Any, Any] = {}
+        self._moved: Any = None
 
     def begin(self) -> None:
-        self.commits, self.writing = [], 0.0
+        self.commits, self.writing, self.moving = [], 0.0, 0.0
 
     def __enter__(self) -> Commits:
         import contextlib
@@ -466,11 +470,25 @@ class Commits:
 
             self._plain[module] = plain
             module.tx = timed
+        cases = importlib.import_module("forai.cases")
+        self._moved = moved = cases.checkpoint
+
+        def move(conn: Any) -> None:
+            started = time.perf_counter()
+            try:
+                moved(conn)
+            finally:
+                self.moving += time.perf_counter() - started
+
+        cases.checkpoint = move
         return self
 
     def __exit__(self, *_: object) -> None:
+        import importlib
+
         for module, plain in self._plain.items():
             module.tx = plain
+        importlib.import_module("forai.cases").checkpoint = self._moved
 
     def figures(self, seconds: float) -> dict[str, Any]:
         quarter = max(1, len(self.commits) // 4)
@@ -478,7 +496,8 @@ class Commits:
                 "slowest_commit_s": max(self.commits, default=0.0),
                 "first_quarter_commit_s": statistics.fmean(self.commits[:quarter] or [0.0]),
                 "last_quarter_commit_s": statistics.fmean(self.commits[-quarter:] or [0.0]),
-                "rest_s": max(0.0, seconds - self.writing - sum(self.commits))}
+                "moving_log_s": self.moving,
+                "rest_s": max(0.0, seconds - self.writing - sum(self.commits) - self.moving)}
 
     def line(self, seconds: float) -> str:
         if not self.commits:
@@ -487,8 +506,10 @@ class Commits:
         return (f"of that: {has['writing_s'] / seconds:.0%} writing, {has['committing_s'] / seconds:.0%}"
                 f" in {has['commits']:,} commits ({has['first_quarter_commit_s'] * 1000:,.1f} ms each in"
                 f" the first quarter of them, {has['last_quarter_commit_s'] * 1000:,.1f} ms in the last,"
-                f" the slowest {has['slowest_commit_s'] * 1000:,.0f} ms), {has['rest_s'] / seconds:.0%}"
-                " reading, working and the rest")
+                f" the slowest {has['slowest_commit_s'] * 1000:,.0f} ms), "
+                + (f"{has['moving_log_s'] / seconds:.0%} moving the log into the database at the end"
+                   f" ({has['moving_log_s']:,.1f} s), " if has["moving_log_s"] >= 0.05 else "")
+                + f"{has['rest_s'] / seconds:.0%} reading, working and the rest")
 
 
 class Case:
