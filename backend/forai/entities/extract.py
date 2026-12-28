@@ -66,7 +66,8 @@ _TRAILING = ".,;:!?*'\"”’»›"
 # is not asked where it is missing (most records hold no address of any kind, and a pattern
 # reads a text to its end to find that out). The characters are ones the pattern names
 # itself; ``tests/test_entities.py`` compares with every pattern asked every time.
-_HOLDS = {"url": "://", "www": "www.", "email": "@", "phone": "+"}
+# (An IPv4 address holds the dot three times.)
+_HOLDS = {"url": "://", "www": "www.", "email": "@", "phone": "+", "phone_00": "00", "ipv4": "."}
 
 
 def _trim_url(rest: str) -> str:
@@ -159,7 +160,7 @@ def extract(text: str) -> tuple[list[Mention], bool]:
         add(Mention("email", f"{local}@{host}".lower(), m.start(), m.end(), m.group(0)))
         for mention in _host_mentions(host, m.start(2)):
             add(mention)
-    for m in _IPV4.finditer(text):
+    for m in _IPV4.finditer(text) if text.count(_HOLDS["ipv4"]) >= 3 else ():
         if value := _ipv4(m.group(1)):
             add(Mention("ipv4", value, m.start(1), m.end(1), m.group(1)))
     for m in _MAC.finditer(text):
@@ -171,7 +172,8 @@ def extract(text: str) -> tuple[list[Mention], bool]:
         add(Mention("hex_digest", m.group(1).lower(), m.start(1), m.end(1), m.group(1)))
     phones: list[Mention] = []
     for pattern in (_PHONE_INTL, _PHONE_00, _PHONE_NANP):
-        if pattern is _PHONE_INTL and _HOLDS["phone"] not in text:
+        if pattern is _PHONE_INTL and _HOLDS["phone"] not in text \
+                or pattern is _PHONE_00 and _HOLDS["phone_00"] not in text:
             continue
         for m in pattern.finditer(text):
             raw = m.group(1)

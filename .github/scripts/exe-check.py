@@ -70,6 +70,7 @@ class Program:
     def start(self, *arguments: str) -> subprocess.Popen[bytes]:
         log = open(self.folder.parent / "server.log", "ab")  # noqa: SIM115 - the process's output
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
+        self.started = time.monotonic()
         return subprocess.Popen([str(self.path), *arguments], env=self.env,  # noqa: S603
                                 cwd=tempfile.gettempdir(),
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -106,6 +107,10 @@ def wait_for(port: int, process: subprocess.Popen[bytes], program: Program) -> N
                          + program.log())
         try:
             if get(port, "/api/health")[0] == 200:
+                # (The program takes its address before anything else, so a request waits
+                # for the answer from then on: this is the time a person waits for the page.)
+                print(f"  it answered {time.monotonic() - program.started:.1f} s after it was started",
+                      flush=True)
                 return
         except OSError:
             time.sleep(0.2)
@@ -137,8 +142,13 @@ def checks(built: Path) -> None:
                         (ROOT / "backend" / "forai" / "__init__.py").read_text(encoding="utf-8"))[1]
 
     print("The version, and the files against their list", flush=True)
+    began = time.monotonic()
     code, said = program.run("--version")
-    expect(code == 0 and said.strip() == version, f"--version says {version}", said)
+    expect(code == 0 and said.strip() == version,
+           f"--version says {version} (the first run of the program: {time.monotonic() - began:.1f} s)", said)
+    began = time.monotonic()
+    program.run("--version")
+    print(f"  the same once more: {time.monotonic() - began:.1f} s", flush=True)
     code, said = program.run("--check-files")
     expect(code == 0 and "are as listed" in said, "--check-files finds the copy as listed", said)
     changed = next(path for path in sorted((folder / "_internal").rglob("*.sql")))
