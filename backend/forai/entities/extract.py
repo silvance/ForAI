@@ -62,6 +62,11 @@ _PHONE_00 = re.compile(r"(?<![0-9A-Za-z+.,])(00[1-9][0-9]{0,2}(?:[ \u00a0.\-/]\(
 _PHONE_NANP = re.compile(r"(?<![0-9A-Za-z+.\-])(\(?[2-9][0-9]{2}\)?[ \u00a0.\-][0-9]{3}[ .\-][0-9]{4})"
                          r"(?![0-9A-Za-z]|[.\-][0-9])")
 _TRAILING = ".,;:!?*'\"”’»›"
+# What a text has to hold for the pattern of that name to find anything in it: the pattern
+# is not asked where it is missing (most records hold no address of any kind, and a pattern
+# reads a text to its end to find that out). The characters are ones the pattern names
+# itself; ``tests/test_entities.py`` compares with every pattern asked every time.
+_HOLDS = {"url": "://", "www": "www.", "email": "@", "phone": "+"}
 
 
 def _trim_url(rest: str) -> str:
@@ -85,10 +90,16 @@ def _ipv4(text: str) -> str | None:
 
 
 def _ipv6(text: str) -> str | None:
-    if text.count(":") < 2 or ":::" in text:
+    colons = text.count(":")
+    if colons < 2 or ":::" in text:
+        return None
+    # An address is eight groups, or seven and four numbers with dots, or it leaves groups
+    # out with "::". Anything else is refused here and not by ``ipaddress``, which says no
+    # with an exception: a time of day ("10:22:01") stands in nearly every record.
+    if colons < 6 and "::" not in text:
         return None
     # Two words of the letters a-f around "::" are valid notation and almost never an address.
-    if text.count(":") < 4 and not any(ch.isdigit() for ch in text):
+    if colons < 4 and not any(ch.isdigit() for ch in text):
         return None
     try:
         return ipaddress.IPv6Address(text).compressed
@@ -120,7 +131,7 @@ def extract(text: str) -> tuple[list[Mention], bool]:
         if len(mention.value) <= _MAX_VALUE:
             found.setdefault((mention.kind, mention.start, mention.end), mention)
 
-    for m in _URL.finditer(text):
+    for m in _URL.finditer(text) if _HOLDS["url"] in text else ():
         rest = _trim_url(m.group(2))
         if not rest:
             continue
@@ -138,10 +149,10 @@ def extract(text: str) -> tuple[list[Mention], bool]:
                     m.start(), m.start() + len(raw), raw))
         for mention in _host_mentions(host, host_start):
             add(mention)
-    for m in _WWW.finditer(text):
+    for m in _WWW.finditer(text) if _HOLDS["www"] in text.lower() else ():
         for mention in _host_mentions(m.group(1), m.start(1)):
             add(mention)
-    for m in _EMAIL.finditer(text):
+    for m in _EMAIL.finditer(text) if _HOLDS["email"] in text else ():
         local, host = m.group(1), m.group(2)
         if local.endswith(".") or ".." in local:
             continue
@@ -160,6 +171,8 @@ def extract(text: str) -> tuple[list[Mention], bool]:
         add(Mention("hex_digest", m.group(1).lower(), m.start(1), m.end(1), m.group(1)))
     phones: list[Mention] = []
     for pattern in (_PHONE_INTL, _PHONE_00, _PHONE_NANP):
+        if pattern is _PHONE_INTL and _HOLDS["phone"] not in text:
+            continue
         for m in pattern.finditer(text):
             raw = m.group(1)
             digits = re.sub(r"[^0-9]", "", raw)

@@ -3,7 +3,9 @@ the records it did not look at, and the examiner's identity groups."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -119,6 +121,56 @@ def test_a_url_ends_before_sentence_punctuation_and_keeps_balanced_brackets() ->
     # The host of a URL or an address is an identifier of its own; a bare host name is not.
     assert ("domain", "x.example") in kinds("https://X.Example:8443/a")
     assert ("ipv4", "203.0.113.9") in kinds("http://203.0.113.9/x")
+
+
+def test_a_pattern_that_is_not_asked_would_have_found_nothing(monkeypatch) -> None:
+    """A pattern is asked only where the text holds what it cannot do without, and what
+    cannot be an IPv6 address is not given to ``ipaddress``: the list of identifiers must
+    be the one that every pattern, asked every time, gives."""
+    pieces = ["see https://example.org/a?b=1.", "HTTP://EXAMPLE.ORG", "hTtPs://Example.org:8443/x", "x://y",
+              "ftp://files.example.net/x", "http://[2001:db8::1]:8080/", "www.example.org",
+              "WWW.Example.COM/x", "Www.example.org.", "w w w.", "\uff57\uff57\uff57.example.org",
+              "mail a.b@example.org now",
+              "A@B.CO", "user@", "@host", "\uff20example.org", "+44 20 7946 0958", "call +1 (555) 010-0199",
+              "0044 20 7946 0958", "555-010-0199", "\uff0b44 20 7946 0958", "at 10:22:01 today",
+              "2001:db8::1", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:1.2.3.4", "::ffff:192.0.2.1", "a:b:c", "ab::cd",
+              "192.0.2.7", "00:1a:2b:3c:4d:5e", "d41d8cd98f00b204e9800998ecf8427e", "plain words only",
+              "\u041f\u0440\u0438\u0432\u0435\u0442", ""]
+    chosen = random.Random(20261228)
+    texts = pieces + [chosen.choice([" ", "\n", ", ", ""]).join(chosen.sample(pieces, chosen.randrange(1, 5)))
+                      for _ in range(3_000)]
+    found = [extract(text) for text in texts]
+    assert {mention.kind for mentions, _ in found for mention in mentions} == set(extractor.KINDS)
+    for needed in extractor._HOLDS.values():
+        without = sum(needed not in text.lower() for text in texts)
+        assert len(texts) / 10 < without < len(texts) * 9 / 10      # asked and not asked, both often
+    monkeypatch.setattr(extractor, "_HOLDS", dict.fromkeys(extractor._HOLDS, ""))
+    assert [extract(text) for text in texts] == found
+
+    def as_it_was(text: str) -> str | None:
+        if text.count(":") < 2 or ":::" in text:
+            return None
+        if text.count(":") < 4 and not any(ch.isdigit() for ch in text):
+            return None
+        try:
+            return ipaddress.IPv6Address(text).compressed
+        except ValueError:
+            return None
+
+    def candidate() -> str:
+        groups = ["".join(chosen.choices("0123456789abcdefABCDEF", k=chosen.randrange(0, 6)))
+                  for _ in range(chosen.randrange(0, 10))]
+        if chosen.random() < 0.5 and groups:
+            groups[chosen.randrange(len(groups))] = ""                  # "::", also at an end
+        tail = chosen.choice(["", "", "", ":1.2.3.4", ":192.0.2.300", "1.2.3.4"])
+        return ":".join(groups) + tail
+
+    candidates = [candidate() for _ in range(60_000)] + pieces
+    addresses = 0
+    for text in candidates:
+        assert extractor._ipv6(text) == as_it_was(text), text
+        addresses += as_it_was(text) is not None
+    assert addresses > 2_000
 
 
 def test_long_hostile_text_is_handled_in_linear_time() -> None:

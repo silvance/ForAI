@@ -9,6 +9,7 @@ guess of the language is a separate thing and is shown as a guess.
 from __future__ import annotations
 
 import unicodedata
+from collections import Counter
 from functools import lru_cache
 from typing import Any
 
@@ -49,10 +50,12 @@ def detect(text: str) -> dict[str, Any]:
     """Letters counted by script, most frequent first, and the language where the script
     decides it. ``language`` is "" when it does not - which is the usual case."""
     counts: dict[str, int] = {}
-    for ch in text:
+    # Each different character is looked at once and counted as often as it stands there:
+    # a text has few different ones, and every record of a case is counted.
+    for ch, times in Counter(text).items():
         script = _script(ch)
         if script:
-            counts[script] = counts.get(script, 0) + 1
+            counts[script] = counts.get(script, 0) + times
     letters = sum(counts.values())
     scripts = [{"script": name, "letters": n}
                for name, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]

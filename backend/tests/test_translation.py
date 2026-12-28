@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from forai import audit
 from forai.audit import Actor
 from forai.errors import Invalid
 from forai.rag.prompts import estimate_tokens
+from forai.translation import detect as detector
 from forai.translation import records, service
 from forai.translation.detect import detect
 from forai.translation.records import checks
@@ -154,6 +157,17 @@ def test_a_script_names_a_language_only_where_it_settles_one() -> None:
     long = detect("a" * 30_000 + " Привет")
     assert long["scripts"] == [{"script": "Latin", "letters": 30_000}, {"script": "Cyrillic", "letters": 6}]
     assert long["examined_chars"] == 30_007
+    # Each different character is looked at once and counted as often as it stands there:
+    # the counts are the ones that one letter after the other gives.
+    chosen = random.Random(20261228)
+    for _ in range(300):
+        text = "".join(chr(chosen.choice([chosen.randrange(0x250), chosen.randrange(0x400, 0x500),
+                                          chosen.randrange(0x3040, 0x3100), chosen.randrange(0x4e00, 0x4e40),
+                                          chosen.randrange(0x110000)])) for _ in range(chosen.randrange(300)))
+        one_by_one = Counter(script for ch in text if (script := detector._script(ch)))
+        counted = detect(text)
+        assert {found["script"]: found["letters"] for found in counted["scripts"]} == dict(one_by_one)
+        assert counted["letters"] == sum(one_by_one.values()) and counted["examined_chars"] == len(text)
 
 
 def test_letters_are_counted_for_every_record_and_the_count_says_how_far_it_got(env, plain: str,
