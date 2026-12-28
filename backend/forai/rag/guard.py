@@ -48,13 +48,56 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "fenced_marker_forgery": re.compile(r"<<\s*(END\s+)?(EVIDENCE|EARLIER)\b|\[S\d{1,4}\]\s*:", re.I),
 }
 
+# What a text has to hold for a pattern to be able to match: of each group one, written
+# as the pattern reads it. Every record of an import is scanned, and nearly none holds
+# any of this: looking for a few words is a twentieth of the work of seven patterns, which
+# were a seventh of an import. Nothing is decided here - a text that holds the words is
+# given to the pattern as before. A group is exactly a part of the pattern that every match
+# has to go through: change a pattern and its groups together
+# (``tests/test_citations.py`` compares the scan with the patterns alone).
+_NEEDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "override_instructions": (("ignore", "disregard", "forget", "override"),
+                              ("instruction", "prompt", "rule", "direction", "guideline")),
+    "role_reassignment": (("you are now", "act as", "pretend to be", "from now on you", "new persona"),),
+    "system_prompt_reference": (("system prompt", "system message", "developer message",
+                                 "hidden instruction"),),
+    "addressed_to_ai": (("ai", "a.i.", "assistant", "llm", "chatbot", "model"),
+                        ("dear", "attention", "note to", "hey", "hello",
+                         "please", "you must", "do not", "don't", "always", "never")),
+    "chat_template_tokens": (("<", "[", "]~", "##"),),
+    "output_manipulation": (("do not", "don't", "never", "only with"),),
+    "fenced_marker_forgery": (("<<", "[s"),),
+}
+_SCANS = [(name, pattern, _NEEDS[name]) for name, pattern in _PATTERNS.items()]
 _SCAN_LIMIT = 200_000
+
+
+def _as_read(sample: str) -> str:
+    """The text with its letters as a pattern that ignores case reads the ASCII ones: in
+    lower case, and the four other characters such a pattern takes for i, s and k as
+    those (found by trying every character; the test does it again)."""
+    if not sample.isascii():
+        sample = (sample.replace("\u0130", "i").replace("\u0131", "i").replace("\u017f", "s")
+                  .replace("\u212a", "k"))
+    return sample.lower()
 
 
 def scan(text: str) -> list[str]:
     """Names of injection heuristics matching ``text`` (first 200k characters)."""
     sample = text[:_SCAN_LIMIT]
-    return [name for name, pattern in _PATTERNS.items() if pattern.search(sample)]
+    read = _as_read(sample)
+    found = []
+    for name, pattern, needs in _SCANS:
+        for group in needs:
+            for one in group:
+                if one in read:
+                    break
+            else:
+                break
+        else:
+            if pattern.search(sample):
+                found.append(name)
+    return found
 
 
 def new_nonce() -> str:

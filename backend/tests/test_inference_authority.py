@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from forai import config as configuration
 from forai.config import ConfigError, authority, load_config, start_refusal
+from forai.inference import base as inference_base
 from forai.inference.base import InferenceError, Timeouts
 from forai.inference.ollama import OllamaProvider
 from forai.inference.openai_compat import OpenAICompatibleProvider
@@ -266,6 +267,30 @@ def test_a_client_cannot_be_told_to_check_nothing() -> None:
             with pytest.raises(ValueError, match="always checked"):
                 kind("https://127.0.0.1:1", Timeouts(connect=1, read=1), verify=nothing)
     OllamaProvider("https://127.0.0.1:1", Timeouts(connect=1, read=1), verify=authority(AUTHORITY).context)
+
+
+def test_the_public_authorities_are_made_once_and_not_for_every_request(fake, monkeypatch) -> None:
+    """A client is made for every request, and each made them anew: 0.2 s of every request
+    to a model server on Windows, also of one to http://127.0.0.1."""
+    made = []
+    make = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: made.append(k) or make(*a, **k))
+    inference_base._public_authorities.cache_clear()
+    one = OllamaProvider(fake.url, Timeouts(connect=5, read=30))
+    other = OpenAICompatibleProvider("https://127.0.0.1:1", Timeouts(connect=1, read=1))
+    assert len(made) == 1 and set(made[0]) == {"cafile"}      # the authorities that came with it, no other
+    for _ in range(3):
+        assert one.list_models() and one.embed("fake-embed:latest", ["a", "b"])
+        other._client().close()
+    assert len(made) == 1
+    third = OllamaProvider(fake.url, Timeouts(connect=1, read=1), verify=True)
+    assert one.verify is other.verify is third.verify
+    assert one.verify.check_hostname is True and one.verify.verify_mode is ssl.CERT_REQUIRED
+    assert one.verify.cert_store_stats()["x509_ca"] > 50
+    # A file named in the configuration is still the only thing that is trusted then.
+    named = authority(AUTHORITY).context
+    assert OllamaProvider(fake.url, Timeouts(connect=1, read=1), verify=named).verify is named
+    assert len(made) == 1
 
 
 def test_a_certificate_file_named_in_the_environment_counts_for_nothing(serving, monkeypatch) -> None:

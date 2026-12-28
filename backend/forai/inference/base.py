@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
@@ -176,6 +177,16 @@ def map_transport_error(exc: Exception) -> InferenceError:
     return InferenceError("protocol", f"unexpected inference error: {exc}")
 
 
+@functools.cache
+def _public_authorities() -> Any:
+    """The public authorities that came with the workbench, as the client library makes
+    them for ``verify=True``: made once, and not again for every request. A client is made
+    for each request, and on Windows (Python 3.12, a hosted machine) making these took
+    0.2 s of every one - also of a request to http://127.0.0.1, which never uses them;
+    an embedding job waited for little else."""
+    return httpx.create_ssl_context(trust_env=False)
+
+
 class InferenceProvider(ABC):
     kind: str
 
@@ -192,15 +203,16 @@ class InferenceProvider(ABC):
         self.timeouts = timeouts
         self.api_key = api_key
         # What an https:// endpoint's certificate is checked against: True for the public
-        # authorities that came with the workbench, or the context that the configuration
-        # made of ``inference_ca_file`` (``forai.config.authority``). Never False.
+        # authorities that came with the workbench (kept as the context made of them
+        # once), or the context that the configuration made of ``inference_ca_file``
+        # (``forai.config.authority``). Never False.
         # Known by what it says of itself, not by its type: this module does not import ssl.
         checks = verify is True or (getattr(verify, "check_hostname", None) is True
                                     and getattr(getattr(verify, "verify_mode", None), "name", "")
                                     == "CERT_REQUIRED")
         if not checks:
             raise ValueError("an inference endpoint's certificate is always checked")
-        self.verify = verify
+        self.verify = _public_authorities() if verify is True else verify
 
     # trust_env=False: never route case data through a proxy taken from the environment.
     def _client(self, read_timeout: float | None = None) -> httpx.Client:

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import random
+import re
 import shutil
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +18,7 @@ from forai.audit import Actor
 from forai.config import load_config
 from forai.db import connect, migrate, tx
 from forai.db.core import SchemaError
-from forai.util import canonical_json, dumps_preserving
+from forai.util import Pairs, RawNumber, canonical_json, dumps_preserving
 
 ACTOR = Actor("Tester", "T-1")
 
@@ -95,6 +100,96 @@ def test_artifacts_are_immutable(tmp_path: Path) -> None:
         conn.execute("DELETE FROM artifacts")
     with pytest.raises(sqlite3.DatabaseError, match="immutable"):
         conn.execute("UPDATE source_files SET sha256 = 'other'")
+
+
+def _written_before(value: Any) -> str:
+    """The stored original as it was written before it was made faster: every record of
+    every case has a hash of exactly these characters in its log."""
+    def string(text: str) -> str:
+        encoded = json.dumps(text, ensure_ascii=False)
+        return re.sub("[\ud800-\udfff]", lambda m: f"\\u{ord(m.group()):04x}", encoded)
+
+    out: list[str] = []
+    work: list[tuple[bool, Any]] = [(False, value)]
+    while work:
+        literal, item = work.pop()
+        if literal:
+            out.append(item)
+        elif isinstance(item, (dict, Pairs)):
+            todo: list[tuple[bool, Any]] = [(True, "{")]
+            for index, (key, child) in enumerate(item if isinstance(item, Pairs) else item.items()):
+                todo.append((True, ("," if index else "") + string(str(key)) + ":"))
+                todo.append((False, child))
+            todo.append((True, "}"))
+            work.extend(reversed(todo))
+        elif isinstance(item, (list, tuple)):
+            todo = [(True, "[")]
+            for index, child in enumerate(item):
+                if index:
+                    todo.append((True, ","))
+                todo.append((False, child))
+            todo.append((True, "]"))
+            work.extend(reversed(todo))
+        elif isinstance(item, RawNumber):
+            out.append(str(item))
+        elif isinstance(item, str):
+            out.append(string(item))
+        elif isinstance(item, Decimal):
+            out.append(str(item) if item.is_finite() else json.dumps(str(item)))
+        elif isinstance(item, float) and (item != item or item in (float("inf"), float("-inf"))):
+            out.append(json.dumps(str(item)))
+        else:
+            out.append(json.dumps(item, ensure_ascii=False))
+    return "".join(out)
+
+
+class _Text(str):
+    """Text of a kind of its own, as an importer may hand over."""
+
+
+def test_a_stored_original_is_written_as_it_always_was() -> None:
+    """The writer was made faster (a row of names and texts in one step, a string without
+    the detour through ``json.dumps``). A character more or less would give every record
+    another hash than its case's log holds."""
+    texts = ["", "plain", "quote \" backslash \\ slash /", "line\nbreak\r\ttab", "\x00\x01\x1f\x7f\x80\x9f",
+             "\u2028\u2029\ufeff\u200b\u202e", "Привет, мир", "日本語", "😀 \U0001f468\u200d\U0001f469",
+             "\ud800", "\udfff", "a\ud83dz", "\ude00\ud83d", "\ud83d\ude00", "é" * 40, "<|im_start|>",
+             "\\ud800", "{\"k\":1}", "ſ ı İ K", "\U0010ffff", " ", "'", "\x1b[0m"]
+    chosen = random.Random(20261228)
+
+    def some(depth: int) -> Any:
+        kind = chosen.randrange(14 if depth < 4 else 8)
+        if kind < 3:
+            return chosen.choice(texts) + chosen.choice(texts)
+        if kind == 3:
+            return chosen.choice([0, -1, 7, 2**70, True, False, None])
+        if kind == 4:
+            return chosen.choice([1.5, -0.0, 1e300, float("nan"), float("inf"), float("-inf")])
+        if kind == 5:
+            return chosen.choice([RawNumber("1.0E5"), RawNumber("-0"), Decimal("1.10"), Decimal("NaN"),
+                                  Decimal("-Infinity")])
+        if kind == 6:
+            return _Text(chosen.choice(texts))
+        if kind == 7:
+            return {chosen.choice(texts): chosen.choice(texts) for _ in range(chosen.randrange(6))}
+        if kind < 10:
+            return {chosen.choice([chosen.choice(texts), _Text("k"), 5, None, 1.5, RawNumber("1e2")]):
+                    some(depth + 1) for _ in range(chosen.randrange(5))}
+        if kind == 10:
+            return Pairs((chosen.choice(texts), some(depth + 1)) for _ in range(chosen.randrange(4)))
+        if kind == 11:
+            return tuple(some(depth + 1) for _ in range(chosen.randrange(4)))
+        return [some(depth + 1) for _ in range(chosen.randrange(5))]
+
+    values: list[Any] = [{}, [], "", {"": ""}, {"a": "b"}, {"a": _Text("b")}, {_Text("a"): "b"}, {"a": None},
+                         {"a": RawNumber("1")}, {1: "a"}, Pairs([("a", "1"), ("a", "2")]),
+                         *({a: b, b: a} for a in texts for b in texts),
+                         *(some(0) for _ in range(4_000))]
+    rows = sum(1 for value in values if type(value) is dict and value
+               and all(type(k) is str and type(v) is str for k, v in value.items()))
+    assert rows > 500 and len(values) - rows > 2_000      # both ways of writing are taken, often
+    for value in values:
+        assert dumps_preserving(value) == _written_before(value), repr(value)
 
 
 def test_canonical_json_and_number_preservation() -> None:

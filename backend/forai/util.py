@@ -78,7 +78,8 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def has_surrogate(text: str) -> bool:
-    return _SURROGATE.search(text) is not None
+    # (Asked of every name and value of every record: text of ASCII alone holds none.)
+    return not text.isascii() and _SURROGATE.search(text) is not None
 
 
 def replace_surrogates(text: str) -> str:
@@ -86,12 +87,23 @@ def replace_surrogates(text: str) -> str:
     return _SURROGATE.sub("\ufffd", text)
 
 
+# What ``json.dumps(text, ensure_ascii=False)`` calls for a string, without what it does
+# around that call: asked for every name and value of every record of an import.
+_encode_string = json.encoder.encode_basestring
+# A record of names and texts alone - a row of a table - is written in one step. The
+# same characters as the loop below writes; ``tests/test_foundations.py`` compares the two.
+_FLAT = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), check_circular=False)
+
+
+def _escaped(encoded: str) -> str:
+    """Keep an unpaired surrogate as the escape it was written as."""
+    if encoded.isascii() or not _SURROGATE.search(encoded):
+        return encoded
+    return _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", encoded)
+
+
 def _json_string(text: str) -> str:
-    encoded = json.dumps(text, ensure_ascii=False)
-    if _SURROGATE.search(encoded):
-        # Keep an unpaired surrogate as the escape it was written as.
-        encoded = _SURROGATE.sub(lambda m: f"\\u{ord(m.group()):04x}", encoded)
-    return encoded
+    return _escaped(_encode_string(text))
 
 
 def dumps_preserving(value: Any) -> str:
@@ -100,6 +112,13 @@ def dumps_preserving(value: Any) -> str:
 
     Not recursive, so the nesting depth of a record cannot exhaust the stack.
     """
+    if type(value) is dict:
+        for key, child in value.items():
+            if type(key) is not str or type(child) is not str:
+                break
+        else:
+            # Nothing but strings, so every character outside ASCII is part of one.
+            return _escaped(_FLAT.encode(value))
     out: list[str] = []
     work: list[tuple[bool, Any]] = [(False, value)]
     while work:
