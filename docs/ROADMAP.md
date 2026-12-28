@@ -130,10 +130,11 @@ After Phase 4, two things an examiner asked for were added: a folder with `ForAI
 that needs no installation (`WINDOWS_EXE.md`, D-38), and the importer of LITMUS's
 structured export in the place of text recognition of the workbench's own (D-39).
 
-Version 0.2.0 is made for one Windows workstation that stands alone. Use over a local
-network - a model server on another machine, which can be reached encrypted since that
-version (`inference_ca_file`, D-40), and several workstations - is in the program as far
-as it could be run on one machine, and is to be worked on in a later version.
+Versions 0.2.0 and 0.2.1 are made for one Windows workstation that stands alone (0.2.1
+is 0.2.0 with what takes time on Windows gone over: `CHANGELOG.md`). Use over a local
+network - a model server on another machine, which can be reached encrypted since 0.2.0
+(`inference_ca_file`, D-40), and several workstations - is in the program as far as it
+could be run on one machine, and is to be worked on in a later version.
 
 Still open, each for want of something that was not at hand: profiles for
 the exports of named forensic tools (sample exports), loose pictures and scanned PDFs

@@ -8,7 +8,7 @@ the records it used.
 It complements acquisition and extraction tools. It does not replace them, and it does
 not make findings.
 
-> **Status: version 0.2.0, development software; Phases 1 to 3 are built and Phase 4,
+> **Status: version 0.2.1, development software; Phases 1 to 3 are built and Phase 4,
 > hardening, has been gone through.**
 > It is meant for a Windows workstation, and this version for one that stands alone: the
 > workbench, the browser and the model server on the same machine. The settings for a

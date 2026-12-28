@@ -54,7 +54,7 @@ the SHA-256 of the archive. Write that value down on the machine that built or d
 On the workstation:
 
 ```
-powershell -Command "(Get-FileHash -Algorithm SHA256 ForAI-0.2.0-windows-x64.zip).Hash"
+powershell -Command "(Get-FileHash -Algorithm SHA256 ForAI-0.2.1-windows-x64.zip).Hash"
 ```
 
 The value must be the one you wrote down (Windows shows it in capital letters). If it is not, the

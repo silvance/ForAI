@@ -6,7 +6,7 @@
 # can be given a smaller case, a part of the embedding, another value of import_wal_mb and a
 # folder on another volume of the machine, to see what each of them changes there - and an
 # earlier commit, which is then measured on the same machine before this one and once more
-# after it: two machines of this kind differ by a third for the same code, so only that
+# after it: two machines of this kind differed by up to 30% for the same code, so only that
 # says what a change of the code changed (.github/scripts/compare-figures.py).
 name: measure at size
 

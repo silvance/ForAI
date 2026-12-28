@@ -248,6 +248,20 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   no statistics here (`ANALYZE` would add a table that the fingerprint refuses), so where
   it picks an order that looks a record up for every value, the query says the order
   (`CROSS JOIN`, `+column`) and a comment says why.
+* A time measured on one hosted machine is not compared with a time measured on another:
+  two of the same kind differed by up to 30% for unchanged code. What a change of the code
+  changed there is measured on one machine (`measure-at-size.yml`, input `before`: the
+  earlier commit, this one, the earlier one again; `.github/scripts/compare-figures.py`).
+  A push that changes that workflow file starts its run of a million records, which takes
+  hours: stop that run when it was not what the push was for.
+* Where a pass over every record asks a pattern only if the text holds what the pattern
+  needs (`rag/guard.py::_NEEDS`, `entities/extract.py::_HOLDS`), a pattern and what it
+  needs are changed together. A test compares the result with the patterns asked alone
+  (`tests/test_citations.py`, `tests/test_entities.py`); leave a word out of the list and
+  see it fail. `re.I` reads four letters outside ASCII as `i`, `s` and `k`: a plain
+  `.lower()` in front of such a look-up misses them (`guard._as_read`). The same holds for
+  any faster way to write what is stored (`util.dumps_preserving`): the earlier way stays
+  in a test, and the two are compared on generated values.
 * A model's rating only orders a list. No query may leave a record out because of a
   rating or because it has none; "not assessed" is never shown or counted as a rating;
   records with instruction-like text are listed first whatever a model said
@@ -411,7 +425,10 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   (`forai/config.py::authority`, D-40). Every client of a model server is built with that
   (`inference/factory.py`; `InferenceProvider` refuses to be built without a check): do not
   add a way to switch the check off, a second place that trusts, or a file read later than
-  the start. The context is made by hand there, from certificates this program took out of
+  the start. A client is made for each request; what it checks with is made once for the
+  process (`inference/base.py::_public_authorities`, or the file's context from the start):
+  making the public authorities again for every client took 0.2 s of every request on
+  Windows. The context is made by hand there, from certificates this program took out of
   the file itself - the library's usual way trusted every public authority for an empty
   file, and given the file it asked for a password on the console. A refusal says which of three reasons it had and
   passes on no text of the library's.
@@ -591,7 +608,11 @@ is not finished because it works on Linux.
   right after the first page); and the browser there once could not send a request
   (`net::ERR_NO_BUFFER_SPACE`, the last browser test) where the same commit passed when
   the job was started again: the whole suite opens some 360 local connections, so that
-  is the machine's. Say so where it is seen, and change no test for it.
+  is the machine's. Say so where it is seen, and change no test for it. And a server of
+  the validation run by `ForAI.exe` ended once in the middle of a run there, with a commit
+  that changed nothing the program holds, and not when the job was started again: a run
+  says since then that a server ended, with its exit code and what it left. Read that
+  sentence when it comes, before starting the job again.
 * Write for it from the start: `pathlib`, never string paths; `encoding="utf-8"` on every
   text file; no file kept open across a rename, delete or case export (Windows refuses
   those while a handle or a memory map is open); read-only files need `force_rmtree`;

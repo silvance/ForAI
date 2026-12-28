@@ -1,6 +1,6 @@
 # Known limitations
 
-Version 0.2.0 (Phases 1 to 4). This list is meant to be complete and unflattering. If you find
+Version 0.2.1 (Phases 1 to 4). This list is meant to be complete and unflattering. If you find
 something that belongs here and is missing, that is a defect in this document.
 
 ## Status of the software as a whole
@@ -192,6 +192,60 @@ out, because three runs stopped it early):
   of records: `scripts\measure_case.py --where --data-dir <a folder on that volume>`
   prints, as its first lines, how long a flush takes, and for each job that writes how
   much of its time went into commits, which is the part that waits for the disk.
+
+### What version 0.2.1 changed there, measured on one machine
+
+The figures above are of the code before 0.2.1 and were not measured again at a million
+records. What 0.2.1 changed was measured with 200,000 records, on one hosted Windows
+machine that ran 0.2.0, then 0.2.1, then 0.2.0 again (`measure-at-size.yml`, input
+`before`), once on each volume. Seconds:
+
+| | faster volume: 0.2.0 | 0.2.1 | 0.2.0 again | system volume: 0.2.0 | 0.2.1 | 0.2.0 again |
+|---|---|---|---|---|---|---|
+| 4 KiB flushed in | 0.1 ms | 0.1 ms | 0.1 ms | 3.6 ms | 3.8 ms | 3.7 ms |
+| import, all datasets | 48.5 | 36.9 | 47.9 | 142.8 | 127.2 | 121.5 |
+| ... the first file alone (84,000 records, into an empty case) | 19.8 | 14.4 | 19.4 | 26.3 | 19.9 | 26.0 |
+| looking for identifiers | 12.6 | 9.2 | 12.6 | 15.5 | 11.4 | 14.9 |
+| building conversations (84,000 messages) | 4.4 | 4.5 | 4.8 | 8.3 | 8.4 | 7.2 |
+| counting letters by writing system | 4.6 | 3.4 | 4.9 | 8.0 | 7.2 | 7.3 |
+| embedding, about 5,000 passages, scripted model | 27.9 | 2.2 | 28.4 | 31.0 | 5.9 | 29.1 |
+| semantic search, no filter | 0.54 | 0.15 | 0.57 | 0.55 | 0.19 | 0.56 |
+| verification | 3.9 | 4.0 | 4.0 | 4.5 | 4.6 | 4.6 |
+
+* **The embedding figures above were mostly one defect.** Of every request to a model
+  server, 0.2 s went into building the list of public certificate authorities again
+  (measured: 202 ms of a request that the scripted model answered in a few
+  milliseconds). That is where "87% and 95% waiting for the scripted endpoint" came from,
+  and 165 and 131 passages a second; with it gone the same job ran at 2,688 a second
+  on the faster volume. **None of this says how fast a real model embeds**: a real
+  model takes longer over 32 passages than the 9 ms of the scripted one, and with it the
+  0.2 s were a smaller part.
+* **An import is about a quarter faster where the volume is fast**, and what remains is
+  mostly the database's own writing (57% of the import of the first file, 9% in commits).
+* **On the slow volume an import as a whole is not shown to be faster.** The first file,
+  imported into an empty case, took 19.9 s in place of 26.3 and 26.0 s. Each of the five
+  after it took 15 to 35 s whatever its size and whichever version - 8,000 records took
+  16 s, of which nine tenths were neither writing nor committing - and the sum of the six
+  (143, 127 and 122 s) says more about those five than about the change.
+* **Where those seconds go: moving the write-ahead log into the database when an import
+  is done.** A further run on that volume, with that step timed by itself (`--where` says
+  it since then), gave 8.5 to 10.6 s for it in each of the four later imports - 10.0 of
+  the 12.5 s that 8,000 records took - and 2.1 and 3.8 s in the first two. An import lets
+  the log grow and moves it before it ends, so that it is not the next request of an
+  examiner that waits for it; the log of one import held 29 to 140 MiB at 100,000 records
+  on the development machine, where moving it took 0.04 to 0.16 s. **Left as it is**: the
+  step is the database's own, it ends with a flush that is not given up, and on such a
+  volume it costs about ten seconds an import however small the import is.
+* The count of letters by writing system is a quarter faster on the fast volume and not
+  shown to be faster on the slow one (8.0, 7.2 and 7.3 s: the two measurements of 0.2.0
+  differ by more than the change).
+* **Two machines of this kind are not to be compared.** Two runs on two machines, between
+  which the code of two jobs had not been touched, gave 28% and 30% more for them in the
+  second (looking for identifiers 16.5 s against 12.9 s, counting letters 6.1 s against
+  4.7 s). Every comparison in the five runs of the section above
+  is of that kind - other machines - and is to be read with that in mind; the factors of 7
+  to 22 there are far outside it, the differences of a quarter are not.
+* **Not measured: a workstation, and a real model.** As above.
 
 ## What was run against a real server
 
@@ -1857,6 +1911,15 @@ does not cover:
 * `--model` was run against the scripted model only, never against a real server. Whether the
   answers of a model are right is not looked at by any part of it.
 * Not run on a Windows workstation, and by no laboratory.
+* **A server of a run ended once in the middle of it, and it is not known why.** On a hosted
+  Windows machine, in the check of `ForAI.exe` on the way to 0.2.1 and with a commit that
+  changed nothing the program holds: in the second of the two runs the first server no
+  longer answered during the export of the case, and the thirteen comparisons after that
+  could not be made. The record said so of each and nothing of the server. The same check,
+  started again for the same commit, agreed in everything, as it had in every run before.
+  Since then a run says once that a server ended before it did, with the exit code, the
+  last lines the server wrote, and what Python writes down when a process is ended from
+  below it. It has not happened again, so that sentence has not yet said anything.
 
 ## Deviations from the requested stack
 

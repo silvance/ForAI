@@ -7,7 +7,7 @@ examiners who use one running workbench from their own machines over a local net
 (switched on in the configuration file, see "Use by several examiners over a local
 network" below).
 
-Version 0.2.0 is made for the first of these: one Windows workstation that stands alone,
+Versions 0.2.0 and 0.2.1 are made for the first of these: one Windows workstation that stands alone,
 with the model server on the same machine. The second, and a model server on another
 machine, are in the program and switched off, and their sections say how far each was
 run; suiting the workbench to use over a local network is the work of a later version.

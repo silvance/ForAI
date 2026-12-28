@@ -251,6 +251,7 @@ STARTER = r"""
 import faulthandler, json, os, runpy, signal, sys, threading, time
 seen = open(sys.argv[1], "a", encoding="utf-8", buffering=1)
 stands = open(sys.argv[2], "w", encoding="utf-8")
+faulthandler.enable(file=stands)        # what ends the process from below Python is written there too
 faulthandler.dump_traceback_later(float(sys.argv[3]), file=stands)
 def watch(event, args):
     if event in ("socket.connect", "socket.sendto", "socket.getaddrinfo", "socket.gethostbyname"):
@@ -381,6 +382,35 @@ class Workbench:
         raise CannotRun(f"the workbench server did not start within {START_SECONDS} seconds"
                         + (said or " and said nothing")
                         + (f"; where it stood after {STANDS_AFTER} seconds: {stood}" if stood else ""))
+
+    def ended(self) -> str:
+        """Of a server that runs no longer though nobody ended it: its exit code, what was
+        written down where it stood (an error from below Python is written there), and the
+        last lines it said - without the folders of this machine, which a record does not
+        name. "" while it runs."""
+        code = self.process.poll()
+        if code is None:
+            return ""
+
+        def lines(path: Path) -> list[str]:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return []
+            for folder in sorted({str(self.data_dir.parent), str(ROOT), str(Path(sys.executable).parent),
+                                  str(Path.home())}, key=len, reverse=True):
+                for written in {folder, folder.replace("\\", "/"), folder.replace("\\", "\\\\")}:
+                    if len(written) > 3:                 # not the top of a drive or of everything
+                        text = text.replace(written, "...")
+            return [line.strip()[:200] for line in text.splitlines() if line.strip()]
+
+        stood, said = lines(self.stands), lines(self.log)
+        fatal = next((line for line in stood if "fatal" in line.lower()), "")
+        where = where_it_stood("\n".join(stood)) if fatal else ""
+        below = f"; written down as it ended: {fatal}" if fatal else ""
+        below += f" ({where[:600]})" if where else ""
+        last = "; the last it said: " + " | ".join(said[-8:]) if said else "; it had said nothing"
+        return f"it ended with exit code {code}{below}{last}"[:SHOWN_CHARS]
 
     def stop(self) -> None:
         self.client.close()
@@ -1405,6 +1435,14 @@ def one_run(number: int, folder: Path, known: list[Known], proxy: Listener, port
                         compare_verification(checks, copy, head)
             checks.prefix = ""
             compare_refusals(checks, first)
+            for name, server in (("first", first), ("second", second)):
+                # Said once, and with what the server left: the comparisons that could not be
+                # made after it name a connection only.
+                if said := server.ended():
+                    checks._add(
+                        f"server.{name}.ended", "the servers of the run ran until it was over", DIFFERS,
+                        expected="running", found=said,
+                        difference=f"the {name} server of the run ended before the run did: {said[:500]}")
     finally:
         first.stop()
     connections = sorted({*first.connections(), *second.connections()})

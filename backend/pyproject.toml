@@ -1,6 +1,6 @@
 [project]
 name = "forai"
-version = "0.2.0"
+version = "0.2.1"
 description = "ForAI Workbench - offline AI-assisted digital forensics review (backend)"
 requires-python = ">=3.11"
 dependencies = [

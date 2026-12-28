@@ -511,6 +511,58 @@ def test_an_own_folder_whose_import_fails_is_a_difference(validate: Any, tmp_pat
     assert "was answered with 422" in marked[0]["difference"]
 
 
+def test_a_server_that_ends_before_the_run_does_is_said_once(validate: Any, tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a hosted Windows machine a server of a run ended in the middle of it, and the record
+    held thirteen comparisons that "could not be made" for a refused connection and nothing
+    of the server. It says now that the server ended, with what, and what it had said."""
+    (tmp_path / "x.xlsx").write_bytes(b"not a workbook")
+    (tmp_path / "expected.json").write_text(json.dumps({"format": 1, "datasets": [
+        {"name": "a", "file": "x.xlsx", "importer": "xlsx_sheet", "count": 1}]}), encoding="utf-8")
+    known, proxy = validate.Known(tmp_path, "local.", False), validate.Listener()
+    refusals = validate.compare_refusals
+
+    def killed_first(checks: Any, first: Any) -> None:
+        assert first.ended() == ""                         # nothing is said of one that runs
+        first.process.kill()
+        first.process.wait(timeout=30)
+        refusals(checks, first)
+
+    monkeypatch.setattr(validate, "compare_refusals", killed_first)
+    try:
+        checks, _, _ = validate.one_run(1, tmp_path / "work", [known], proxy, 0)
+    finally:
+        proxy.close()
+    marked = {c["check"]: c for c in checks.of("did not agree")}
+    ended = marked["server.first.ended"]
+    assert "server.second.ended" not in marked
+    assert ended["difference"].startswith("the first server of the run ended before the run did: "
+                                          "it ended with exit code ")
+    assert "; the last it said: " in ended["found"] and "Application startup complete" in ended["found"]
+    assert any(name.startswith("refused.") and name.endswith(".could_not_be_made") for name in marked)
+    # A record does not name the folders of the machine: the server's lines are given without them.
+    assert "data directory: ..." in ended["found"] and str(tmp_path) not in ended["found"]
+
+
+def test_what_ended_a_server_from_below_is_read_from_where_it_wrote(validate: Any, tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    server = object.__new__(validate.Workbench)
+    server.log, server.stands, server.data_dir = tmp_path / "s.log", tmp_path / "s.stands", tmp_path / "data"
+    server.process = subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"])  # noqa: S603
+    server.process.wait(timeout=60)
+    assert server.ended() == "it ended with exit code 7; it had said nothing"
+    server.stands.write_text('Windows fatal exception: access violation\n\n'
+                             'Thread 0x1 (most recent call first):\n'
+                             '  File "C:\\somewhere\\cases.py", line 12 in export\n', encoding="utf-8")
+    server.log.write_text("one\n\ntwo " + "x" * 900 + "\n", encoding="utf-8")
+    said = server.ended()
+    assert said.startswith("it ended with exit code 7; written down as it ended: Windows fatal exception: "
+                           "access violation (cases.py:12 export); the last it said: one | two xxx")
+    assert "somewhere" not in said and len(said) <= validate.SHOWN_CHARS
+
+
 def test_the_worked_example_of_the_document(validate: Any, tmp_path: Path) -> None:
     """The example in docs/VALIDATION.md is one that can be used as it stands there."""
     text = (REPO / "docs" / "VALIDATION.md").read_text(encoding="utf-8")

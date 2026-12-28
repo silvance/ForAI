@@ -6,6 +6,142 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+A pass over what takes time on Windows. Nothing that the workbench stores, lists or says
+was changed: every change here does the same work in less time, and each has a test that
+compares its result with the earlier way. A case made by 0.2.0 is opened as it is.
+
+### What was measured, and where
+
+`scripts/measure_case.py` with a case of 200,000 made-up records on a hosted Windows Server
+2025 machine (4 logical processors, 16 GiB, Python 3.12), on each of its two volumes. **One
+machine measured 0.2.0, then this version, then 0.2.0 once more**, because two machines of
+that kind differed by up to 30% for unchanged code: in the first comparison, of two runs
+on two machines, two jobs whose code had not been touched yet took 28% and 30% longer in
+the second (looking for identifiers 16.5 s against 12.9 s, counting letters 6.1 s against
+4.7 s). On the faster volume the second measurement of 0.2.0 came within 2% of the first
+for the import and the job that looks for identifiers, and within 12% for everything in
+the table (the most: a scripted job of three seconds), so the differences below are the
+code's and not the machine's.
+
+Seconds on the machine's faster volume (4 KiB flushed in 0.1 ms):
+
+| | 0.2.0 | this version | 0.2.0 again |
+|---|---|---|---|
+| import, all six files (200,000 records) | 48.5 | **36.9** | 47.9 |
+| the job that looks for identifiers | 12.6 | **9.2** | 12.6 |
+| the job that counts letters by writing system | 4.6 | **3.4** | 4.9 |
+| the embedding job, about 5,000 passages, scripted model | 27.9 | **2.2** | 28.4 |
+| a semantic search, no filter / one year | 0.54 / 0.83 | **0.15 / 0.42** | 0.57 / 0.87 |
+| a hybrid search, no filter / one year | 0.70 / 0.97 | **0.30 / 0.57** | 0.76 / 1.02 |
+| a job that asks a scripted model about 40 records / for 40 translations | 2.8 / 13.2 | **0.13 / 0.84** | 3.1 / 14.3 |
+| the job that builds conversations (84,000 messages) | 4.4 | 4.5 | 4.8 |
+| verification / export / import of the archive | 3.9 / 6.6 / 13.2 | 4.0 / 6.6 / 13.1 | 4.0 / 6.4 / 13.1 |
+
+The 150 requests of the pages that took under half a second each (lists, searches in the
+text, the timeline, a record, the dashboard, the first requests after a start) took, as
+the median of each section of the measurement, between 0.96 and 1.03 of their earlier
+time: unchanged.
+
+On the machine's system volume (4 KiB flushed in 3.7 ms) the same three measurements gave
+15.5, **11.4** and 14.9 s for the job that looks for identifiers, 31.0, **5.9** and
+29.1 s for the embedding job, 0.55, **0.19** and 0.56 s for a semantic search, and for
+the import of the first file 26.3, **19.9** and 26.0 s. The import of all six files is
+not shown to be faster there (143, 127 and 122 s), and neither is the count of letters
+(8.0, 7.2 and 7.3 s): see "Measured, and left as it is".
+
+### Changed
+
+* **A request to the model server no longer waits 0.2 s on Windows before it is sent.** The
+  workbench makes a new client for every request to a model server, and the client library
+  built, for each, the list of public certificate authorities it would check an encrypted
+  address against - also for the usual server on this machine, which is asked without
+  encryption and never uses it. That took 4 ms on Linux and was never noticed; on the
+  hosted Windows machine it took **0.2 s of every request**: an embedding job waited for
+  little else (182 passages a second against 2,688 with the scripted model, which answers
+  32 vectors in 9 ms), a search by meaning waited twice, a job that asks a model about
+  records waited before every one. The list is made once now. What is checked is the same:
+  the public authorities where no file is named, the file of `inference_ca_file` and
+  nothing else where one is, and no way to switch the check off (D-40). *With a real model
+  the gain is the same 0.2 s a request and a smaller part of the whole*: a real model takes
+  longer over an answer than the scripted one.
+* **An import is a quarter faster** (on the faster volume; where the volume is slow, less
+  of an import's time was the workbench's to save). Three things, each done for every
+  record:
+  * the look for instruction-like text asked seven patterns of every record. A pattern is
+    now asked only where the text holds the words it needs (30 to 5 microseconds a record;
+    these and the following times a record are the development machine's, Linux). Python's `re` reads four letters outside ASCII as `i`,
+    `s` and `k` when it ignores case - found by trying every code point - and the look-up
+    reads them the same way: a record that writes "ıgnore" or "ſystem prompt" is marked as
+    before.
+  * the stored original of a record (`original_json`) is written by the interpreter's own
+    JSON writer where a record holds text values only, which is nearly every record (17 to
+    3 microseconds). Byte for byte what was written before: a test writes generated
+    records both ways, and the digest over all stored originals of a file of 20,000
+    messages was the same before and after.
+  * with both, preparing a record for the database took 65 microseconds before and 20
+    after.
+* **Looking for identifiers is a quarter faster.** The patterns for addresses of pages,
+  mail addresses and telephone numbers written with `+` or `00` are asked only where the
+  text holds `://`, `www.`, `@`, `+` or `00`, the one for IPv4 addresses only where it
+  holds three dots, and what cannot be an IPv6 address for its number of colons is no
+  longer handed to the address library, which said so with an exception: a time of day
+  stood in nearly every record (40 to 19 microseconds a text; the last of these changes,
+  22 to 19, was made after the Windows measurement and is not in its figures).
+  `EXTRACTOR_VERSION` is unchanged, because what is found is unchanged: a test asks all
+  patterns of 3,000 built texts and compares, and 60,000 candidates for an IPv6 address go
+  through the earlier and the present check.
+* **Counting letters by writing system** looks at each different character of a text once
+  and counts it as often as it stands there (a quarter faster; `DETECTOR_VERSION`
+  unchanged, compared with a count letter by letter in a test).
+
+### Measured, and left as it is
+
+* **Writing a record into the database** (the record, its place in the indexes and in the
+  full-text index) is what an import now spends most of its time on: 42% of the first
+  file's import before, 57% after, on the faster volume. Nothing was found there to take
+  out without changing what is stored.
+* **On a slow volume an import of any size ends with about ten seconds of moving the
+  write-ahead log into the database** (8.5 to 10.6 s of each later import on the hosted
+  machine's system volume, where 4 KiB are flushed in 2.5 to 3.8 ms; 10.0 of the 12.5 s
+  that 8,000 records took). That is where "the rest" of a small import went there, which
+  no earlier measurement said; `--where` times the step by itself now. It is the
+  database's own work and ends with a flush that is not given up; without it the next
+  request that writes would wait instead. The data directory belongs on the fastest local
+  volume (`docs/KNOWN_LIMITATIONS.md`).
+* **The job that builds conversations** reads each stored original again through the
+  importer's reading of JSON; 4.5 s for 84,000 messages. Not changed.
+* **The program's start**: `ForAI.exe --version` took 1.2 s the first time and 0.9 s the
+  second on the hosted machine, and a started program answered its first request 1.0 s
+  after it was started. The check of the program says these now. On a workstation with a
+  virus scanner the first start may take longer; nobody has measured that.
+* **Not measured:** a workstation, its disk, Windows 10 or 11, a real model. Everything
+  above is a hosted Windows Server machine and a scripted model.
+
+### A server that ended in a validation run, once
+
+With a commit of this pass that changed only the measuring script, the check of `ForAI.exe`
+on the hosted Windows machine failed: in the second of the two validation runs the server
+no longer answered during the export of the case, and thirteen comparisons could not be
+made. The record named a refused connection thirteen times and said nothing of the
+server. The same check, started again for the same commit, agreed in everything; so did
+every run before and after. **Why it ended is not known.** What was changed is what a run
+says: that a server ended before the run did, once, with its exit code, the last lines it
+wrote and what Python writes down when a process is ended from below it
+(`scripts/validate.py`; a test ends a server in the middle of a run).
+
+### The measurement itself
+
+* `scripts/measure_case.py` says, as one of its first lines, how long one exchange with
+  the scripted model takes and how much of that is the workbench preparing to send. That
+  line is what showed the 0.2 s.
+* `.github/workflows/measure-at-size.yml` takes an earlier commit (`before`) and measures
+  it on the same machine before and after the current one;
+  `.github/scripts/compare-figures.py` puts the figures side by side.
+* A timing test of the Word importer had failed once on the hosted Linux machine before
+  0.2.0 was published (above); nothing new failed in this pass.
+
 ## [0.2.0] - 2026-12-27
 
 The second version that is published, again as the folder with `ForAI.exe` and as a
