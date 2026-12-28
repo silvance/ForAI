@@ -182,8 +182,8 @@ def _public_authorities() -> Any:
     """The public authorities that came with the workbench, as the client library makes
     them for ``verify=True``: made once, and not again for every request. A client is made
     for each request, and on Windows (Python 3.12, a hosted machine) making these took
-    0.2 s of every one - also of a request to http://127.0.0.1, which never uses them;
-    an embedding job waited for little else."""
+    0.2 s of every one - also of a request to a server on this machine that is asked
+    without encryption and never uses them; an embedding job waited for little else."""
     return httpx.create_ssl_context(trust_env=False)
 
 
