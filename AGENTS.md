@@ -652,11 +652,12 @@ No GPU and no Windows workstation were available while this was built, and no mo
 the size intended for casework. A real Ollama server (0.40.25, Linux, CPU) was run with
 toy random-weight models and with one small real chat model and one small real embedding
 model: a first look at real behaviour, not an evaluation. On Windows, everything above
-runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, and
+runs on a hosted Windows Server image only: no Windows 10/11, Ollama on Windows only
+there (its archive without an installer, started by the workbench in two runs by hand,
+with one small model and no graphics card), and
 a browser on Windows only as the headless Chromium of the browser tests there (no Edge,
-no screen). The Ollama server that the workbench starts itself was a real one on Linux; on
-Windows see `docs/KNOWN_LIMITATIONS.md`, "A model server that the workbench starts", and
-never one that a person started the workbench beside, with a graphics card. What a job
+no screen). The Ollama server that the workbench starts itself was a real one on Linux and
+in those two runs; never Ollama as its installer sets it up, and never beside a person. What a job
 does when a model server on a network is away was tried between two addresses of one
 machine. `ForAI.exe` was built and used there by a program: nobody has started it with
 a double click, and no virus scanner or SmartScreen has been asked about it. A model server

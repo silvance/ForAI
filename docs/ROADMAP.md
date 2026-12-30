@@ -31,7 +31,7 @@ Ollama server (0.40.25, Linux, CPU) serving toy models with random weights and o
 real model. It has not been run with a model of the intended size or on a GPU. Since
 Phase 2 its test suites, the offline installer and the launch scripts run on a hosted
 Windows Server machine on every push; it has not been run on a Windows 10/11
-workstation or with Ollama on Windows. Those checks are the first work of any deployment,
+workstation, and with Ollama on Windows only there, by a program. Those checks are the first work of any deployment,
 and the installation procedure on Windows that Phase 4 wrote has not been gone through
 and signed by anybody.
 
@@ -141,12 +141,13 @@ machine (`start_ollama`, D-41), and a first pass over use with a model server on
 network - a job waits for a server that is away, no page waits for one (D-42). The second
 was measured and tried between two addresses of one machine; what a real network and a
 second machine show is still to be seen, and so is several workstations at one server.
+The first was also run with a real Ollama on a hosted Windows machine, by a program.
 
 Still open, each for want of something that was not at hand: profiles for
 the exports of named forensic tools (sample exports), loose pictures and scanned PDFs
 (LITMUS writes no structured export for those), and everything listed under "never run" in `KNOWN_LIMITATIONS.md` (a
-Windows 10 or 11 workstation, a GPU, a model of casework size, Ollama on Windows, a
-second machine on a real network).
+Windows 10 or 11 workstation, a GPU, a model of casework size, Ollama as it is installed
+on a workstation, a second machine on a real network).
 
 ## Order of work inside a phase
 

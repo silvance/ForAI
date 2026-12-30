@@ -17,7 +17,9 @@ not part of it, as they are not part of the bundle: `docs/DEPLOYMENT.md`.
 > `exe/build.py` and a program uses it (`.github/scripts/exe-check.py`): the version, the
 > comparison of the files with their list (also with a file missing, changed and added), a start
 > with the page served from the program's own files and the data beside the program, the refusal
-> of a second copy and of a wrong configuration value, the first account, a new password, the
+> of a second copy and of a wrong configuration value, the first account, a new password, a
+> model server that the program starts itself (a stand-in in Ollama's place, which is gone with
+> what it started once the program is ended from outside), the
 > validation run by the program itself, and what Windows shows as the program's description,
 > version and icon. The first such run: 928 files, 65 MiB (29 MiB as an archive), built with
 > Python 3.12.10; every step passed, and all 676 comparisons of the validation run agreed. The

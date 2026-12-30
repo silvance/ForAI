@@ -16,9 +16,10 @@ not make findings.
 > being worked on (after 0.2.1: a job waits for a model server that is away, and the
 > workbench can start Ollama on its own machine itself, `start_ollama`). Its test suites, the offline installer and the
 > launch scripts run on a hosted Windows Server machine on every push, with synthetic
-> data and a scripted stand-in for the model; a real Ollama server was run on Linux only,
-> on a CPU, with toy models and one small real model.
-> It has **not** been run on a Windows 10/11 workstation, with Ollama on Windows, with a
+> data and a scripted stand-in for the model; a real Ollama server was run on Linux,
+> on a CPU, with toy models and small real models, and by a program on that hosted
+> Windows machine, started by the workbench itself.
+> It has **not** been run on a Windows 10/11 workstation, with Ollama as installed on one, with a
 > model of the size intended for casework or on a GPU, and has **not** been
 > validated for casework. It makes no claim of forensic soundness, evidentiary
 > reliability, or compatibility with any third-party forensic product. Read

@@ -39,12 +39,13 @@ for that.
 
 What has and has not been tried: the application, its tests, the offline bundle and the
 launch scripts run on Linux and on a hosted Windows Server 2025 machine, with synthetic
-data and a scripted fake inference server. A real Ollama server was run on Linux only
-(one version, CPU, toy models and one small real model; see
+data and a scripted fake inference server. A real Ollama server was run on Linux (one
+version, CPU, toy models and small real models) and, by a program in two runs, on that
+hosted Windows machine, started by the workbench itself with one small model (see
 `docs/KNOWN_LIMITATIONS.md`). It has **not** been run on a Windows 10/11 workstation,
-with Ollama on Windows, or with any other real inference server. Treat what the sections
-below say about Ollama on Windows as written from documentation, to be confirmed on the
-target workstation.
+with Ollama as its installer sets it up there, or with any other real inference server.
+Treat what the sections below say about Ollama on Windows as written from documentation,
+to be confirmed on the target workstation.
 
 After an installation, an update, or a change of Python, `scripts\validate-forai.bat` compares
 what the installation gives for files with known contents with the right answers and writes a
@@ -345,9 +346,10 @@ the workbench's endpoint at an address of its own.
 > workbench this way, at the usual address and at another one, in an environment that said
 > `OLLAMA_HOST=0.0.0.0`: it listened on `127.0.0.1` alone, its own log said that the cloud
 > was off, and with a small chat model loaded nothing of it was left after the workbench
-> had ended. On Windows see `KNOWN_LIMITATIONS.md`, "A model server that the workbench
-> starts": what a hosted machine showed is recorded there, and no person has tried it on a
-> workstation.
+> had ended. On a hosted Windows machine a program did the same with Ollama 0.40.25 from
+> its archive without an installer, and ended the workbench from outside with a model
+> loaded: nothing of the server was left (`KNOWN_LIMITATIONS.md`, "A model server that the
+> workbench starts"). No person has tried it on a workstation.
 
 ### OpenAI-compatible servers
 

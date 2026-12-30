@@ -78,6 +78,13 @@ made by 0.2.1 is opened as it is.
   model. The full queue was seen with that server and a queue of one (HTTP 503 at once),
   the proxy's answer with nginx 1.24 in front of a stopped server (HTTP 502, a page of
   HTML); `tests/fake_inference.py` answers as they did.
+- On a hosted Windows machine, by a program, in two runs started by hand: Ollama 0.40.25
+  from its archive without an installer, started by the workbench, on `127.0.0.1` alone
+  though the environment said `0.0.0.0`, the cloud off; with a small chat model loaded the
+  workbench was ended from outside, and nothing of the server or of its processes for the
+  model was left. The smoke test passed in the second run; in the first its structured
+  reply was empty (not established why; `KNOWN_LIMITATIONS.md`). The first use of a real
+  Ollama on Windows by the workbench.
 - Not run: a second machine, a real network, macOS; Ollama on Windows by a person, or as
   its installer sets it up. `KNOWN_LIMITATIONS.md`, "A model server that the workbench
   starts" and "A model server on a network".
