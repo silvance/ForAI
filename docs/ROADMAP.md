@@ -136,7 +136,7 @@ network - a model server on another machine, which can be reached encrypted sinc
 (`inference_ca_file`, D-40), and several workstations - is in the program as far as it
 could be run on one machine.
 
-After 0.2.1, not yet released: the workbench can start the Ollama server of its own
+Version 0.3.0: the workbench can start the Ollama server of its own
 machine (`start_ollama`, D-41), and a first pass over use with a model server on a
 network - a job waits for a server that is away, no page waits for one (D-42). The second
 was measured and tried between two addresses of one machine; what a real network and a

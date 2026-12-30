@@ -6,6 +6,8 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 Two things that were asked for: the workbench starts the Ollama server itself, and a first
 pass over use with a model server on a local network. No case database changes; a case
 made by 0.2.1 is opened as it is.

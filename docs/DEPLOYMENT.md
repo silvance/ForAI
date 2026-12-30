@@ -7,10 +7,12 @@ examiners who use one running workbench from their own machines over a local net
 (switched on in the configuration file, see "Use by several examiners over a local
 network" below).
 
-Versions 0.2.0 and 0.2.1 are made for the first of these: one Windows workstation that stands alone,
-with the model server on the same machine. The second, and a model server on another
-machine, are in the program and switched off, and their sections say how far each was
-run; suiting the workbench to use over a local network is the work of a later version.
+Versions 0.2.0 to 0.3.0 are made for the first of these: one Windows workstation that stands alone,
+with the model server on the same machine, which the workbench can start itself since
+0.3.0. The second, and a model server on another machine, are in the program and switched
+off, and their sections say how far each was run. Suiting the workbench to use over a local
+network has begun with 0.3.0 (what a job and a page do when the model server is away) and
+is not finished: nothing of it was run across two machines.
 
 The workbench comes to a Windows workstation in one of two forms, and this guide holds
 for both: the offline bundle, installed into a Python that is on the machine
