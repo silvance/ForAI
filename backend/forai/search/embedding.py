@@ -140,7 +140,8 @@ def embed_tolerant(provider: InferenceProvider, model: str, texts: list[str],
         vectors = _embed_once(provider, model, texts, check, retry=retry, truncate=False)
         return [Embedded(v) for v in vectors]
     except InferenceError as exc:
-        if exc.kind in _NOT_ABOUT_ONE_PASSAGE:
+        # Also what a proxy answers for a server that is away: no passage was refused.
+        if exc.kind in _NOT_ABOUT_ONE_PASSAGE or structured.away(exc):
             raise
         if len(texts) > 1:
             middle = len(texts) // 2
@@ -164,11 +165,19 @@ def run_embedding(ctx: JobContext) -> None:
     if not settings.embedding_model:
         raise Invalid("no embedding model is selected")
     provider, endpoint = build_provider(settings, ctx.store.config)
-    info = provider.model_info(settings.embedding_model)
     doc_prefix = settings.embed_document_prefix
-
     ctx.set_progress(0, 0, "contacting embedding model")
-    probe = embed_texts(provider, info.name, [doc_prefix + "dimension probe"], ctx.check)
+    # A server that is away is waited for from the first request on (structured.Waiting).
+    waiting = structured.Waiting(ctx, settings.wait_for_server_s)
+    while True:
+        try:
+            info = provider.model_info(settings.embedding_model)
+            probe = embed_texts(provider, info.name, [doc_prefix + "dimension probe"], ctx.check)
+            break
+        except InferenceError as exc:
+            if not waiting.again(exc):
+                raise
+    waiting.over()
     dimensions = len(probe[0])
     if dimensions <= 0:
         raise InferenceError("protocol", "embedding model returned an empty vector")
@@ -266,10 +275,21 @@ def run_embedding(ctx: JobContext) -> None:
             asking = sorted({r["artifact_id"] for r in rows})
             texts = [(doc_prefix + r["search_text"][r["char_start"]:r["char_end"]])[:_MAX_EMBED_CHARS]
                      for r in rows]
+            # A server that is away is waited for (structured.Waiting), behind the few
+            # quick tries that every request has.
+            waiting = structured.Waiting(ctx, settings.wait_for_server_s)
             try:
-                results = embed_tolerant(provider, info.name, texts, before_request)
+                while True:
+                    try:
+                        results = embed_tolerant(provider, info.name, texts, before_request)
+                        break
+                    except InferenceError as exc:
+                        if not waiting.again(exc):
+                            raise
             except _Withdrawn:
                 continue            # chosen again, without the dataset that was withdrawn
+            finally:
+                waiting.over()
             after = rows[-1]["id"]
             kept = [(r, e) for r, e in zip(rows, results, strict=True) if e.vector is not None]
             skipped.extend(r["id"] for r, e in zip(rows, results, strict=True) if e.vector is None)

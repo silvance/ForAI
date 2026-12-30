@@ -29,7 +29,7 @@ from typing import Any
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 DIM = 64
@@ -239,6 +239,20 @@ def default_reply(messages: list[dict[str, Any]]) -> str:
     return " ".join(parts)
 
 
+# What nginx 1.24.0, as the encrypting proxy in front of a model server, answered for
+# every request while the model server behind it was stopped.
+BEHIND_A_PROXY = Response(
+    "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway"
+    "</h1></center>\r\n<hr><center>nginx/1.24.0 (Ubuntu)</center>\r\n</body>\r\n</html>\r\n",
+    status_code=502, media_type="text/html")
+# What Ollama 0.40.25 answered, at once and without a Retry-After header, to chat and
+# embedding requests beyond its queue (started with OLLAMA_MAX_QUEUE=1 and
+# OLLAMA_NUM_PARALLEL=1, eight requests at the same time). /api/show was answered.
+BUSY = JSONResponse({"error": "server busy, please try again.  maximum pending requests exceeded"},
+                    status_code=503)
+_QUEUED = ("/api/chat", "/api/embed", "/v1/chat/completions", "/v1/embeddings")
+
+
 class FakeInference:
     def __init__(self) -> None:
         self.reset()
@@ -261,6 +275,13 @@ class FakeInference:
         async def counted(scope: Any, receive: Any, send: Any) -> None:
             if scope["type"] == "http":
                 self.arrived.append(scope["path"])
+                if self.away_times > 0 and (self.away_as == "proxy" or scope["path"] in _QUEUED):
+                    if self.away_after > 0:
+                        self.away_after -= 1
+                    else:
+                        self.away_times -= 1
+                        await (BEHIND_A_PROXY if self.away_as == "proxy" else BUSY)(scope, receive, send)
+                        return
             await routed(scope, receive, send)
 
         self.app = counted
@@ -278,6 +299,12 @@ class FakeInference:
         self.token_delay = 0.0
         self.first_token_delay = 0.0
         self.chat_error: str | None = None  # 'http500' | 'oom' | 'midstream' | 'drop' | 'garbage'
+        # The next so many requests find the model server away, in one of two ways that were
+        # seen: "proxy" - every request, answered by what stands in front (BEHIND_A_PROXY);
+        # "busy" - the requests a server queues, answered by the server itself (BUSY).
+        self.away_times = 0
+        self.away_as = "proxy"
+        self.away_after = 0     # so many of those requests are still answered first
         self.embed_max_batch: int | None = None  # larger batches fail (to test splitting)
         self.embed_fail_times = 0  # next N embed calls fail with HTTP 500
         self.embed_reject: str | None = None  # any batch containing this text fails

@@ -82,7 +82,8 @@ Windows PowerShell write, says nothing and is passed over; a file saved as UTF-1
 Notepad) is refused with that sentence. **One thing cannot be noticed**: an environment variable `FORAI_...` that no key belongs
 to, such as a misspelled one, because scripts have variables of their own that begin so. Compare
 *Settings → Workstation policy* with what you set; it shows the listen address, accounts, the
-two inference switches, the import folders and the data directory.
+two inference switches, whether the workbench starts Ollama and what came of it, the import
+folders and the data directory.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -97,6 +98,8 @@ two inference switches, the import folders and the data directory.
 | `allow_lan_inference` | `false` | permit an inference endpoint on a private network address |
 | `allow_public_inference` | `false` | permit an endpoint on a public address. Leave off |
 | `inference_ca_file` | *(none)* | for an inference endpoint at an `https://` address: a PEM file with the certificate of the laboratory's certificate authority, or the server's own. With it the server's certificate is checked against this file alone; without it against the public authorities that came with the workbench. Read once, before the start, which is refused when the file gives no certificate, holds a damaged one or holds a private key (at most 1024 KiB) |
+| `start_ollama` | `false` | the workbench starts the Ollama server on this machine itself where the endpoint in Settings is Ollama's at an address of this machine and nothing answers there, and ends it when it ends ("The workbench starts Ollama itself" below) |
+| `ollama_program`, `ollama_models` | *(none)* | with `start_ollama`: the program to start, where it is not found as `ollama` in a folder of `PATH`; the folder of models the started server uses, where it is not Ollama's usual one. A program or a folder that does not exist stops the start, and so does either of them while `start_ollama` is off |
 | `import_roots` | *(empty)* | folders from which large files may be imported by path |
 | `max_concurrent_jobs` | `2` | background jobs that run at the same time, of all cases and examiners together: imports, embeddings, and every task on the other pages that is shown with a progress bar or as a job. At least 1; further ones wait |
 | `import_cache_mb` | `256` | memory, in MiB (0 to 65536), that an import, and each of the two jobs that look for identifiers and build conversations, may use to keep pages of the case database at hand. Used as needed, not reserved. `0` leaves SQLite's own default of about 2 MB. `scripts/measure_import.py --compare-cache` shows what it changes on a given machine; on the machines it was tried on (Linux, and a hosted Windows Server at 120,000 records) it changed nothing measurable |
@@ -276,6 +279,76 @@ you install):
   generation having stopped; with a large model on a GPU this has not been observed. The
   smoke script measures it by timing a follow-up request.
 
+### The workbench starts Ollama itself
+
+Off unless configured: `start_ollama = true` in the configuration file. Without it the
+workbench starts no program, and Ollama is started as before - by its own application, as
+a service, or by hand - before the workbench is.
+
+With it, the workbench looks, when it starts and whenever the inference settings are
+saved, at the endpoint in **Settings → Inference server**:
+
+* Where the type is Ollama and the address is one of **this machine** (`127.0.0.1`,
+  `localhost`, `[::1]`; `http://127.0.0.1:11434` unless it was changed) and **nothing
+  answers there**, it starts `ollama serve` and waits, for at most 60 seconds, until the
+  server answers. The page can be used meanwhile; the dashboard and **Settings →
+  Workstation policy** say what is happening.
+* Where **something answers already** - Ollama's own application, a service, a server
+  another program started - that server is used as it is. The workbench did not start it,
+  does not end it, and changed nothing about how it runs: what is said below about what
+  the started server is told does not hold for it.
+* For **any other endpoint** - another machine, an encrypted address, a server of the
+  OpenAI-compatible type - nothing is started, and the page says why.
+
+**What the started server is told**, whatever the environment of the machine says:
+
+| | |
+| --- | --- |
+| `OLLAMA_HOST` | the address of the endpoint, on this machine: the server the workbench starts is never reachable from another machine, also where the machine's environment says `0.0.0.0` |
+| `OLLAMA_NO_CLOUD=1` | no cloud models and no web search |
+| `OLLAMA_MODELS` | only where `ollama_models` names a folder; otherwise Ollama's usual one, or what the machine's environment says |
+
+Everything else in the environment (`OLLAMA_KEEP_ALIVE`, `OLLAMA_NUM_PARALLEL`, the
+settings of a graphics card) is passed on as it is.
+
+**Which program.** `ollama_program` where it is set. Otherwise a program named `ollama`
+(`ollama.exe` on Windows) in a folder of `PATH`, where only whole paths count - never the
+current folder or a relative entry - and on Windows then the folder Ollama's installer
+uses (`%LOCALAPPDATA%\Programs\Ollama`). The workbench brings no Ollama and no model:
+both are installed as before ("Models" in `OFFLINE_INSTALL.md`). Where no program is
+found, the page says so and names the key.
+
+**What ends when.** The server the workbench started ends when the workbench ends, and
+when the settings are saved for another endpoint. On Windows that also holds when the
+workbench is ended from outside - its window closed, its process ended in the Task
+Manager - and for every process the server started for a model: Windows ends them
+together with the workbench. On Linux and macOS it holds where the workbench ends in
+order (Ctrl+C, a stop signal); a workbench that is killed there leaves the server running,
+and the next start finds and uses it. A started server that ends by itself is not started
+again by itself: the page says that it ended, with its exit code and the file that holds
+what it wrote, and **Save inference settings** starts it again.
+
+**What is recorded.** Each start is an entry of the workbench's log
+(`inference.server_started`): the program with its SHA-256, the address, the version the
+server gave and the folder of models where one was named. What the server writes goes to
+`ollama-server.log` in the data directory; the file of the start before is kept as
+`ollama-server.previous.log`. The file is not cut while the server runs.
+
+**Beside another program that brings its own Ollama.** A program that starts an Ollama
+server of its own at another port, with its own folder of models, has to be running
+before the workbench is pointed at that port, or the workbench would start a server there
+with *its* folder of models, which the other program then finds and uses. Either leave
+`start_ollama` off on a machine where the endpoint is another program's server, or keep
+the workbench's endpoint at an address of its own.
+
+> **What was run.** On Linux, a real Ollama server (0.40.25) was started and ended by the
+> workbench this way, at the usual address and at another one, in an environment that said
+> `OLLAMA_HOST=0.0.0.0`: it listened on `127.0.0.1` alone, its own log said that the cloud
+> was off, and with a small chat model loaded nothing of it was left after the workbench
+> had ended. On Windows see `KNOWN_LIMITATIONS.md`, "A model server that the workbench
+> starts": what a hosted machine showed is recorded there, and no person has tried it on a
+> workstation.
+
 ### OpenAI-compatible servers
 
 A local server that speaks `/v1/models`, `/v1/chat/completions` (SSE) and `/v1/embeddings`
@@ -421,9 +494,43 @@ What changes when the model server is another machine:
   not the workstation's (`MODELS.md` §3).
 * **Several workstations share one queue.** Ollama's documentation: requests for a model are
   processed in parallel only as far as `OLLAMA_NUM_PARALLEL` and the memory allow, the rest
-  wait, and beyond `OLLAMA_MAX_QUEUE` (512) the server answers that it is overloaded. A
-  request that waits longer than the workbench's request timeout is a failed run, recorded
-  as one. How the workbench behaves beside other workstations has not been tried.
+  wait, and beyond `OLLAMA_MAX_QUEUE` (512) the server answers that it is overloaded
+  (observed with 0.40.25 and a queue of one: HTTP 503, "server busy, please try again",
+  at once). A request that waits longer than the workbench's request timeout is a failed
+  run, recorded as one. How the workbench behaves beside other workstations has not been
+  tried.
+* **A job waits for a server that is away.** A model server on another machine restarts,
+  loses its network or is busy while a job of an hour runs on a workstation. Where the
+  server cannot be asked - no connection, the answer of a full queue, or a proxy's answer
+  that the server behind it is away (HTTP 502, 503, 504) - a job asks again, after 1, 2,
+  4, 8 and then every 15 seconds, for as long as **Settings → Wait for the model server in
+  a job** says (120 seconds unless changed; 0: not at all). Its line on the page says that
+  it waits and for how long, it can be cancelled meanwhile, and the request that is then
+  answered is recorded with how long was waited and how often it was tried. Nothing is
+  sent twice: a request that was not answered was not recorded, and the model is looked up
+  again before each try. When the time is over, the request has failed as before. A
+  request that *did* arrive and was not answered in time (the request timeout) is not
+  asked again: nobody knows what the server is still doing with it. And what a person
+  waits for is never held: a question on AI Analysis and the start of a job fail at once,
+  with the reason.
+* **The pages do not wait for the model server.** Whether the server answers is asked in
+  the background, at most every five seconds while a page asks, and the page gets what was
+  last heard. Before, with a server machine switched off, every page that asked waited for
+  the connect timeout (measured: 2 seconds each, eight pages at once 2 seconds each).
+  "connected" on the dashboard can therefore be up to five seconds old, plus the time the
+  asking takes.
+* **A proxy's own answer is said to be the proxy's.** With the model server behind an
+  encrypting proxy stopped, the proxy answers with a page of its own (observed: nginx,
+  HTTP 502); the workbench says that what stands in front of the model server answered
+  that it did not, and passes on none of that page.
+* **A new connection for every request** is kept as it is. Measured with the encrypting
+  arrangement of step 4 on one machine: a request over a new encrypted connection took 2
+  to 4 milliseconds longer than one over a kept connection (the list of models 3.9 ms
+  against 1.7 ms), which is nothing beside a request that a model answers; a real network
+  adds its own round trips to that, which was not measured.
+* **Keep the server machine awake.** A machine that sleeps takes no connection; a job then
+  waits as said above and fails when the time is over. (From how such machines behave in
+  general; not tried on one.)
 * **The model's identity is still recorded** with every run: its name and the digest that
   server gave. A model replaced on the server shows as another digest.
 * Nothing else moves: the cases, the index, the log and the browser stay on the workstation.

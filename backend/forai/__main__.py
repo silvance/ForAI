@@ -24,6 +24,7 @@ from forai.cases import CaseStore
 from forai.config import AppConfig, ConfigError, load_config, reachable_here, said, start_refusal
 from forai.db.core import SchemaError, is_busy, latest_version
 from forai.errors import AppError
+from forai.inference.local_server import LOG_NAME
 from forai.instance import AlreadyRunning, InstanceLock
 from forai.listening import SET_ANOTHER_PORT, CannotListen, answers_as, listen
 from forai.main import create_app, frontend_available
@@ -325,6 +326,10 @@ def main(program: str = "start-forai") -> None:
         print("  accounts: on - examiners sign in. The first account is made "
               + ("in a browser on this machine, or " if reachable_here(config.host) else "")
               + f"with the command {program} --first-account SIGN-IN-NAME.", flush=True)
+    if config.start_ollama:
+        print("  model server: where the endpoint in Settings is Ollama's on this machine and nothing "
+              "answers there, the workbench starts Ollama itself (start_ollama) and ends it when it ends; "
+              f"what Ollama writes goes to {said(config.data_dir / LOG_NAME, 400)}.", flush=True)
     if not frontend_available(config):
         print("  note: no built user interface found (frontend/dist); API only.", file=sys.stderr)
     server = uvicorn.Server(uvicorn.Config(

@@ -27,6 +27,7 @@ from forai.inference.base import (
     classify_error_text,
     is_remote_model,
     map_transport_error,
+    said_in_front,
 )
 
 _STAT_KEYS = ("total_duration", "load_duration", "prompt_eval_count", "prompt_eval_duration",
@@ -36,8 +37,8 @@ _STAT_KEYS = ("total_duration", "load_duration", "prompt_eval_count", "prompt_ev
 def _error_from_response(response: httpx.Response) -> InferenceError:
     try:
         text = str(response.json().get("error", ""))
-    except ValueError:
-        text = response.text[:500]
+    except (ValueError, AttributeError):
+        text = said_in_front(response.status_code) or response.text[:500]
     text = text or f"HTTP {response.status_code}"
     return InferenceError(classify_error_text(text, response.status_code), text,
                           status=response.status_code)

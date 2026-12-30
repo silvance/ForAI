@@ -4,6 +4,7 @@ import asyncio
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,9 +17,63 @@ from forai.cases import CaseRef, CaseStore
 from forai.config import AppConfig
 from forai.db import tx
 from forai.errors import AppError, Conflict
+from forai.inference.local_server import LocalServer
 from forai.jobs import JobContext, JobManager
 from forai.security import SESSION_SCOPE
 from forai.settings import ExaminerProfile, load_examiner
+
+
+class EndpointWatch:
+    """What the model server last said of itself, for the status that every page asks for.
+
+    The server is asked by a thread of its own, one at a time, and a page is given what
+    was last heard at once: a model server on another machine that is switched off takes
+    seconds to be found absent, and every page of every examiner waited for that. Only
+    the first answer for an endpoint is waited for, and only briefly, so that a server
+    that answers is shown as one from the first status on."""
+
+    FRESH_S = 5.0           # how old an answer may be before the server is asked again
+    FIRST_WAIT_S = 1.0      # how long the first status for an endpoint waits for its answer
+    NOT_YET = "the inference endpoint has not answered yet; it is being asked"
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key = ""
+        self._value: dict[str, Any] | None = None
+        self._stamp = 0.0
+        self._heard = threading.Event()
+        self._asking = False
+
+    def get(self, key: str, ask: Callable[[], dict[str, Any]]) -> dict[str, Any] | None:
+        """What was last heard for ``key`` (which endpoint, of which type); None where
+        nothing was heard yet. ``ask`` is run in a thread where that is older than
+        ``FRESH_S``; it must not raise."""
+        with self._lock:
+            if key != self._key:
+                self._key, self._value, self._heard = key, None, threading.Event()
+                self._asking = False        # an answer for the earlier endpoint is not kept
+            value, heard = self._value, self._heard
+            if not self._asking and (value is None or time.monotonic() - self._stamp >= self.FRESH_S):
+                self._asking = True
+                threading.Thread(target=self._ask, args=(key, ask, heard), daemon=True,
+                                 name="endpoint-status").start()
+        if value is None and heard.wait(self.FIRST_WAIT_S):
+            with self._lock:
+                if key == self._key:
+                    value = self._value
+        return value
+
+    def _ask(self, key: str, ask: Callable[[], dict[str, Any]], heard: threading.Event) -> None:
+        value = ask()
+        with self._lock:
+            if key == self._key and heard is self._heard:
+                self._value, self._stamp, self._asking = value, time.monotonic(), False
+        heard.set()
+
+    def forget(self) -> None:
+        """After the settings were saved: the next status asks anew."""
+        with self._lock:
+            self._key, self._value, self._asking = "", None, False
 
 
 class Answering(asyncio.Event):
@@ -44,7 +99,7 @@ class AppState:
     jobs: JobManager
     # (case_uuid, run_uuid) -> cancel signal, for every answer being generated.
     active_runs: dict[tuple[str, str], asyncio.Event] = field(default_factory=dict)
-    health_cache: tuple[float, str, dict[str, Any]] = (0.0, "", {})
+    endpoint: EndpointWatch = field(default_factory=EndpointWatch)
     # (provider, endpoint, model) -> (time, ModelInfo or error text); for status polling only.
     model_cache: dict[tuple[str, str, str], tuple[float, Any]] = field(default_factory=dict)
     # With accounts switched on (config.accounts); None without.
@@ -58,6 +113,8 @@ class AppState:
     # Made anew at every start and given by /api/health: by it the start command knows
     # that what answers at an address is this server and not another program.
     started_as: str = field(default_factory=lambda: secrets.token_hex(16))
+    # The Ollama server on this machine, where the configuration has the workbench start it.
+    local_server: LocalServer | None = None
 
     def busy(self, case_uuid: str) -> str | None:
         """Why the case cannot be archived, exported or deleted right now, if it cannot."""
@@ -78,12 +135,6 @@ class AppState:
             if isinstance(run, Answering) and run.examiner_id == examiner_id:
                 run.stop(reason)
         return asked
-
-    def cached_health(self, key: str) -> dict[str, Any] | None:
-        stamp, cached_key, value = self.health_cache
-        if cached_key == key and time.monotonic() - stamp < 5.0:
-            return value
-        return None
 
 
 def get_state(request: Request) -> AppState:

@@ -204,7 +204,7 @@ def run_summary(ctx: JobContext) -> None:
     """Job handler: one request to the model, recorded whatever comes back."""
     request = SummariseRequest.model_validate(ctx.params)
     thread_id = int(ctx.params["thread_id"])
-    model = structured.model_context(ctx.store)
+    model = structured.model_context(ctx.store, ctx)
     budget = structured.record_budget(model, TASK)
     with ctx.store.open_db(ctx.case) as conn:
         thread, batch = build(conn, thread_id, request, budget)

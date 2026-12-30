@@ -7,6 +7,7 @@ import { Icon } from "../components/Icon";
 import { ModelGuide } from "../components/ModelGuide";
 import { WayToModelServer } from "../components/WayToModelServer";
 import { formatBytes } from "../lib/format";
+import { startedHere } from "../lib/startedHere";
 import type { ThemeChoice } from "../lib/theme";
 import { AccountsAdmin, announceWorkbenchLogChanged, OwnAccount } from "../components/Accounts";
 import { useApp } from "../state/app";
@@ -482,6 +483,21 @@ function InferenceForm({ initial, onSaved }: { initial: InferenceSettings; onSav
             onChange={(e) => set("request_timeout_s", num(e.target.value, form.request_timeout_s))}
           />
         </div>
+        <div className="field">
+          <label htmlFor="inf-wait">Wait for the model server in a job (s)</label>
+          <input
+            id="inf-wait"
+            type="number"
+            min={0}
+            max={3600}
+            value={form.wait_for_server_s}
+            onChange={(e) => set("wait_for_server_s", num(e.target.value, form.wait_for_server_s))}
+          />
+          <span className="hint">
+            how long a job waits when the server cannot be asked (away, restarting, busy) before the request
+            counts as failed; 0: not at all
+          </span>
+        </div>
       </div>
 
       <h3>Retrieval and embeddings</h3>
@@ -581,6 +597,7 @@ export function SettingsPage() {
     announceWorkbenchLogChanged();
   };
   const policy = app.status?.policy;
+  const ollama = startedHere(policy?.start_ollama, app.status?.inference.started_here);
   const themes: { value: ThemeChoice; label: string }[] = [
     { value: "system", label: "System" },
     { value: "light", label: "Light" },
@@ -671,6 +688,8 @@ export function SettingsPage() {
                     network={app.status.inference.network}
                     authority={policy.inference_ca}
                   />
+                  <div className="k">Ollama started by the workbench</div>
+                  <div className={ollama.warning ? "v way-open" : "v"}>{ollama.text}</div>
                   <div className="k">Import by file path</div>
                   <div className="v">
                     {policy.path_import_enabled ? (

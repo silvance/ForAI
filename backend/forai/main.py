@@ -7,13 +7,14 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from forai import __version__
+from forai import __version__, audit
 from forai.api import (
     accounts,
     ai,
@@ -32,17 +33,20 @@ from forai.api import (
     triage,
 )
 from forai.api.deps import AppState
+from forai.audit import Actor
 from forai.auth.sessions import Sessions
-from forai.cases import CaseStore
+from forai.cases import REGISTRY_SCOPE, CaseStore
 from forai.comms.derive import run_derivation
 from forai.comms.summary import run_summary
 from forai.config import AppConfig, load_config, start_refusal
+from forai.db import tx
 from forai.db.core import SchemaError, is_busy
 from forai.documents.analysis import run_analysis
 from forai.entities.names import run_name_suggestion
 from forai.entities.service import run_extraction
 from forai.errors import AppError
 from forai.inference.base import InferenceError
+from forai.inference.local_server import LocalServer
 from forai.ingest import registry
 from forai.ingest.pipeline import before_resume, run_ingest
 from forai.instance import InstanceLock
@@ -50,6 +54,7 @@ from forai.jobs import JobManager
 from forai.pictures.describe import run_descriptions
 from forai.search.embedding import run_embedding
 from forai.security import RequestGuard
+from forai.settings import load_inference
 from forai.translation.work import run_detection, run_translation
 from forai.triage.assess import run_assessment
 
@@ -77,6 +82,13 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     jobs.register("document_analysis", run_analysis)
     lock = InstanceLock(config.data_dir / "forai.lock")
 
+    def server_started(what: dict[str, Any]) -> None:
+        # Which program answers the workbench's requests from now on, by whose doing.
+        with store.registry() as reg, tx(reg):
+            audit.append(reg, REGISTRY_SCOPE, Actor.system(), "inference.server_started", payload=what)
+
+    local_server = LocalServer(config, logged=server_started)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # Before anything in the data directory is created, migrated or read: a second
@@ -89,9 +101,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             if recovered:
                 log.warning("%d job(s) were interrupted by the previous shutdown and can be resumed",
                             recovered)
+            with store.registry() as reg:
+                local_server.want(load_inference(reg))      # not waited for
             yield
             jobs.shutdown()
         finally:
+            local_server.end()
             lock.release()
 
     # The interactive API documentation pages load assets from a CDN, so they are disabled.
@@ -102,7 +117,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                   telemetry={"auto_configure": False, "tracing": False, "metrics": False, "logs": False})
     sessions = Sessions(config.session_idle_minutes * 60, config.session_hours * 3600) \
         if config.accounts else None
-    app.state.forai = AppState(config=config, store=store, jobs=jobs, sessions=sessions)
+    app.state.forai = AppState(config=config, store=store, jobs=jobs, sessions=sessions,
+                               local_server=local_server)
 
     def error(status: int, code: str, message: str) -> JSONResponse:
         return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})

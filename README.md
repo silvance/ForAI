@@ -13,7 +13,8 @@ not make findings.
 > It is meant for a Windows workstation, and this version for one that stands alone: the
 > workbench, the browser and the model server on the same machine. The settings for a
 > model server on another machine are in it and switched off; use over a local network is
-> the work of a later version. Its test suites, the offline installer and the
+> being worked on (after 0.2.1: a job waits for a model server that is away, and the
+> workbench can start Ollama on its own machine itself, `start_ollama`). Its test suites, the offline installer and the
 > launch scripts run on a hosted Windows Server machine on every push, with synthetic
 > data and a scripted stand-in for the model; a real Ollama server was run on Linux only,
 > on a CPU, with toy models and one small real model.

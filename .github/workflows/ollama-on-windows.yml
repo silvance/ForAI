@@ -1,0 +1,60 @@
+# The workbench starts a real Ollama server on Windows, and a program looks at what came of
+# it: where the server listens, what it was told, and that nothing of it is left once the
+# workbench has been ended from outside (.github/scripts/ollama-start-check.py).
+#
+# Started by hand only. It fetches Ollama, and the models named, from the network: none of
+# that is in this repository or in what a laboratory installs, and none of it runs on a push.
+# A model is an input here and has no default: the program names none (docs/MODELS.md does).
+name: ollama on windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      ollama:
+        description: "The release of Ollama to fetch (a tag of its repository, such as v0.40.25), or: latest"
+        default: latest
+      chat_model:
+        description: "A small chat model to fetch and load (empty: the server is started and ended without one)"
+        default: ""
+      embedding_model:
+        description: "A small embedding model to fetch (needed with a chat model)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    name: the workbench starts Ollama (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the locked dependencies
+        working-directory: backend
+        run: python -m pip install --require-hashes -r requirements.lock.txt -r requirements-dev.lock.txt
+      - name: Fetch Ollama for Windows (the archive without an installer)
+        shell: pwsh
+        env:
+          WANTED: ${{ inputs.ollama }}
+        run: |
+          $from = if ($env:WANTED -eq "latest") { "latest/download" } else { "download/$($env:WANTED)" }
+          New-Item -ItemType Directory -Force "C:\Ollama Program", "C:\Ollama Models" | Out-Null
+          curl.exe --fail --location --silent --show-error --retry 3 `
+            --output "C:\ollama.zip" "https://github.com/ollama/ollama/releases/$from/ollama-windows-amd64.zip"
+          Expand-Archive -Path "C:\ollama.zip" -DestinationPath "C:\Ollama Program"
+          "{0:N0} MiB, SHA-256 {1}" -f ((Get-Item "C:\ollama.zip").Length / 1MB), (Get-FileHash "C:\ollama.zip").Hash
+          & "C:\Ollama Program\ollama.exe" --version
+      - name: The workbench starts it, uses it and is ended from outside
+        shell: pwsh
+        env:
+          CHAT: ${{ inputs.chat_model }}
+          EMBEDDING: ${{ inputs.embedding_model }}
+        run: |
+          $with = @()
+          if ($env:CHAT -and $env:EMBEDDING) { $with = @("--chat-model", $env:CHAT, "--embedding-model", $env:EMBEDDING) }
+          python .github/scripts/ollama-start-check.py "C:\Ollama Program\ollama.exe" "C:\Ollama Models" @with
+          exit $LASTEXITCODE

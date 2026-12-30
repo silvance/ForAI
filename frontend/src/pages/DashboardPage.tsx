@@ -151,6 +151,9 @@ export function DashboardPage() {
                       {status.inference.ok ? "connected" : "offline"}
                     </span>{" "}
                     {status.inference.ok ? null : <span className="muted">{status.inference.detail}</span>}
+                    {status.policy.start_ollama && status.inference.started_here?.sentence ? (
+                      <div className="muted">{status.inference.started_here.sentence}</div>
+                    ) : null}
                   </div>
                   <div className="k">Endpoint</div>
                   <div className="v mono">

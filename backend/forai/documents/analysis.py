@@ -335,7 +335,7 @@ def run_analysis(ctx: JobContext) -> None:
     arrives before it is sent ends the job, a later one finds the result recorded."""
     request = AnalyseRequest.model_validate({"task": ctx.params["task"], "parts": ctx.params["parts"]})
     task = TASKS[request.task]
-    model = structured.model_context(ctx.store)
+    model = structured.model_context(ctx.store, ctx)
     budget = structured.record_budget(model, task)
     with ctx.store.open_db(ctx.case) as conn:
         parts, batch = build(conn, request, budget)

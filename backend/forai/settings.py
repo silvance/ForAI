@@ -38,6 +38,9 @@ class InferenceSettings(BaseModel):
     keep_alive: str = Field(default="10m", max_length=20)
     connect_timeout_s: float = Field(default=5.0, gt=0, le=120)
     request_timeout_s: float = Field(default=600.0, gt=0, le=7200)
+    # How long a job waits for a model server that cannot be asked - away, restarting, busy -
+    # before the request counts as failed. 0: not at all.
+    wait_for_server_s: float = Field(default=120.0, ge=0, le=3600)
     embed_batch_size: int = Field(default=32, ge=1, le=512)
     embed_document_prefix: str = Field(default="", max_length=200)
     embed_query_prefix: str = Field(default="", max_length=200)

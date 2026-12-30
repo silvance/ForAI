@@ -103,12 +103,13 @@ def _batch(conn: sqlite3.Connection, ids: list[int], budget: int) -> list[struct
     return batch
 
 
-def prepare(store: Any, criterion: dict[str, Any]) -> tuple[structured.ModelContext, int, dict[str, str]]:
+def prepare(store: Any, criterion: dict[str, Any],
+            job: Any = None) -> tuple[structured.ModelContext, int, dict[str, str]]:
     """The model, the room for records and the criterion as it goes into the prompt."""
     if criterion["status"] != "active":
         raise Invalid("this criterion has been removed; restore it to have records rated under it",
                       code="criterion_removed")
-    model = structured.model_context(store)
+    model = structured.model_context(store, job)
     values = {"criterion": criterion["description"]}
     return model, structured.record_budget(model, TASK, values), values
 
@@ -129,7 +130,7 @@ def run_assessment(ctx: JobContext) -> None:
         if ctx.checkpoint.get("wording_sha256", wording) != wording:
             raise RuntimeError("the criterion was reworded while this job was waiting; ratings belong "
                                "to a wording, so start again")
-        model, budget, values = prepare(ctx.store, criterion)
+        model, budget, values = prepare(ctx.store, criterion, ctx)
         phase = int(ctx.checkpoint.get("phase", 0))
         runs_before = int(ctx.checkpoint.get("runs_before", structured.last_run(conn)))
         order = structured.order_of_asking(

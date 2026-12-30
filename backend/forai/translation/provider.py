@@ -68,10 +68,10 @@ class ModelProvider:
 
     name = "model"
 
-    def __init__(self, store: Any, target: str):
+    def __init__(self, store: Any, target: str, job: Any = None):
         self.target = target
         self.values = {"target": target}
-        self.context = structured.model_context(store)
+        self.context = structured.model_context(store, job)
         self.budget = structured.record_budget(self.context, TASK, self.values)
         self.warnings = list(self.context.warnings)
 
@@ -102,8 +102,9 @@ class ModelProvider:
 PROVIDERS = {ModelProvider.name: ModelProvider}
 
 
-def get(name: str, store: Any, target: str) -> TranslationProvider:
-    return PROVIDERS[name](store, target)
+def get(name: str, store: Any, target: str, job: Any = None) -> TranslationProvider:
+    """``job``: the job that asks, whose requests wait for a model server that is away."""
+    return PROVIDERS[name](store, target, job)
 
 
 def echoes_prompt(record: structured.Record, source: str, text: str) -> bool:

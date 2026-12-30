@@ -67,7 +67,7 @@ def without_vision(name: str, capabilities: list[str]) -> str:
             "picture is not given to such a model")
 
 
-def vision_context(store: CaseStore) -> structured.ModelContext:
+def vision_context(store: CaseStore, job: Any = None) -> structured.ModelContext:
     """The model chosen for pictures, checked to exist, to be local and to report that it
     takes pictures. Raises Invalid. A model that does not report it is never sent one: a
     real server (Ollama 0.40.25) ended when a picture reached a model without vision in a
@@ -79,23 +79,25 @@ def vision_context(store: CaseStore) -> structured.ModelContext:
     provider, endpoint = build_provider(settings, store.config)
     if not provider.takes_pictures:
         raise Invalid(NOT_THIS_ENDPOINT, code="inference_no_pictures")
-    try:
-        model = provider.model_info(settings.vision_model)
-    except InferenceError as exc:
-        raise Invalid(exc.message, code=f"inference_{exc.kind}",
-                      status_code=503 if exc.kind in ("connection", "timeout") else 422) from exc
+    model = structured.looked_up(provider, settings.vision_model,
+                                 structured.Waiting(job, settings.wait_for_server_s))
     if "vision" not in model.capabilities or "completion" not in model.capabilities:
         raise Invalid(without_vision(model.name, model.capabilities), code="inference_model_unsuitable")
     options = chat_options(settings)
     if model.context_length and options.num_ctx > model.context_length:
         options.num_ctx = model.context_length
-    return structured.ModelContext(provider, endpoint.url, model, options)
+    return structured.ModelContext(provider, endpoint.url, model, options,
+                                   wait_s=settings.wait_for_server_s, job=job)
 
 
 def describe_picture(conn: sqlite3.Connection, case: CaseRef, actor: Actor,
-                     ctx: structured.ModelContext, artifact_id: int, scope: dict[str, Any]) -> dict[str, Any]:
+                     ctx: structured.ModelContext, artifact_id: int, scope: dict[str, Any],
+                     waiting: structured.Waiting | None = None) -> dict[str, Any]:
     """Give one picture to the model and record the run, whatever comes back. Raises
-    (and records nothing, because nothing was sent) when the picture is not to be given."""
+    (and records nothing, because nothing was sent) when the picture is not to be given.
+    With ``waiting``, in a job: raises ``structured.AskAgain``, and records nothing, where
+    the server was away and the wait for it is not over; the caller looks the model up
+    again and gives the picture once more."""
     row = service.row_of(conn, artifact_id)
     picture = service.load(conn, case, artifact_id, for_model=True)
     named = {"sha256": picture.sha256, "bytes": len(picture.data), "format": picture.format,
@@ -107,9 +109,12 @@ def describe_picture(conn: sqlite3.Connection, case: CaseRef, actor: Actor,
         reply = ctx.provider.chat_about_picture(ctx.model.name, messages, picture.data, ctx.options)
         text = replace_surrogates(reply.content).strip()
         thinking = replace_surrogates(reply.thinking)
-        stats = reply.stats
+        stats = {**reply.stats, **(waiting.over() if waiting is not None else {})}
     except InferenceError as exc:
+        if waiting is not None and waiting.again(exc):
+            raise structured.AskAgain from exc
         status, error, error_kind = "failed", exc.message, exc.kind
+        stats = waiting.over() if waiting is not None else {}
         # The server answered, with an error about this request: a file it cannot load, a
         # reply it gave up on. Anything else (no answer, no memory, no such model) is about
         # the server and would be the same for the next picture.
@@ -242,17 +247,25 @@ def run_descriptions(ctx: JobContext) -> None:
             ctx.check()
             # Looked up for every picture: the model that is installed under a name can
             # change while a job runs, and no picture goes to one that does not take them.
-            model = vision_context(ctx.store)
-            try:
-                result = describe_picture(conn, ctx.case, ctx.actor, model, artifact_id, scope)
-            except AppError as exc:
-                if request.artifact_id is not None:
-                    raise
-                # Not given - too large, a format that is not sent, no longer readable.
-                # It is counted and the job goes on; nothing was sent, so no run exists.
-                result = None
-                totals["not_given"] += 1
-                first_reason = first_reason or exc.message
+            # A server that is away is waited for, here and where the request ended so.
+            for_server: structured.Waiting | None = None
+            while True:
+                model = vision_context(ctx.store, ctx)
+                for_server = for_server or structured.Waiting(ctx, model.wait_s)
+                try:
+                    result = describe_picture(conn, ctx.case, ctx.actor, model, artifact_id, scope,
+                                              for_server)
+                except structured.AskAgain:
+                    continue
+                except AppError as exc:
+                    if request.artifact_id is not None:
+                        raise
+                    # Not given - too large, a format that is not sent, no longer readable.
+                    # It is counted and the job goes on; nothing was sent, so no run exists.
+                    result = None
+                    totals["not_given"] += 1
+                    first_reason = first_reason or exc.message
+                break
             if result is not None:
                 totals["asked"] += 1
                 totals["runs"] += 1

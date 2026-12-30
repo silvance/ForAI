@@ -196,3 +196,10 @@ def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     from forai.search import embedding
 
     monkeypatch.setattr(embedding, "_RETRY_DELAYS", (0.01, 0.02))
+    # A job waits two minutes for a model server that is away. Here its clock is one that
+    # the waiting itself moves: the same pauses, the same number of tries, no time.
+    from forai.rag import structured
+
+    now = [0.0]
+    monkeypatch.setattr(structured, "_clock", lambda: now[0])
+    monkeypatch.setattr(structured, "_sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))

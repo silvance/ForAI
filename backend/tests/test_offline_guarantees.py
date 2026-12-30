@@ -107,10 +107,14 @@ NETWORK = {
     # Before a browser is opened at the workbench's own address, that address is asked
     # whether it is this server that answers there (listening.py).
     "http": {"listening.py"},
-    # The PDF parser in a process of its own; the browser opened at the workbench's address.
-    "subprocess": {"ingest/importers/pdf_pages.py"}, "webbrowser": {"__main__.py"},
-    # The certificate this server shows is looked at; Windows is asked for its memory.
-    "ssl": {"config.py", "listening.py"}, "ctypes": {"resources.py"},
+    # The PDF parser in a process of its own; the Ollama server of this machine, where the
+    # configuration has the workbench start it (told to listen on this machine only and to
+    # use no cloud). The browser opened at the workbench's address.
+    "subprocess": {"ingest/importers/pdf_pages.py", "inference/local_server.py"},
+    "webbrowser": {"__main__.py"},
+    # The certificate this server shows is looked at; Windows is asked for its memory, and
+    # to end the started Ollama server with the workbench.
+    "ssl": {"config.py", "listening.py"}, "ctypes": {"resources.py", "inference/local_server.py"},
     **{name: set() for name in (
         "urllib.request", "urllib3", "requests", "aiohttp", "httpcore", "h11", "h2", "websockets",
         "ftplib", "smtplib", "poplib", "imaplib", "nntplib", "telnetlib", "xmlrpc", "socketserver",

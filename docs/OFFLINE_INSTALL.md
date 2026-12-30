@@ -207,6 +207,15 @@ any use: that is decided by your laboratory. An installation that did not come t
    | `OLLAMA_KEEP_ALIVE` | optional | how long a model stays loaded |
 
    The workbench never changes Ollama's configuration and never asks you to expose it.
+
+   **Where the workbench is to start Ollama itself** (`start_ollama = true` in
+   `forai.toml`; `DEPLOYMENT.md`, "The workbench starts Ollama itself"): the server it
+   starts is told to use no cloud and to listen on this machine only, whatever the first
+   two variables say; `OLLAMA_MODELS` and `OLLAMA_KEEP_ALIVE` are taken from the system as
+   they are. Ollama's installer registers its application to start when you sign in
+   (Ollama's documentation; Task Manager → Startup apps → `ollama` → Disable turns that
+   off), and that application runs a server of its own: while it does, the workbench finds
+   that server, uses it and starts nothing, and the table above is what configures it.
 3. In the workbench, open **Settings → Inference server**, keep the **Base URL**
    `http://127.0.0.1:11434`, press **Test connection**, then choose the **Chat model** and
    the **Embedding model** - and, if pictures are to be described, the **Model for pictures**

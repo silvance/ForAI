@@ -73,6 +73,7 @@ def test_every_setting_of_the_page_is_in_the_user_guide_with_its_limits() -> Non
         "Max output tokens": "max_output_tokens", "Temperature": "temperature", "Seed": "seed",
         "Model reasoning (“thinking”)": "think", "Keep model loaded": "keep_alive",
         "Connect timeout (s)": "connect_timeout_s", "Request timeout (s)": "request_timeout_s",
+        "Wait for the model server in a job (s)": "wait_for_server_s",
         "Passages per question (top-k)": "retrieval_top_k",
         "Earlier turns sent to the model": "history_turns",
         "Answers generated at the same time": "max_concurrent_generations",

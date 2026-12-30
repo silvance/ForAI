@@ -36,7 +36,10 @@ the importers read file formats (§4 lists them), not the layout of any tool.
      settings** stores the choice; a test stores nothing. Models that the server itself
      runs on a remote host are refused. "Every setting" below lists the rest of the form.
      Addresses must be IP addresses or `localhost`; anything outside this machine is
-     refused unless the administrator enabled it in `forai.toml`.
+     refused unless the administrator enabled it in `forai.toml`. Where the workbench was
+     set up to start Ollama itself (`start_ollama` in `forai.toml`), the dashboard and
+     *Workstation policy* say whether it did, where, and what to do if it could not;
+     otherwise Ollama has to be running before a model can be asked.
 3. The status bar at the bottom shows the state of the inference server, the chat and the
    embedding model, how much of the open case is embedded, the running jobs of all cases,
    and the free disk space and memory of the machine.
@@ -71,6 +74,7 @@ save. With accounts only an administrator changes these; others see them.
 | Keep model loaded | `10m` | | how long the server keeps the model in memory after a request (`0`: not at all) |
 | Connect timeout (s) | 5 | up to 120 | how long the workbench waits for the server to take a connection |
 | Request timeout (s) | 600 | up to 7200 | how long it waits for the next piece of an answer, or for the whole reply of a task that is not written out as it comes (every task but the questions on AI Analysis) |
+| Wait for the model server in a job (s) | 120 | 0 to 3600 | how long a job waits when the model server cannot be asked - it is away, restarting or busy - before the request counts as failed; the job's line says that it waits. 0: not at all. A question on AI Analysis never waits |
 | Passages per question (top-k) | 8 | 1 to 50 | how many passages the search selects for a question (§8) |
 | Earlier turns sent to the model | 2 | 0 to 10 | how many earlier questions and answers of a conversation are given again with the next one |
 | Answers generated at the same time | 2 | 1 to 16 | for all cases and examiners together; a further question is refused until one is finished |
@@ -95,7 +99,8 @@ and what was not, and how to try two models on made-up data yourself.
 
 *Workstation policy (read-only)* shows what the configuration file decides: the address the
 workbench listens on, accounts, which networks an inference server may be on, whether the
-way to the model server is encrypted and against which file its certificate is checked, the
+way to the model server is encrypted and against which file its certificate is checked,
+whether the workbench starts Ollama on this machine itself and what came of that, the
 folders for import by path, the data directory. *Appearance* sets the colours for this browser.
 
 ### Where several examiners use one workbench
@@ -1240,6 +1245,9 @@ following the system) is chosen in **Settings → Appearance**.
 | "…already being generated, which is the configured limit" | the configured number of simultaneous answers is reached; wait or stop one |
 | **With a model** | |
 | *Inference: offline* in the status bar, "cannot reach the inference endpoint…" | check that Ollama is running and the address in Settings; the rest of the workbench keeps working without it |
+| "the model server did not answer: what stands in front of it at this address says so…" | the model server is on another machine behind an encrypting proxy, and the proxy answered that the server behind it is away; see to the server on its machine |
+| "Waiting for the model server, which cannot be asked right now…" on a job's line | the server is away, restarting or busy; the job goes on by itself when it answers, for as long as *Wait for the model server in a job* in Settings allows, and can be cancelled meanwhile |
+| "start_ollama is on, but no program named ollama was found…", "The Ollama server that the workbench started has ended…" | the workbench was set up to start Ollama itself: install Ollama or name its program in `forai.toml`; read the file the sentence names, then press **Save inference settings** to have it started again (`DEPLOYMENT.md`) |
 | "this endpoint is on a private network…", "give the inference endpoint as an IP address…" | the address is not permitted; the first is for whoever runs the workbench to decide (`DEPLOYMENT.md`) |
 | "model … is not installed on the endpoint", "model … is served from a remote host (cloud)…" | choose a model that is on the server itself |
 | "the endpoint reports that model … cannot …" | the model is not made for this use; choose another |

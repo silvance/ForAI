@@ -52,6 +52,21 @@ allow_public_inference = false
 # certificate, a damaged one or a private key. docs/DEPLOYMENT.md, "The model server on another machine".
 # inference_ca_file = "E:/ForAI/tls/laboratory-authority.pem"
 
+# The workbench starts the Ollama server on this machine itself: where the endpoint in
+# Settings is Ollama's at an address of this machine (http://127.0.0.1:11434 unless it was
+# changed) and nothing answers there when the workbench starts or the settings are saved. The
+# server is told to listen at that address only and to use no cloud models, whatever the
+# environment of the machine says, and it ends when the workbench ends. A server that runs
+# already is used as it is and never ended. Off: the workbench starts no program.
+# docs/DEPLOYMENT.md, "The workbench starts Ollama itself".
+# start_ollama = true
+
+# With start_ollama: the program, where it is not found as "ollama" in a folder of PATH (on
+# Windows also where Ollama's installer puts it), and the folder of models the started server
+# is to use, where that is not Ollama's usual one. Each is refused while start_ollama is off.
+# ollama_program = "C:/Tools/ollama/ollama.exe"
+# ollama_models = "E:/ForAI/models"
+
 # Folders from which evidence exports may be imported by path instead of being uploaded
 # through the browser (useful for very large files). Empty = path import disabled.
 # The workbench reads these files and never writes to these folders.

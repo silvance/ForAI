@@ -92,6 +92,22 @@ to a folder on the fastest local volume, outside the program's folder: cases are
 and a later version of the program can then be unpacked beside the old one without moving them.
 A value the workbench cannot use ends the start with one sentence that names it.
 
+The program can start Ollama on this machine itself, so that nobody has to before a model is
+asked:
+
+```
+start_ollama = true
+```
+
+It then starts the installed `ollama.exe` (found in a folder of `PATH` or where Ollama's
+installer puts it; `ollama_program` names another) where the endpoint in Settings is this
+machine's and nothing answers there, tells it to listen on this machine only and to use no
+cloud, and ends it - with the processes it started for models - when the window is closed.
+An Ollama that runs already is used as it is and left running. The window says at the start
+that the key is on, and **Settings → Workstation policy** what came of it. Ollama and the
+models are still installed separately: the folder holds neither
+(`docs/DEPLOYMENT.md`, "The workbench starts Ollama itself").
+
 ## 4. Start it
 
 Double-click `ForAI.exe`.

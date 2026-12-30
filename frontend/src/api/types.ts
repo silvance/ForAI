@@ -25,6 +25,7 @@ export interface InferenceSettings {
   keep_alive: string;
   connect_timeout_s: number;
   request_timeout_s: number;
+  wait_for_server_s: number;
   embed_batch_size: number;
   max_concurrent_generations: number;
   embed_document_prefix: string;
@@ -57,6 +58,8 @@ export interface Status {
     detail: string;
     network: string;
     encrypted: boolean | null;
+    // What the workbench did about a model server on this machine (start_ollama).
+    started_here?: { state: string; sentence: string };
     running: { name: string; size?: number; size_vram?: number; expires_at?: string }[];
   };
   jobs: ActiveJob[];
@@ -71,6 +74,7 @@ export interface Status {
     import_roots: string[];
     bind_host: string;
     inference_ca: { file: string; sha256: string } | null;
+    start_ollama?: boolean;
   };
   data_dir: string;
 }

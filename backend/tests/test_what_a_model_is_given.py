@@ -488,7 +488,7 @@ def test_no_value_of_a_case_enters_a_prompt_as_it_is_stored(env, fake, monkeypat
     monkeypatch.setattr(guard, "scan", lambda text: [])      # its result does not matter here; its time does
     listening = Listening()
     options = ChatOptions(num_ctx=32768, max_output_tokens=512)
-    monkeypatch.setattr(structured, "model_context", lambda store: structured.ModelContext(
+    monkeypatch.setattr(structured, "model_context", lambda store, job=None: structured.ModelContext(
         listening, "http://127.0.0.1:9", listening.model_info("m"), options))
     monkeypatch.setattr(rag, "build_provider", lambda *_: (listening, SimpleNamespace(url="x")))
     actor = Actor("Test Examiner", "EX-001")

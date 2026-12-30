@@ -120,7 +120,7 @@ def _batch(conn: sqlite3.Connection, ids: list[int], budget: int) -> list[struct
 def run_name_suggestion(ctx: JobContext) -> None:
     """Job handler: ask the model for names in records it has not answered for yet."""
     request = SuggestRequest.model_validate(ctx.params)
-    model = structured.model_context(ctx.store)
+    model = structured.model_context(ctx.store, ctx)
     budget = structured.record_budget(model, TASK)
     scope = request.scope.model_dump()
     cond, params = where(request.scope)

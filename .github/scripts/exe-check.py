@@ -133,6 +133,117 @@ def expect(condition: bool, what: str, said: str = "") -> None:
     print(f"  ok: {what}", flush=True)
 
 
+# What is started in place of Ollama: it listens where it is told to, answers the one
+# request the workbench asks a starting server, and starts a second process of its own,
+# as Ollama does for a model. Nothing of this shows what Ollama does.
+STAND_IN = r'''
+import json, os, subprocess, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Answer(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"version": "0.0.0-stand-in", "no_cloud": os.environ.get("OLLAMA_NO_CLOUD"),
+                           "argv": sys.argv[1:]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+if sys.argv[1] == "beside":
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Answer).serve_forever()
+subprocess.Popen([sys.executable, __file__, "beside", os.environ["STAND_IN_BESIDE"]])
+host, _, port = os.environ["OLLAMA_HOST"].rpartition(":")
+ThreadingHTTPServer((host, int(port)), Answer).serve_forever()
+'''
+
+
+def put(port: int, path: str, body: dict[str, object]) -> int:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        connection.request("PUT", path, body=json.dumps(body).encode("utf-8"),
+                           headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json",
+                                    "X-ForAI-Request": "1"})
+        answer = connection.getresponse()
+        answer.read()
+        return answer.status
+    finally:
+        connection.close()
+
+
+def answers(port: int) -> dict[str, object] | None:
+    try:
+        status, _, body = get(port, "/api/version")
+        return json.loads(body) if status == 200 else None
+    except (OSError, ValueError):
+        return None
+
+
+def until(what: object, seconds: float = 90.0) -> object:
+    deadline = time.monotonic() + seconds
+    while True:
+        value = what()      # type: ignore[operator]
+        if value or time.monotonic() > deadline:
+            return value
+        time.sleep(0.2)
+
+
+def model_server(program: Program, work: Path) -> None:
+    """The program is told to start Ollama itself; a stand-in is started in its place. It is
+    started where the settings say, on this machine alone, and it is gone - with what it
+    started itself - once the program has been ended from outside, as closing its window does."""
+    tools = work / "stand in"
+    tools.mkdir()
+    script = tools / "stand_in.py"
+    script.write_text(STAND_IN, encoding="utf-8")
+    if WINDOWS:
+        launcher = tools / "ollama.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8", newline="")
+    else:
+        launcher = tools / "ollama"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+    own, at, beside = free_port(), free_port(), free_port()
+    data = work / "data three"
+    (program.folder / "forai.toml").write_text(
+        f"port = {own}\ndata_dir = '{data.as_posix()}'\nstart_ollama = true\n"
+        f"ollama_program = '{launcher.as_posix()}'\n", encoding="utf-8")
+    program.env["STAND_IN_BESIDE"] = str(beside)
+    server = program.start("--no-browser")
+    try:
+        wait_for(own, server, program)
+        expect("start_ollama" in program.log(), "the window says that the program starts Ollama itself",
+               program.log())
+        saved = put(own, "/api/settings/inference", {"provider": "ollama",
+                                                      "base_url": f"http://127.0.0.1:{at}"})
+        expect(saved == 200, f"the endpoint is saved as http://127.0.0.1:{at}")
+
+        def started() -> dict[str, str] | None:
+            said = json.loads(get(own, "/api/status")[2])["inference"]["started_here"]
+            return said if said["state"] == "started" and f":{at}" in said["sentence"] else None
+
+        said = until(started)
+        expect(bool(said), "the status says that the program started it there",
+               json.dumps(json.loads(get(own, "/api/status")[2])["inference"]) + program.log())
+        given = until(lambda: answers(at))
+        expect(isinstance(given, dict) and given.get("argv") == ["serve"] and given.get("no_cloud") == "1",
+               "what was started was given the argument serve, and told to use no cloud", str(given))
+        expect(bool(until(lambda: answers(beside))), "and what it started itself runs too")
+        expect((data / "ollama-server.log").is_file(), "what it writes goes to a file in the data directory")
+    finally:
+        end(server)
+    expect(bool(until(lambda: answers(at) is None)),
+           "ended from outside, the program leaves no model server behind")
+    expect(bool(until(lambda: answers(beside) is None)), "nor what the model server had started itself")
+    (program.folder / "forai.toml").unlink()
+    program.env.pop("STAND_IN_BESIDE")
+
+
 def checks(built: Path) -> None:
     work = Path(tempfile.mkdtemp(prefix="forai exe check "))
     folder = work / "ForAI Workbench"
@@ -238,6 +349,9 @@ def checks(built: Path) -> None:
                              answers="Another long passphrase 2\nAnother long passphrase 2\n")
     expect(code == 0 and "The password of first.examiner is set" in said, "--reset-password sets one", said)
     (folder / "forai.toml").unlink()
+
+    print("A model server that the program starts itself (start_ollama)", flush=True)
+    model_server(program, work)
 
     print("The validation run of a laboratory, by the program itself", flush=True)
     record = work / "record"

@@ -65,6 +65,14 @@ class AppConfig:
     # Unset: the public authorities that came with the workbench, which have issued no
     # certificate for a machine of an isolated network.
     inference_ca_file: Path | None = None
+    # The workbench starts the Ollama server on this machine itself, where the endpoint in
+    # Settings is Ollama's at an address of this machine and nothing answers there, and ends
+    # it when it ends itself (DECISIONS.md D-41). Off: it starts no program.
+    start_ollama: bool = False
+    # With start_ollama: the program to start, where it is not found in a folder of PATH;
+    # and the folder of models the started server is to use, where it is not Ollama's usual one.
+    ollama_program: Path | None = None
+    ollama_models: Path | None = None
     session_idle_minutes: int = 30       # a session unused for this long has ended
     session_hours: int = 12              # and any session after this long
 
@@ -262,6 +270,8 @@ def start_refusal(config: AppConfig) -> str | None:
             authority(config.inference_ca_file)
         except ConfigError as exc:
             return str(exc)
+    if (wrong := _ollama_refusal(config)) is not None:
+        return wrong
     if is_loopback(config.host):
         return None
     if not config.accounts:
@@ -272,6 +282,27 @@ def start_refusal(config: AppConfig) -> str | None:
         return (f"The address {said(config.host)} can be reached from other machines, and without HTTPS "
                 "passwords and case data would cross the network unprotected. Set tls_certificate and "
                 "tls_key to a certificate and its private key (PEM files).")
+    return None
+
+
+def _ollama_refusal(config: AppConfig) -> str | None:
+    """What is wrong with the settings for starting Ollama, as a sentence."""
+    for key, value in (("ollama_program", config.ollama_program), ("ollama_models", config.ollama_models)):
+        if value is None:
+            continue
+        if not config.start_ollama:
+            return (f"{key} is set, but the workbench starts no program unless start_ollama is on. Set "
+                    f"start_ollama = true, or remove {key}.")
+        try:
+            there = value.is_file() if key == "ollama_program" else value.is_dir()
+        except OSError as exc:
+            return (f"The path {said(value, 400)} named by {key} cannot be read "
+                    f"({said(exc.strerror or type(exc).__name__)}).")
+        if not there:
+            return (f"The program {said(value, 400)} named by ollama_program does not exist."
+                    if key == "ollama_program" else
+                    f"The folder {said(value, 400)} named by ollama_models does not exist; the workbench "
+                    "makes no folder for models.")
     return None
 
 
@@ -448,6 +479,9 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None) -> 
         tls_certificate=as_path("tls_certificate", pick("tls_certificate", "")),
         tls_key=as_path("tls_key", pick("tls_key", "")),
         inference_ca_file=as_path("inference_ca_file", pick("inference_ca_file", "")),
+        start_ollama=switch("start_ollama", pick("start_ollama", False)),
+        ollama_program=as_path("ollama_program", pick("ollama_program", "")),
+        ollama_models=as_path("ollama_models", pick("ollama_models", "")),
         session_idle_minutes=whole("session_idle_minutes", pick("session_idle_minutes", 30), 1, 24 * 60),
         session_hours=whole("session_hours", pick("session_hours", 12), 1, 7 * 24),
     )

@@ -29,6 +29,7 @@ from forai.inference.base import (
     classify_error_text,
     is_remote_model,
     map_transport_error,
+    said_in_front,
 )
 
 
@@ -38,7 +39,7 @@ def _error_from_response(response: httpx.Response) -> InferenceError:
         err = response.json().get("error")
         text = str(err.get("message") if isinstance(err, dict) else err or "")
     except (ValueError, AttributeError):
-        text = response.text[:500]
+        text = said_in_front(response.status_code) or response.text[:500]
     text = text or f"HTTP {response.status_code}"
     kind = classify_error_text(text, response.status_code)
     if response.status_code == 404 and kind == "http":

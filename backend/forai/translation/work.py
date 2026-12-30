@@ -187,7 +187,7 @@ def run_translation(ctx: JobContext) -> None:
         if not single:
             cond += without_one
             params = [*params, request.field, target]
-        provider = providers.get(request.provider, ctx.store, target)
+        provider = providers.get(request.provider, ctx.store, target, ctx)
         # Texts given to a model least often come first: one that an earlier job got no
         # usable translation for is given again after the others, so that it cannot hold
         # every job at one place.

@@ -107,6 +107,17 @@ def classify_error_text(text: str, status: int | None) -> str:
     return "http"
 
 
+def said_in_front(status: int) -> str | None:
+    """An answer that is no JSON and says the server behind is away: it is not the model
+    server's own but of what stands in front of it - the encrypting proxy of a model
+    server on another machine (nginx was seen to answer 502 with a page of HTML when the
+    model server was stopped). The page is not passed on; what it means is said."""
+    if status in (502, 503, 504):
+        return (f"the model server did not answer: what stands in front of it at this address says so "
+                f"(HTTP {status}). Is the model server running on its machine?")
+    return None
+
+
 # Why a certificate was not accepted, by the number the library gives for it. Its own
 # wording is not passed on: three sentences of this program's, each saying what to do.
 _NOT_VALID_NOW = (9, 10)        # not yet valid; has expired

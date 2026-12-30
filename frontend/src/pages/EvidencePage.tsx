@@ -297,6 +297,20 @@ export function EvidencePage({ caseUuid }: { caseUuid: string }) {
     }
   };
 
+  // The line at the top of the page counts the case's records. A short import can end between
+  // the answer about the case and the one about the datasets, with no job ever seen running:
+  // the count then stood at what it was before the import (a browser test met it as "0
+  // records" beside a dataset of 32). The case is asked again whenever a dataset is seen in
+  // another state than before.
+  const states = datasets.data ? datasets.data.datasets.map((d) => `${d.id}:${d.status}`).join(" ") : null;
+  const statesBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (states === null) return;
+    if (statesBefore.current !== null && statesBefore.current !== states) void app.refreshCase();
+    statesBefore.current = states;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [states]);
+
   const restore = async (dataset: Dataset) => {
     try {
       await post(`${base}/datasets/${dataset.id}/withdraw`, { withdrawn: false, reason: "" });

@@ -115,7 +115,9 @@ backend/forai/
                             the counts behind the filters (facets.py)
   kept.py                   answers over all records of a case, kept between requests: per case,
                             under what they rest on, read in the same read transaction, bounded
-  inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy
+  inference/                provider interface, Ollama, OpenAI-compatible, endpoint policy; the
+                            Ollama server of this machine, where the configuration has the
+                            workbench start it (local_server.py)
   rag/                      prompt templates, injection guard, citation validation, run records;
                             structured.py + tasks.py: model tasks with a fixed reply structure
   api/                      FastAPI routers
@@ -140,7 +142,10 @@ scripts/                    launch, offline bundle (build_offline_bundle.py; che
                             hours and runs when asked for (workflows/measure-at-size.yml);
                             the build of ForAI.exe and its use by a program on Windows on
                             every push (workflows/exe.yml, scripts/exe-check.py; the same
-                            check runs on a Linux build by hand); started by hand with
+                            check runs on a Linux build by hand); a real Ollama started by
+                            the workbench on Windows, when asked for (workflows/
+                            ollama-on-windows.yml, scripts/ollama-start-check.py: it fetches
+                            Ollama and models, which nothing else here does); started by hand with
                             "release", that run publishes the archive it has just used
                             (release-notes.md), never in place of an earlier one
 docs/                       design and user documentation
@@ -432,6 +437,25 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   the file itself - the library's usual way trusted every public authority for an empty
   file, and given the file it asked for a password on the console. A refusal says which of three reasons it had and
   passes on no text of the library's.
+* The workbench starts one program besides the PDF reader: Ollama, through
+  `inference/local_server.py::LocalServer` and nothing else, only with `start_ollama`,
+  only for an endpoint of the type Ollama at a loopback address that passes the endpoint
+  policy, and only where nothing answers there (D-41). `environment()` there forces
+  `OLLAMA_HOST` to that address and `OLLAMA_NO_CLOUD=1` over whatever the machine says: do
+  not pass either through, and do not add a variable that widens what the server reaches.
+  A server that was found running is never ended. What is started ends with the workbench
+  (on Windows through the job object, also at a hard end; a test kills the workbench and
+  looks for the server and for what it started). A sentence of `LocalServer` is one an
+  examiner reads on the page: what happened and what to do, with nothing a program worded.
+* Whether the endpoint answers is asked for the pages by `api/deps.py::EndpointWatch`, in
+  a thread of its own: a request of a page never waits for the model server. A request a
+  person waits for is not held when the server is away; a job is, through
+  `rag/structured.py::Waiting` (the setting `wait_for_server_s`), for what `structured.away`
+  names and nothing else - never for a timeout, after which nobody knows what the server
+  does with the request. Before every try the model is looked up again, and a try that was
+  not answered records nothing. A new batch job passes its job to `model_context` and gets
+  that. `tests/fake_inference.py` is away with `away_times`, `away_as`, `away_after`, as a
+  real nginx and a real Ollama were seen to be.
 * A release is published by the `exe` workflow from the archive that run built and used, of a
   commit whose `tests` passed, as a pre-release until a person has started the program on a
   workstation. Do not upload an archive built anywhere else, and do not replace a release.
@@ -630,7 +654,11 @@ toy random-weight models and with one small real chat model and one small real e
 model: a first look at real behaviour, not an evaluation. On Windows, everything above
 runs on a hosted Windows Server image only: no Windows 10/11, no Ollama on Windows, and
 a browser on Windows only as the headless Chromium of the browser tests there (no Edge,
-no screen). `ForAI.exe` was built and used there by a program: nobody has started it with
+no screen). The Ollama server that the workbench starts itself was a real one on Linux; on
+Windows see `docs/KNOWN_LIMITATIONS.md`, "A model server that the workbench starts", and
+never one that a person started the workbench beside, with a graphics card. What a job
+does when a model server on a network is away was tried between two addresses of one
+machine. `ForAI.exe` was built and used there by a program: nobody has started it with
 a double click, and no virus scanner or SmartScreen has been asked about it. A model server
 on another machine was only ever a second address of the development machine, encrypted or
 not, and the encrypting proxy in front of it was nginx on Linux: no second machine, no

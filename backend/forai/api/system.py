@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from forai import __version__, audit
-from forai.api.deps import AppState, actor_or_system, get_examiner, get_state, require_administrator
+from forai.api.deps import (
+    AppState,
+    EndpointWatch,
+    actor_or_system,
+    get_examiner,
+    get_state,
+    require_administrator,
+)
 from forai.audit import Actor
 from forai.auth import accounts
 from forai.cases import REGISTRY_SCOPE
@@ -60,22 +66,25 @@ def status(state: AppState = Depends(get_state),
                                  "vision_model": settings.vision_model, "ok": False,
                                  "version": "", "detail": "", "running": [], "network": "",
                                  "encrypted": None}
-    key = f"{settings.provider}|{settings.base_url}"
-    cached = state.cached_health(key)
-    if cached is None:
+    def asked() -> dict[str, Any]:
         try:
             provider, endpoint = build_provider(
                 settings.model_copy(update={"connect_timeout_s": 2.0}), state.config)
             # Whether the way there is encrypted is the address's doing, and said by the
             # server: None where the saved address is one the policy refuses.
-            cached = {**provider.health(), "network": endpoint.network,
-                      "encrypted": endpoint.url.lower().startswith("https://")}
-            cached["running"] = provider.running() if cached["ok"] else []
+            heard = {**provider.health(), "network": endpoint.network,
+                     "encrypted": endpoint.url.lower().startswith("https://")}
+            heard["running"] = provider.running() if heard["ok"] else []
         except AppError as exc:
-            cached = {"ok": False, "version": "", "detail": exc.message, "running": [], "network": "",
-                      "encrypted": None}
-        state.health_cache = (time.monotonic(), key, cached)
-    inference.update(cached)
+            heard = {"ok": False, "version": "", "detail": exc.message, "running": [], "network": "",
+                     "encrypted": None}
+        return heard
+
+    # Asked in a thread of its own and not waited for: see EndpointWatch.
+    heard = state.endpoint.get(f"{settings.provider}|{settings.base_url}", asked)
+    inference.update(heard if heard is not None else {"detail": EndpointWatch.NOT_YET})
+    inference["started_here"] = (state.local_server.state() if state.local_server is not None
+                                 else {"state": "off", "sentence": ""})
     return {
         "version": __version__,
         "examiner": examiner.model_dump(),
@@ -89,7 +98,8 @@ def status(state: AppState = Depends(get_state),
                    "path_import_enabled": bool(state.config.import_roots),
                    "import_roots": [str(p) for p in state.config.import_roots],
                    "bind_host": state.config.host,
-                   "inference_ca": _inference_ca(state.config)},
+                   "inference_ca": _inference_ca(state.config),
+                   "start_ollama": state.config.start_ollama},
         "data_dir": str(state.config.data_dir),
     }
 
@@ -175,7 +185,9 @@ def put_inference(update: InferenceUpdate, state: AppState = Depends(get_state),
             save(reg, "inference", settings)
             audit.append(reg, REGISTRY_SCOPE, actor_or_system(examiner), "settings.inference_changed",
                          payload=_public_inference(settings))
-    state.health_cache = (0.0, "", {})
+    state.endpoint.forget()
+    if state.local_server is not None:
+        state.local_server.want(settings)
     state.model_cache.clear()
     return _public_inference(settings)
 

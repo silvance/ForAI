@@ -6,6 +6,82 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+Two things that were asked for: the workbench starts the Ollama server itself, and a first
+pass over use with a model server on a local network. No case database changes; a case
+made by 0.2.1 is opened as it is.
+
+### Added
+
+- **The workbench can start the Ollama server of its own machine** (`start_ollama = true`
+  in the configuration file; off without it). Where the endpoint in Settings is Ollama's
+  at an address of this machine and nothing answers there - at the start, and whenever the
+  inference settings are saved - it starts `ollama serve`, waits until the server answers
+  and says on the dashboard and under **Settings → Workstation policy** what came of it.
+  The started server is told to listen at the endpoint's loopback address and to use no
+  cloud, whatever the machine's environment says (`OLLAMA_HOST`, `OLLAMA_NO_CLOUD=1`). It
+  ends when the workbench ends: on Windows in every case, also when the window is closed,
+  together with the processes it started for models (a job object); elsewhere at an
+  orderly end. A server that runs already is used as it is and never ended. Each start is
+  an entry of the workbench's log with the program's SHA-256; what the server writes goes
+  to `ollama-server.log` in the data directory. New keys `ollama_program` and
+  `ollama_models`, each refused while `start_ollama` is off. `DEPLOYMENT.md`, "The
+  workbench starts Ollama itself"; `DECISIONS.md` D-41, which also says what of the
+  Inscription Suite's own starting of Ollama was looked at, and where and why this differs.
+- **A job waits for a model server that is away**, as long as the new setting **Wait for
+  the model server in a job** says (120 seconds unless changed, 0 to 3600; 0: not at all).
+  Where the server cannot be asked - no connection, Ollama's answer of a full queue, a
+  proxy's answer that the server behind it is away (HTTP 502, 503, 504) - the job asks
+  again after 1, 2, 4, 8 and then every 15 seconds, says on its line that it waits, and
+  can be cancelled. The model is looked up again before every try, nothing is recorded for
+  a try that was not answered, and the run that is recorded says how often it was tried
+  and how long was waited. That holds for every batch job that asks a model (names,
+  ratings, translations, summaries, documents, pictures) and for the building of
+  embeddings. A request a person waits for is never held, and a request that arrived and
+  was not answered in time is not asked again.
+- `.github/scripts/ollama-start-check.py` and the workflow `ollama on windows`, started by
+  hand: the workbench starts a real Ollama, a program looks at where it listens, what it
+  was told and that nothing of it is left afterwards. `exe-check.py` does the same with a
+  stand-in program and `ForAI.exe` on every push.
+
+### Changed
+
+- **No page waits for the model server any more.** Whether the server answers is asked in
+  the background, at most every five seconds while a page asks, and each page gets what
+  was last heard. Measured before, with the server's machine away: every page that asked
+  waited two seconds, eight pages at once two seconds each.
+- **A proxy's answer for a server that is away is said to be the proxy's** ("the model
+  server did not answer: what stands in front of it at this address says so"), and none
+  of its page is passed on. While embeddings are built, such an answer is no longer taken
+  as the model's refusal of a passage: before, an outage behind a proxy would have left
+  passages out of semantic search as "refused".
+- The start of a job that finds the model server away answers 503 with the reason, where
+  the reason is the server's absence (it answered 422 for a proxy's 502).
+
+### Fixed
+
+- The count of records at the top of the page could stay at what it was before an import
+  that ended within a moment of being started (a browser test met "0 records" beside a
+  dataset of 32, once). The Evidence page asks for the case again whenever a dataset is
+  seen in another state than before.
+
+### Measured, and left as it is
+
+- A new connection for every request to the model server: over an encrypted connection on
+  one machine 2 to 4 ms more than over a kept one (the list of models 3.9 ms against 1.7
+  ms, a request to embed 32 passages 4.9 ms against 2.9 ms). `DECISIONS.md` D-42.
+
+### What was run, and what was not
+
+- A real Ollama (0.40.25, Linux, CPU) was started and ended by the workbench, at two
+  addresses, in an environment that said `OLLAMA_HOST=0.0.0.0`; `scripts/smoke_ollama.py`
+  passed against the started server with one small chat model and one small embedding
+  model. The full queue was seen with that server and a queue of one (HTTP 503 at once),
+  the proxy's answer with nginx 1.24 in front of a stopped server (HTTP 502, a page of
+  HTML); `tests/fake_inference.py` answers as they did.
+- Not run: a second machine, a real network, macOS; Ollama on Windows by a person, or as
+  its installer sets it up. `KNOWN_LIMITATIONS.md`, "A model server that the workbench
+  starts" and "A model server on a network".
+
 ## [0.2.1] - 2026-12-28
 
 A pass over what takes time on Windows. Nothing that the workbench stores, lists or says

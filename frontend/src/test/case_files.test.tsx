@@ -203,3 +203,39 @@ it("shows the older source files when they are asked for", async () => {
   expect(await screen.findByText(/3 passage\(s\) belong to withdrawn datasets/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Build embeddings" })).toBeDisabled();
 });
+
+it("counts the case's records again when an import ended with no job seen running", async () => {
+  // What a short import does: the case is asked while nothing is stored yet, and the datasets
+  // and the jobs are answered when everything is. No job was ever seen running.
+  const dataset = { id: 1, source_file_id: 1, evidence_item_id: null, name: "messages.csv", importer: "csv_generic",
+    importer_version: "1", source_tool: "", source_tool_version: "", status: "ingesting", withdrawn: false,
+    withdrawn_reason: "", record_count: 0, warning_count: 0, duplicate_count: 0, created_at: "2025-01-01T00:00:00Z",
+    options: {}, mapping: {} };
+  let datasetsAsked = 0;
+  let caseAsked = 0;
+  const asked = serve({});
+  const answer = (body: unknown) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  const plain = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${String(input)}`;
+    if (key === "GET /api/cases/u-1/datasets") {
+      asked.push(key);
+      datasetsAsked += 1;
+      // Being read at first; complete from the second answer on.
+      return answer({ datasets: [datasetsAsked === 1 ? dataset : { ...dataset, status: "complete", record_count: 32 }] });
+    }
+    if (key === "GET /api/cases/u-1") {
+      asked.push(key);
+      caseAsked += 1;
+      // Asked twice before the import had stored anything (the page's first look, and the one
+      // that goes with the second look at the datasets); what is stored is counted from then on.
+      return answer({ ...CASE, counts: { ...CASE.counts, datasets: 1, artifacts: caseAsked <= 2 ? 0 : 32 } });
+    }
+    return plain(input, init);
+  }));
+  const Counted = () => <div role="status">{useApp().currentCase?.counts.artifacts ?? "none"} records</div>;
+  render(<AppProvider><EvidencePage caseUuid="u-1" /><Counted /></AppProvider>);
+  expect(await screen.findByText("complete")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("32 records"));
+});

@@ -545,6 +545,95 @@ so an encrypted endpoint on a laboratory network could not be used at all.
   isolated network, which the page then says in so many words.
 * **Not built:** a certificate of the workbench's own shown to the server, and the reading
   of revocation lists. Neither was asked for; both are said in `docs/DEPLOYMENT.md`.
+
+### D-41 The workbench can start the Ollama server of its own machine; it is told where to listen and to use no cloud
+Asked for: "I need the tool to be able to launch the ollama server by itself." Until then
+Ollama had to be running before the workbench could ask a model, which on a workstation
+means an examiner who knows to start a second program first.
+
+**What was looked at first.** The owner's Inscription Suite (public) already starts an
+Ollama server for its applications (`suite_common`, `ollama_runtime.py`): from a fixed
+layout inside its own offline bundle, at a fixed port, for the endpoint of that bundle
+only; it sets the folder of models and the address, discards what the server writes, and
+ends the server with `terminate` at an orderly exit; a server that runs already is used
+and never ended. That module belongs to the suite's bundle and cannot be called by
+another program, and there is nothing to interchange: starting a process is not data. So
+the workbench starts the server itself, and takes over what the suite got right - a
+server that already answers is used and never ended, and what the workbench did not start
+it does not stop.
+
+**Where it differs, and why.**
+
+* **Off unless configured** (`start_ollama`), and a key of the configuration file, not a
+  setting of the page: that a program is started on the workstation is of the same kind
+  as which networks may be reached. Left on by default, a workbench pointed at the port of
+  another program's server (the suite's is at a port of its own, with its own models)
+  would start a server there first, with the wrong folder of models, and the other program
+  would find and use it.
+* **The program and the address are settings**, not a layout and a port: `ollama_program`
+  or the folders of `PATH` (whole paths only, never the current folder) or the folder of
+  Ollama's installer on Windows; the address is the endpoint of the Settings page, when it
+  is this machine's. Nothing about Ollama is brought along or fetched.
+* **Two things are told to the started server whatever the machine says**: `OLLAMA_HOST`
+  is the loopback address of the endpoint, and `OLLAMA_NO_CLOUD=1`. A machine whose
+  environment exposes Ollama to the network (set once for some other use, and forgotten)
+  would otherwise have the workbench expose it; "do not automatically expose Ollama" was a
+  requirement from the first day. Checked with a real server: the environment said
+  `0.0.0.0`, it listened on `127.0.0.1` alone.
+* **What the server writes is kept** in the data directory, not discarded: a server that
+  does not start has said why, and the page gives its last line.
+* **On Windows the server ends with the workbench in every case**, through a job object
+  that Windows closes with the workbench's process. The window of `ForAI.exe` *is* the
+  workbench, and closing it is no orderly exit: with `terminate` alone the server - and
+  the processes it started for models, which hold the graphics card's memory - would stay
+  behind at every close. On Linux and macOS the server is its own session and is ended at
+  an orderly exit; after a kill it stays, which the documents say.
+* **A start is an entry of the workbench's log**, with the program's SHA-256: which
+  program answered for the model is part of what a run was made with.
+* **No restart by itself** of a server that ended: something ended it, and a loop that
+  starts a failing program again and again says less than one sentence on the page does.
+* **Not built:** fetching or installing Ollama or a model; starting a server on another
+  machine; starting any other server product (nothing but Ollama was asked for or tried).
+
+### D-42 For a model server on a network: a job waits for a server that is away, a page waits for none; connections stay as they are
+Asked for: "start optimizing for local networked usage." Read as: the workbench stays on
+each workstation, the model server is another machine of the laboratory's network, which
+several workstations may share. Measured first, on one machine (a second address, an
+encrypting proxy, a scripted and a real model server), and changed what the figures and
+the code showed:
+
+* **A page waited for an absent server.** With the server's machine away, every page that
+  asked for the status waited for the connect timeout (2 s; eight pages at once 2 s each,
+  each asking for itself), and saving the settings 2 s. The status is now asked by one
+  thread in the background and the pages get what was last heard (`api/deps.py::
+  EndpointWatch`). What a page says can be five seconds old; it said that before as well.
+* **A job of an hour ended at an interruption of seconds.** A batch request that could not
+  be sent was a failed run, a second one ended the job; an embedding job gave up after 13
+  seconds. A job now waits - as long as a setting says, 120 s unless changed - when the
+  server cannot be asked: no connection, Ollama's answer of a full queue (observed: 503,
+  at once), a proxy's answer that the server behind it is away (observed: nginx, 502). It
+  does not wait for a request that arrived and was not answered in time: what the server
+  is doing with it is not known, and asking again could have two requests run. A request
+  a person waits for is never held.
+* **Before every try the model is looked up again**, as before every request: waiting must
+  not become a way around the rule that a request goes only to a model the endpoint serves
+  itself. Nothing is recorded for a try that was not answered; the run that is recorded
+  says how often it was tried and how long was waited.
+* **A proxy's page was passed on as the model server's error**, and through a proxy an
+  outage during embedding would have marked passages as refused by the model. The answer
+  of what stands in front of the server is now said to be that, and is never taken as an
+  answer about one passage.
+* **Kept as it is: a new connection for every request.** Measured: 2 to 4 ms more per
+  request over a new encrypted connection than over a kept one. Beside a request that a
+  model answers that is nothing, and a kept connection brings a state that has to be right
+  when the settings, the certificate file or the server change. Said with its figure in
+  `DEPLOYMENT.md`, to be measured again on a real network.
+* **Not changed:** requests to the model server run in the server's shared pool of
+  threads, so that many of them waiting at once (measured: 45) delayed an unrelated
+  request by seconds. The status no longer contributes to that; the rest is said in
+  `KNOWN_LIMITATIONS.md`.
+* **Not run:** a second machine. Everything above was measured between two addresses of
+  one machine.
 * Looked at before building (the owner's other applications, 26 December 2026): the one
   with a model client of its own takes an address and a key and has no such setting, so
   there was nothing to read or reuse.
