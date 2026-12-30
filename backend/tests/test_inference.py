@@ -170,6 +170,15 @@ def test_ollama_structured_output(ollama: OllamaProvider, fake) -> None:
     assert bad.value.kind == "protocol"
     assert len([r for r in fake.requests if r[0] == "/api/chat"]) == 3
 
+    # A thinking model whose reasoning takes the whole output: the reply is empty, and the
+    # reason is said in place of "invalid JSON" (a real one did this in the smoke test).
+    fake.thinking_tokens = OPTIONS.max_output_tokens
+    with pytest.raises(InferenceError) as empty:
+        ollama.chat_json("fake-chat:latest", MESSAGES, Verdict, OPTIONS, retries=1)
+    assert "reasoning used up the maximum output length" in empty.value.message
+    assert "JSON" not in empty.value.message
+    assert len([r for r in fake.requests if r[0] == "/api/chat"]) == 4      # not asked again for it
+
 
 @pytest.mark.parametrize("mode,kind", [("http500", "http"), ("oom", "out_of_memory"),
                                        ("midstream", "http"), ("drop", "protocol")])

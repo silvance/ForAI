@@ -289,4 +289,13 @@ class InferenceProvider(ABC):
                 return schema.model_validate_json(reply.content)
             except ValidationError as exc:
                 last = exc
+            if reply.stats.get("done_reason") == "length":
+                # Seen with a small real thinking model, on Linux and then in the smoke test
+                # on Windows: an empty reply, which read as "invalid JSON" and nothing more.
+                raise InferenceError("protocol", (
+                    "the model's reasoning used up the maximum output length before it wrote an "
+                    "answer: raise the output limit or turn thinking off"
+                    if reply.thinking.strip() and not reply.content.strip()
+                    else "the reply was cut off at the maximum output length, before its structure "
+                         "was complete"))
         raise InferenceError("protocol", f"model output did not match the required structure: {last}")

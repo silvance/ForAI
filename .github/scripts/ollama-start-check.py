@@ -142,6 +142,7 @@ def main() -> int:
         return 2
     work = Path(tempfile.mkdtemp(prefix="forai starts ollama "))
     own, at = free_port(), free_port()
+    smoke_passed = True
     env = {name: value for name, value in os.environ.items()
            if not name.upper().startswith("FORAI_") and not name.upper().endswith("_PROXY")}
     env.update({"FORAI_DATA_DIR": str(work / "data"), "FORAI_PORT": str(own), "FORAI_START_OLLAMA": "true",
@@ -204,8 +205,11 @@ def main() -> int:
                                    cwd=ROOT / "backend", env=env, capture_output=True, timeout=3000,
                                    check=False)
             print(smoke.stdout.decode("utf-8", "replace"), flush=True)
-            expect(smoke.returncode == 0, "every required line of scripts/smoke_ollama.py passed",
-                   smoke.stderr.decode("utf-8", "replace")[-3000:])
+            # What a model answered is looked at last: whatever it was, the server is still
+            # to be ended with a model loaded, which is what this run is for.
+            smoke_passed = smoke.returncode == 0
+            if not smoke_passed:
+                print(smoke.stderr.decode("utf-8", "replace")[-3000:], flush=True)
             asked(at, "POST", "/api/generate", {"model": args.chat_model, "prompt": "", "keep_alive": "10m"})
             mine = below(workbench.pid)
             expect(len(mine) >= 2, "with a model loaded, what the workbench started and what that started: "
@@ -220,6 +224,7 @@ def main() -> int:
           flush=True)
     expect(until(lambda: answers(at) is None, 30), "nothing answers at the address any more")
     expect(until(lambda: not still(mine), 30), "and no process that came with it is left", str(still(mine)))
+    expect(smoke_passed, "every required line of scripts/smoke_ollama.py passed (its lines are above)")
     print("Everything that was looked at agreed.")
     return 0
 
