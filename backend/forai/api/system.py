@@ -66,23 +66,30 @@ def status(state: AppState = Depends(get_state),
                                  "vision_model": settings.vision_model, "ok": False,
                                  "version": "", "detail": "", "running": [], "network": "",
                                  "encrypted": None}
-    def asked() -> dict[str, Any]:
-        try:
-            provider, endpoint = build_provider(
-                settings.model_copy(update={"connect_timeout_s": 2.0}), state.config)
-            # Whether the way there is encrypted is the address's doing, and said by the
-            # server: None where the saved address is one the policy refuses.
-            heard = {**provider.health(), "network": endpoint.network,
-                     "encrypted": endpoint.url.lower().startswith("https://")}
-            heard["running"] = provider.running() if heard["ok"] else []
-        except AppError as exc:
-            heard = {"ok": False, "version": "", "detail": exc.message, "running": [], "network": "",
-                     "encrypted": None}
-        return heard
+    try:
+        provider, endpoint = build_provider(
+            settings.model_copy(update={"connect_timeout_s": 2.0}), state.config)
+    except AppError as exc:
+        # An address the policy refuses: nothing is asked there, and nothing is said of the way.
+        inference["detail"] = exc.message
+    else:
+        # What kind of address it is and whether the way there is encrypted is the address's
+        # doing, not the server's: said at once, also before the server was heard. (On
+        # Windows a closed local port takes two seconds to be found closed; the page said of
+        # this machine's own address for that long what it says of a refused one.)
+        inference.update(network=endpoint.network, encrypted=endpoint.url.lower().startswith("https://"))
 
-    # Asked in a thread of its own and not waited for: see EndpointWatch.
-    heard = state.endpoint.get(f"{settings.provider}|{settings.base_url}", asked)
-    inference.update(heard if heard is not None else {"detail": EndpointWatch.NOT_YET})
+        def asked() -> dict[str, Any]:
+            try:
+                heard = {**provider.health()}
+                heard["running"] = provider.running() if heard["ok"] else []
+            except AppError as exc:
+                heard = {"ok": False, "version": "", "detail": exc.message, "running": []}
+            return heard
+
+        # Asked in a thread of its own and not waited for: see EndpointWatch.
+        heard = state.endpoint.get(f"{settings.provider}|{settings.base_url}", asked)
+        inference.update(heard if heard is not None else {"detail": EndpointWatch.NOT_YET})
     inference["started_here"] = (state.local_server.state() if state.local_server is not None
                                  else {"state": "off", "sentence": ""})
     return {

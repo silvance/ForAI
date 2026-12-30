@@ -320,12 +320,14 @@ def test_pages_do_not_wait_for_a_model_server_that_does_not_answer(
     try:
         times: list[float] = []
         details: list[str] = []
+        ways: list[tuple[str, Any]] = []
 
         def one() -> None:
             started = time.monotonic()
             status = client.get("/api/status").json()
             times.append(time.monotonic() - started)
             details.append(status["inference"]["detail"])
+            ways.append((status["inference"]["network"], status["inference"]["encrypted"]))
             assert status["inference"]["ok"] is False
 
         threads = [threading.Thread(target=one) for _ in range(6)]
@@ -335,6 +337,10 @@ def test_pages_do_not_wait_for_a_model_server_that_does_not_answer(
             thread.join(20)
         assert len(times) == 6 and max(times) < EndpointWatch.FIRST_WAIT_S + 3, times
         assert set(details) == {EndpointWatch.NOT_YET}
+        # What kind of address it is does not wait for the server either: a page that was told
+        # nothing of it said of this machine's own address what it says of a refused one (on
+        # Windows, where a closed local port takes two seconds to be found closed).
+        assert set(ways) == {("loopback", False)}
         took.set()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
