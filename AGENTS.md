@@ -149,6 +149,10 @@ scripts/                    launch, offline bundle (build_offline_bundle.py; che
                             "release", that run publishes the archive it has just used
                             (release-notes.md), never in place of an earlier one
 docs/                       design and user documentation
+guides/                     the user guide and the capabilities guide as PDF files, built for a
+                            release from docs/USER_GUIDE.md and docs/CAPABILITIES.md with pictures
+                            of the demonstration (build.py, browser.cjs, print.css: development
+                            tools, in no bundle and not in the folder with ForAI.exe)
 ```
 
 ## Commands
@@ -157,7 +161,7 @@ docs/                       design and user documentation
 # backend (from backend/)
 uv sync                         # or: pip install --require-hashes -r requirements.lock.txt -r requirements-dev.lock.txt
 .venv/bin/python -m pytest      # must pass
-.venv/bin/ruff check . ../scripts ../frontend/e2e ../exe ../.github/scripts    # must be clean; from backend/
+.venv/bin/ruff check . ../scripts ../frontend/e2e ../exe ../.github/scripts ../guides    # must be clean; from backend/
 
 # frontend (from frontend/)
 npm ci
@@ -561,6 +565,13 @@ runtime lock, or if a non-loopback URL appears in the backend source.
   options of the commands. A label, a limit, a message or an option is changed together with the
   sentence that names it; the test is not loosened. A list that can be cut says how many of how
   many it shows, or pages (`tests/test_what_a_list_leaves_out.py`).
+* The PDF files in `guides/` are built, never edited (`backend/.venv/bin/python guides/build.py`):
+  their words are those of `docs/USER_GUIDE.md` and `docs/CAPABILITIES.md` (`tests/test_guides.py`
+  compares what the builder reads with the documents), their pictures are of the demonstration,
+  and their first page says which version they are of. They are built again for a release, not
+  for every change of a document. A heading that a picture stands under is changed together with
+  `guides/build.py`. `docs/CAPABILITIES.md` says of each thing how far it was tried: what is added
+  there is added with that, and with what the workbench leaves to the examiner.
 * Keep `CHANGELOG.md` and `docs/KNOWN_LIMITATIONS.md` current in the same change.
 
 ## Verifying inference behaviour

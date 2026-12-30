@@ -2006,6 +2006,22 @@ does not cover:
   last lines the server wrote, and what Python writes down when a process is ended from
   below it. It has not happened again, so that sentence has not yet said anything.
 
+## The guides as PDF files
+
+`guides/ForAI-User-Guide.pdf` and `guides/ForAI-Capabilities.pdf`, built by `guides/build.py`.
+
+* **They are of one version.** A file is built for a release and says on its first page which
+  one. A document that was changed since then is ahead of its PDF file: where the two differ,
+  the document in `docs/` holds.
+* **The pictures show the demonstration**, with made-up data and a scripted stand-in for a
+  model: what a page looks like, not what a model writes about a case. They were taken with
+  the headless browser of the browser tests on Linux, in the light colours, at one size of
+  window; a page on a Windows workstation uses that machine's fonts.
+* **The letters are the building machine's.** The files hold the fonts of the machine they
+  were built on (no font is fetched), so a build on another machine can break pages elsewhere.
+* The files are not in the offline bundle and not in the folder with `ForAI.exe`; there the
+  guide is `docs/USER_GUIDE.md`. Nobody has printed them on paper.
+
 ## Deviations from the requested stack
 
 Recorded with reasons in `docs/DECISIONS.md`: exact NumPy vector index instead of FAISS;

@@ -8,5 +8,8 @@ samples/validation/data/** -text
 backend/tests/data/*.xlsx -text
 backend/tests/data/*.docx -text
 backend/tests/data/*.pdf -text
+guides/*.pdf -text
+guides/*.cjs text eol=lf
+guides/*.css text eol=lf
 backend/tests/data/pillow/pillow* -text
 backend/tests/data/litmus/* -text

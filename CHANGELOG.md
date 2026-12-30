@@ -6,6 +6,25 @@ versioning once a first release is tagged.
 
 ## [Unreleased]
 
+### Added
+
+* **Two guides as PDF files** (`guides/ForAI-User-Guide.pdf`, `guides/ForAI-Capabilities.pdf`). The
+  user guide is `docs/USER_GUIDE.md` with pictures of the pages; the capabilities guide is a new
+  document, `docs/CAPABILITIES.md`: what the workbench does, what it deliberately does not do, and
+  how far each part was tried, for whoever decides whether and how a laboratory uses it. Both are
+  built by `guides/build.py` - the words are the documents' and nothing else's, which a test
+  compares; the pictures are taken from the demonstration (made-up data, a scripted stand-in for a
+  model) and say so; the first page says which version the file is of. They are built for a
+  release, are in no bundle and not in the folder with `ForAI.exe`.
+
+### What was run, and what was not
+
+* The two files were built on Linux with the browser of the browser tests and looked at page by
+  page as pictures of the pages. Nobody has printed them on paper, and the builder was not run on
+  Windows (it is a development tool; its reading of the documents is tested on both).
+* The statements of `docs/CAPABILITIES.md` were read against the code and the other documents by a
+  reader that had not written them; what that reading found is corrected.
+
 ## [0.3.0] - 2026-12-30
 
 Two things that were asked for: the workbench starts the Ollama server itself, and a first

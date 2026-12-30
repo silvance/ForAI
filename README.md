@@ -121,6 +121,7 @@ scripts/     launch and installation scripts, offline bundle builder and verifie
              measurements, endpoint smoke test, demo
 exe/         the build of the folder with ForAI.exe (PyInstaller), its start script and its icon
 docs/        architecture, schema, threat model, roadmap, guides, limitations
+guides/      the user guide and the capabilities guide as PDF files, and what builds them
 ```
 
 ## Running it
@@ -159,6 +160,8 @@ PYTHONPATH=backend backend/.venv/bin/python -m forai   # real run; needs Ollama 
 | | |
 | --- | --- |
 | [User guide](docs/USER_GUIDE.md) | for the examiner: every page, every setting on it, what a message means |
+| [Capabilities](docs/CAPABILITIES.md) | what it does, what it deliberately does not do, and how far each part was tried |
+| As PDF files: [user guide](guides/ForAI-User-Guide.pdf) · [capabilities](guides/ForAI-Capabilities.pdf) | the two documents above with pictures of the pages (the demonstration: made-up data), built for a release by `guides/build.py` |
 | [Offline installation](docs/OFFLINE_INSTALL.md) | building and installing the air-gapped bundle, Ollama and models |
 | [Deployment and configuration](docs/DEPLOYMENT.md) | configuration file, commands, data layout, endpoint policy, Ollama notes, use by several examiners |
 | [A validation run in your laboratory](docs/VALIDATION.md) | known-answer data, the record to sign, your own files; what a run does not show |
